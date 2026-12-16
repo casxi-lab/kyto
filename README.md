@@ -104,10 +104,13 @@ kyto relies on from the other parts of casξ.
 kyto is newly initialized. The repository holds documentation, the kyto logo,
 a commit hook and the repository checks, which CI runs on every pull request
 to `main` and every push to `main`. The two forms, the compute module they
-are built on and the landscape handheld screen (DXQ667003-V0, a 6.67 in
-20:9 flexible AMOLED) are fixed; no other part has been chosen, and the
-clamshell screen size, the key count and the arrangement within each form
-are open. Nothing has been
+are built on, the landscape handheld screen (DXQ667003-V0, a 6.67 in 20:9
+flexible AMOLED) and the landscape handheld keyboard switch family and
+controller (Snaptron F-Series metal domes with a custom printed and die-cut
+membrane overlay and a Raspberry Pi RP2040 USB HID controller) are fixed; no
+other part has been chosen, and the clamshell screen and keyboard, the key
+count, the key pitch and the arrangement within each form remain open. Nothing
+has been
 designed or modelled yet: there are no design files and no models, and nothing
 to build, order, print or assemble. The bench tool in `tools/` is partly
 written: it runs [run plans](docs/bench/formats.md#run-plans) on a bench of

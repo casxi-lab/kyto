@@ -166,12 +166,21 @@ Other parts of casξ work with kyto's hardware:
 ## Open questions
 
 - **Form.** The two forms are fixed. The landscape handheld has a single
-  shell, a screen of 5 to 6.9 inches diagonal used in landscape and a thumb
-  QWERTY keyboard, with or without a mathematics and navigation key area. The
-  clamshell has a screen of 7 to 8.8 inches diagonal in the lid and a compact
-  QWERTY keyboard in the base, with the mathematics keys on a function layer.
-  Within each form, the screen size, the key count, the arrangement and the
-  place of the compute module are not fixed.
+  shell sized around the 6.67 in 20:9 landscape screen format and a compact
+  thumb QWERTY keyboard without a separate mathematics and navigation key
+  area; single-shell enclosure selection for the landscape handheld is
+  deferred to printed hard-shell mockups before landscape carrier board and
+  enclosure design starts, keeping three single-shell layouts open (a flat
+  dual-pouch slab, a rear-bay cylindrical-cell layout, and a flat-base
+  tilted-screen layout) because paper mockups verify outer envelope, grip
+  and thermal clearance, and desk stability while hard-shell stiffness and
+  battery weight distribution require printed mockups, and the exact shell
+  geometry, battery form factor, key count, key pitch, internal arrangement
+  and compute module placement remain open. The clamshell has a screen of 7
+  to 8.8 inches diagonal in the lid and a compact QWERTY keyboard in the
+  base, with the mathematics keys on a function layer; within the clamshell,
+  the screen size, the key count, the arrangement and the place of the
+  compute module are not fixed.
 - **Compute module variant.** Both forms use the same Compute Module 5 order
   code, with wireless. The memory size, the on-board storage capacity and
   whether a Lite module without eMMC is used are chosen by a comparison

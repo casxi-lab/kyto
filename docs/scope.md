@@ -2,9 +2,11 @@
 
 This page describes the complete target scope of kyto: what it will provide,
 which other parts of casξ it works with, and the status of each part. The two
-forms and the compute module they are built on are fixed; no other part has
-been chosen, and the screen size, the key count and the arrangement within
-each form are open. kyto has no design files or models yet. The bench tool,
+forms, the compute module they are built on and the landscape handheld
+screen (DXQ667003-V0, a 6.67 in 20:9 flexible AMOLED) are fixed; no other
+part has been chosen, and the clamshell screen size, the key count and the
+arrangement within each form are open. kyto has no design files or models
+yet. The bench tool,
 the board descriptions, the run plans and receipts and the bench self-test
 are partly written: the bench tool runs run plans on a bench of the devices
 that it has drivers for and on simulated devices, and the bench self-test has
@@ -76,7 +78,7 @@ Other parts of casξ work with kyto's hardware:
 
 | Part | What kyto will provide | Works with | Status |
 | --- | --- | --- | --- |
-| Product screen | For each form, a screen module and its connection to the compute module: resolution, orientation, pixel format, interface, update regions, backlight and refresh target, and the electrical interface and timing that krepi's display driver uses. Until it exists, development uses a separate display | krepi display driver and service; the enclosure's screen window and mounting | `planned` |
+| Product screen | For each form, a screen module and its connection to the compute module: resolution, orientation, pixel format, interface, update regions, backlight and refresh target, and the electrical interface and timing that krepi's display driver uses. For the landscape handheld, the chosen panel is DXQ667003-V0, a 6.67 in 20:9 flexible AMOLED bare panel (1080 × 2400 native portrait used rotated in landscape as 2400 × 1080, active area 69.552 × 154.56 mm, outline 71.532 × 165.16 × 0.36 mm requiring a rigid front cover and backing, 40-pin FPC, operating temperature −20 to 70 °C). Its primary interface is native 4-lane MIPI DSI on the RP1 DSI host with hardware tear-effect (TE) on an RP1 GPIO and an external S-Wire AMOLED PMIC driven directly by the panel's `OLED_EN` and `EL_CTRL` outputs; an internal 50 × 50 × 6.5 mm bay is retained for an HDMI-to-MIPI fallback on BCM2712 HDMI0 (leaving HDMI1 for external and test output). Software rotation runs in kosmo compositing, and minimal recovery bitmaps use the native 1080 × 2400 portrait orientation; the panel's on-cell touch layer is unused in the initial product release. Known limits to verify with a formal datasheet and samples before board bring-up: display driver IC identity, exact 40-pin connector part number and mating receptacle, supply rail voltage ranges and current draw, power sequencing, initialization sequence, compatible external S-Wire PMIC part and pulse table, minimum FPC bend radius and OLED lifetime. The clamshell screen has not been chosen. Until the module exists, development uses a separate display | krepi display driver and service; the enclosure's screen window and mounting | `planned` |
 | Keyboard | For each form, the key count and layout, the switches, the key matrix and its debouncing, and the path by which key presses reach the compute module: a keyboard controller that appears as a USB HID device, or scanning through GPIO or I2C. Press, release and repeat, modifier keys and combinations, and the response to cancel reach the software through krepi's input driver. Until it exists, development uses a USB keyboard | krepi input driver; the keycaps and key mechanism; kosmo key layout | `planned` |
 | Power | A battery with its charger and fuel gauge, the supply to the compute module and the power button. The shutdown flow saves state, stops computation, cuts power and powers up again as separate steps; a real power-off needs a power circuit outside the compute module. Battery capacity and runtime are fixed only after the consumption has been measured. Until it exists, the development boards run from a stable external supply | krepi power management service, temperature and fan policy and shutdown; the enclosure's battery space, button and port positions | `planned` |
 | Debug and expansion connections | Access to the compute module's dedicated debug UART, which the module does not bring out on its board-to-board connectors, kept apart from the peripherals behind the RP1 I/O controller. The Compute Module 5 used in the official IO board gets a three-pin header fitted to its existing, unpopulated top-side footprint; fitting the header does not redesign the module, and the change is recorded with the module's sample record. The product carrier boards use the 4.0 mm stacking height and reach the module's rear test points TP35 and TP36 with spring-loaded pins, which a trial board confirms first (Raspberry Pi Compute Module 5 datasheet, release 3, §2.8 and §4.1). A covered service port, with the same pin order on both forms, carries the debug UART and the test signals the bench uses. Expansion goes only through externally reachable USB host ports, each current-limited and protected and with a stated current allowance (at least one on each device, at least two on the landscape handheld); there is no on-board expansion header. The carrier boards state the RP1 GPIO pins that krepi's power, thermal and lifecycle services use, with their voltage levels. Data acquisition and controlled outputs are in a separate acquisition box, not on the device | krepi drivers | `planned` |
@@ -173,7 +175,13 @@ Other parts of casξ work with kyto's hardware:
   before the design of the first form's carrier board starts, using
   measurements on the Compute Module 5 in the official IO board. Product change notices and successor modules of the
   compute module are tracked and checked against the design.
-- **Screen and keyboard.** Not chosen; no key count, size or interface is
+- **Screen and keyboard.** The landscape handheld screen is chosen
+  (DXQ667003-V0, a 6.67 in 20:9 flexible AMOLED, 1080 × 2400 native portrait,
+  primary native 4-lane RP1 MIPI DSI with a BCM2712 HDMI0 fallback bay, pending
+  formal datasheet and sample verification of the driver IC, 40-pin connector,
+  rail ratings, power sequencing, external S-Wire PMIC, initialization sequence
+  and OLED lifetime). The landscape keyboard and the clamshell screen and
+  keyboard have not been chosen; their key counts, sizes and interfaces are not
   fixed.
 - **Battery and power circuit.** Not chosen; development uses a stable
   external supply.
@@ -184,8 +192,13 @@ Other parts of casξ work with kyto's hardware:
   Python dependencies, how the symbol, footprint and 3D model libraries are
   pinned, the name of the design tool job and whether it is required, and how
   the checks judge KiCad's board STEP and the 3MF print models.
-- **Display, input and rendering stack.** Not decided in krepi; the screen
-  and keyboard interfaces follow that decision.
+- **Display, input and rendering stack.** krepi's display stack covers RP1
+  MIPI DSI (with RP1 I2C and GPIO control side-channels) and BCM2712 HDMI over
+  the HVS, with CPU software rendering and software rotation in kosmo; the
+  chosen landscape handheld screen operates within those display interfaces
+  (native 4-lane RP1 MIPI DSI primary with a BCM2712 HDMI0 fallback bay). The
+  landscape keyboard and the clamshell screen and keyboard remain to be matched
+  as they are chosen.
 - **Thermal design.** The cooling parts, fan and air path have not been chosen; they
   follow measurements of the device under sustained load.
 - **Measurement data and binary files.** Raw files of measurements taken by

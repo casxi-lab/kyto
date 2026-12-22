@@ -241,5 +241,5 @@ Other parts of casξ work with kyto's hardware:
   lines stay free of voltage after every kind of reset while the board under
   test is off, whether the HDMI port of the capture device feeds voltage into
   a board that is off, the delay that the capture device adds, and up to
-  which frame rate RGB capture at 1080p is exact, since 60 frames per second
-  comes close to the bandwidth of USB 3.0.
+  which frame rate RGB capture at 1080p is exact, since 24-bit RGB at 60
+  frames per second comes close to the usable bandwidth of USB 3.0.

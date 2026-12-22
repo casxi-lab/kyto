@@ -109,10 +109,12 @@
   run plans on simulated devices and on a bench of the devices that it has
   drivers for and writes the bench self-test kernel in `tools/self-test/`;
   `cargo xtask check` runs the format, Clippy and test steps in both.
-  Before committing, run `cargo xtask check`, `git diff --check` and
-  `git diff --cached --check` and review the staged diff. CI runs
-  `cargo xtask check` on every pull request to `main` and every push to
-  `main`. The change that adds the first design file or model also adds the
+  CI runs `cargo xtask check` on every pull request to `main` and every push
+  to `main`, and its result decides: do not run it locally first. When it
+  fails, fix the change from the log, and reproduce the failing step locally
+  only when the log does not show the cause. Before committing, run
+  `git diff --check` and `git diff --cached --check` and review the staged
+  diff. The change that adds the first design file or model also adds the
   checks of the design tools, KiCad 10.0.8 and build123d 0.13.0, as `xtask`
   steps in a separate job on the hosted `ubuntu-24.04` runner, and updates
   `CONTRIBUTING.md` and these instructions; the rules for design files are in

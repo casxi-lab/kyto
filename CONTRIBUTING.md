@@ -9,14 +9,17 @@ once and run these commands from the repository root:
 
 ```sh
 git config --local core.hooksPath .githooks
-cargo xtask check
 git diff --check
 git diff --cached --check
 ```
 
 The first command enables the commit message hook in `.githooks/commit-msg`.
-`cargo xtask check` runs the required checks that the next section describes.
-The last two report whitespace errors in unstaged and staged changes.
+The last two report whitespace errors in unstaged and staged changes. The
+required checks, which the next section describes, run in CI on every pull
+request to `main`, so there is no need to run them locally first. When CI
+fails, its log names the step. If the log does not show the cause, reproduce
+that step locally: the log prints each `fmt`, `clippy` and `test` command
+after a `$`, and `cargo xtask check` runs all the steps.
 
 ## Building and checking
 

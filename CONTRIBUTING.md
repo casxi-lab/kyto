@@ -17,8 +17,9 @@ The first command enables the commit message hook in `.githooks/commit-msg`.
 The last two report whitespace errors in unstaged and staged changes. The
 required checks, which the next section describes, run in CI on every pull
 request to `main`, so there is no need to run them locally first. When CI
-fails, its log names the step; `cargo xtask check` runs the same steps
-locally if the log does not show the cause.
+fails, its log names the step. If the log does not show the cause, reproduce
+that step locally: the log prints each `fmt`, `clippy` and `test` command
+after a `$`, and `cargo xtask check` runs all the steps.
 
 ## Building and checking
 

@@ -185,12 +185,13 @@ Other parts of casξ work with kyto's hardware:
   Two clamshell layouts remain open: a thinner one with two pouch packs in the
   base, and a deeper one with two 21700 cells in a cylinder along the rear
   edge. The choice waits for printed mockups of both, because paper mockups
-  lack the stiffness of a hard shell. It is made before work starts on the
-  clamshell's screen and keyboard module prototypes, its two enclosure halves
-  and its carrier board. The outlines of both layouts are nominal until the
-  printed mockups are measured. The key count, the pointing device, the hinge,
-  the internal arrangement and the place of the compute module also remain
-  open.
+  have neither the weight of the device nor the stiffness of a hard shell. It
+  is made before work starts on the clamshell's screen and keyboard module
+  prototypes, its two enclosure halves and its carrier board. The outer
+  dimensions of both layouts are nominal values so far; the printed mockups
+  will be measured. The key count, the key pitch, the pointing device, the
+  hinge, the internal arrangement and the place of the compute module also
+  remain open.
 - **Compute module variant.** Both forms use the same Compute Module 5 order
   code, with wireless. The memory size, the on-board storage capacity and
   whether a Lite module without eMMC is used are chosen by a comparison

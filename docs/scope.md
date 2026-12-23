@@ -179,11 +179,19 @@ Other parts of casξ work with kyto's hardware:
   and thermal clearance, and desk stability while hard-shell stiffness and
   battery weight distribution require printed mockups, and the exact shell
   geometry, battery form factor, key count, key pitch, internal arrangement
-  and compute module placement remain open. The clamshell has a screen of 7
-  to 8.8 inches diagonal in the lid and a compact QWERTY keyboard in the
-  base, with the mathematics keys on a function layer; within the clamshell,
-  the screen size, the key count, the arrangement and the place of the
-  compute module are not fixed.
+  and compute module placement remain open. The clamshell has the same
+  6.67 in 20:9 screen in the lid. The base has a compact QWERTY keyboard, with
+  the mathematics keys on a function layer, and a built-in pointing device.
+  Two clamshell layouts remain open: a thinner one with two pouch packs in the
+  base, and a deeper one with two 21700 cells in a cylinder along the rear
+  edge. The choice waits for printed mockups of both, because paper mockups
+  have neither the weight of the device nor the stiffness of a hard shell. It
+  is made before work starts on the clamshell's screen and keyboard module
+  prototypes, its two enclosure halves and its carrier board. The outer
+  dimensions of both layouts are nominal values so far; the printed mockups
+  will be measured. The key count, the key pitch, the pointing device, the
+  hinge, the internal arrangement and the place of the compute module also
+  remain open.
 - **Compute module variant.** Both forms use the same Compute Module 5 order
   code, with wireless. The memory size, the on-board storage capacity and
   whether a Lite module without eMMC is used are chosen by a comparison

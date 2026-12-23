@@ -323,5 +323,6 @@ mod tests {
         assert_eq!(yuy2(&grey), [100, 128, 100, 128]);
         assert_eq!(yuy2(&coloured), yuy2(&grey));
         assert_eq!(yuy2(&[255, 0, 0, 0, 0, 0]), [53, 114, 0, 192]);
+        assert_eq!(yuy2(&[255, 0, 0, 255, 0, 0]), [53, 100, 53, 255]);
     }
 }

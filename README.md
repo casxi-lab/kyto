@@ -110,12 +110,12 @@ controller (Snaptron F-Series metal domes with a custom printed and die-cut
 membrane overlay and a Raspberry Pi RP2040 USB HID controller) are fixed; no
 other part of the device has been chosen, and the clamshell keyboard, the key
 count, the key pitch and the arrangement within each form remain open.
-Nothing has been
-designed or modelled yet: there are no design files and no models, and nothing
-to build, order, print or assemble. The bench tool in `tools/` is partly
-written: it runs [run plans](docs/bench/formats.md#run-plans) on a bench of
-the devices that it has drivers for and on simulated devices, and writes their
-receipts and the receipts' public versions. Its library reads [board
+Nothing has been designed or modelled yet: there are no design files and no
+models, and nothing to build, order, print or assemble. The bench tool in
+`tools/` is partly written: it runs
+[run plans](docs/bench/formats.md#run-plans) on a bench of the devices that it
+has drivers for and on simulated devices, and writes their receipts and the
+receipts' public versions. Its library reads [board
 descriptions, identity records, instance configurations and run
 plans](docs/bench/formats.md), with the Raspberry Pi 5 description built in,
 checks payloads, reads what a cold boot shows, judges cold boots, entries and

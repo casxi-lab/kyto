@@ -38,10 +38,11 @@ pub struct CaptureKnobs {
     /// The device delivers [`PixelFormat::Yuy2`], which is lossy.
     pub lossy: bool,
     /// While the display stalls: a frame that is due in this range of time
-    /// never comes, and the signal stays. Set the range before it begins.
+    /// never comes, and the signal stays. Set the range before it begins, and
+    /// keep it until a frame that is due after it was returned.
     pub stalled: Range<Nanos>,
     /// While the device has no signal: a frame that is due in this range of
-    /// time never comes either. Set the range before it begins.
+    /// time never comes either. Set and keep the range like the one above.
     pub no_signal: Range<Nanos>,
     /// Every call fails, as when the device is unplugged.
     pub fails: bool,
@@ -289,9 +290,15 @@ mod tests {
         assert_eq!(capture.next_frame(ms(110)), lost(ms(110), Some(1)));
         assert_eq!(capture.next_frame(ms(200)), frame(13));
         assert_eq!(world.now(), ms(130));
+        assert_eq!(capture.capabilities().unwrap().signal, Signal::Locked);
         // A signal that is lost at the deadline is lost.
         world.knobs().capture.no_signal = ms(135)..ms(150);
         assert_eq!(capture.next_frame(ms(135)), lost(ms(135), Some(13)));
+        assert_eq!(capture.next_frame(ms(200)), frame(15));
+        // A frame that came before the signal was lost is still there.
+        world.knobs().capture.no_signal = ms(165)..ms(200);
+        world.wait_until(ms(170));
+        assert_eq!(capture.next_frame(ms(170)), frame(16));
         // An unplugged device is an error, not a lost signal.
         world.knobs().capture.fails = true;
         let error = capture.next_frame(ms(200)).unwrap_err();
@@ -315,6 +322,6 @@ mod tests {
         let coloured = [102, 100, 100, 100, 100, 100];
         assert_eq!(yuy2(&grey), [100, 128, 100, 128]);
         assert_eq!(yuy2(&coloured), yuy2(&grey));
-        assert_eq!(yuy2(&[255, 0, 0, 255, 0, 0]), [53, 100, 53, 255]);
+        assert_eq!(yuy2(&[255, 0, 0, 0, 0, 0]), [53, 114, 0, 192]);
     }
 }

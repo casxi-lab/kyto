@@ -3,9 +3,11 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
-use crate::device::{Clock, Nanos, PowerState};
+use crate::device::{Clock, Key, Nanos, PowerState};
 
+use super::capture::CaptureKnobs;
 use super::console::{ConsoleKnobs, ConsoleState};
+use super::injector::{InjectorKnobs, InjectorState};
 use super::meter::MeterKnobs;
 use super::relay::RelayKnobs;
 use super::tftp::{TftpKnobs, TftpState};
@@ -31,6 +33,7 @@ pub(super) struct World {
     supply: Vec<(Nanos, PowerState)>,
     pub(super) console: ConsoleState,
     pub(super) tftp: TftpState,
+    pub(super) injector: InjectorState,
 }
 
 /// The fault knobs of every device of a world.
@@ -41,6 +44,8 @@ pub struct Knobs {
     pub meter: MeterKnobs,
     pub console: ConsoleKnobs,
     pub tftp: TftpKnobs,
+    pub injector: InjectorKnobs,
+    pub capture: CaptureKnobs,
 }
 
 /// How the supply follows the relay's contacts.
@@ -72,6 +77,13 @@ impl SimWorld {
     /// not the contacts followed.
     pub fn power_commands(&self) -> Vec<(Nanos, PowerState)> {
         self.0.borrow().commands.clone()
+    }
+
+    /// Every key report that the board has taken by now: when, and the keys
+    /// that it held, in the order of their usage IDs.
+    pub fn key_reports(&self) -> Vec<(Nanos, Vec<Key>)> {
+        let world = self.0.borrow();
+        world.injector.taken_by(world.now)
     }
 
     pub(super) fn borrow(&self) -> Ref<'_, World> {

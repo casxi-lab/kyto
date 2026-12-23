@@ -108,9 +108,9 @@ are built on, the landscape handheld screen (DXQ667003-V0, a 6.67 in 20:9
 flexible AMOLED) and the landscape handheld keyboard switch family and
 controller (Snaptron F-Series metal domes with a custom printed and die-cut
 membrane overlay and a Raspberry Pi RP2040 USB HID controller) are fixed; no
-other part has been chosen, and the clamshell screen and keyboard, the key
-count, the key pitch and the arrangement within each form remain open. Nothing
-has been
+other part of the device has been chosen, and the clamshell screen and
+keyboard, the key count, the key pitch and the arrangement within each form
+remain open. Nothing has been
 designed or modelled yet: there are no design files and no models, and nothing
 to build, order, print or assemble. The bench tool in `tools/` is partly
 written: it runs [run plans](docs/bench/formats.md#run-plans) on a bench of
@@ -121,19 +121,21 @@ plans](docs/bench/formats.md), with the Raspberry Pi 5 description built in,
 checks payloads, reads what a cold boot shows, judges cold boots, entries and
 runs, writes and reads receipts and their public versions, and derives the
 verdicts of a receipt again from what it records. The tool has the interfaces
-of four kinds of device, each with a simulated device and a driver for one
-real device: an LCUS-1 USB relay module for power commands; a TI INA228 power
-monitor read through a Microchip MCP2221A USB bridge, which confirms power-on
-and power-off by the supply voltage; a USB serial adapter for the serial
-console; and the directory of a TFTP server for payload delivery. Its commands
-run a plan, switch a bench's supply off and confirm it, and publish a payload
+of six kinds of device, each with a simulated device. Four have a driver for
+one real device: an LCUS-1 USB relay module for power commands; a TI INA228
+power monitor read through a Microchip MCP2221A USB bridge, which confirms
+power-on and power-off by the supply voltage; a USB serial adapter for the
+serial console; and the directory of a TFTP server for payload delivery. The
+other two, for input injection and display capture, have no driver, and no
+command uses them yet. The tool's commands run a plan, switch a bench's supply
+off and confirm it, and publish a payload
 without powering the board. [`tools/self-test/`](tools/self-test) holds the
 bench self-test: a small kernel for the Raspberry Pi 5, written from its
 instruction words, that answers lines on the debug UART, its `config.txt` and
 a run plan that boots it from the network and sends it a line. It has run on
-simulated devices and on a bench. The tool has no input injection or
-display capture yet. A receipt is evidence only when a clean, known revision
-of the tool wrote it on real devices. Apart from the bench tool, the board
+simulated devices and on a bench. A receipt is evidence only when a clean,
+known revision of the tool wrote it on real devices. Apart from the bench
+tool, the board
 descriptions, the formats of run plans and receipts and the bench self-test,
 none of the items above exists today. Until a power circuit exists, the
 development boards, a whole Raspberry Pi 5 board and a Compute Module 5 in its

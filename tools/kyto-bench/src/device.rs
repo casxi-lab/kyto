@@ -233,7 +233,8 @@ pub struct Injected {
 /// Whether and when the board took a report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
-    /// It took the report at this time.
+    /// It took the report. The time is when the word of it reached the bench,
+    /// which can be later by the delay of the link to the injector.
     At(Nanos),
     /// It had not taken the report by this time, when the wait ended. It may
     /// still take it later. Whether the report of the next operation then

@@ -18,9 +18,11 @@ pub struct SimInjector {
 /// Faults of the injector and of the board that polls it.
 #[derive(Clone, Debug, Default)]
 pub struct InjectorKnobs {
-    /// How long after a report was sent the board takes it.
+    /// How long the board takes to take a report that is sent while this is
+    /// set.
     pub taken_after: Nanos,
-    /// The board takes no report, as when it stopped polling.
+    /// The board never takes a report that is sent while this is set, as when
+    /// it stopped polling.
     pub never_taken: bool,
     /// The injector cannot tell when the board takes a report.
     pub cannot_tell: bool,
@@ -287,7 +289,25 @@ mod tests {
         assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
         assert_eq!(world.now(), ms(2_060));
         assert_eq!(world.key_reports(), [(ms(60), vec![a])]);
-        // Neither is an injector that fails over a working link.
+        // A report that the board takes after the break does not hide it, and
+        // one that it took before the break is still reported as taken.
+        world.knobs().injector = InjectorKnobs {
+            taken_after: ms(50),
+            link_lost_at: Some(ms(2_090)),
+            ..Default::default()
+        };
+        let error = injector.release(a, ms(100)).unwrap_err();
+        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
+        assert_eq!(world.now(), ms(2_090));
+        world.wait_until(ms(2_110));
+        assert_eq!(world.key_reports().last(), Some(&(ms(2_110), vec![])));
+        world.knobs().injector.link_lost_at = Some(ms(2_200));
+        let pressed = injector.press(a, ms(100)).unwrap();
+        assert_eq!(pressed.taken, Taken::At(ms(2_160)));
+        world.knobs().injector.link_lost_at = Some(ms(2_210));
+        let error = injector.release(a, ms(100)).unwrap_err();
+        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
+        // Nor is an injector that fails over a working link one that lost it.
         world.knobs().injector = InjectorKnobs {
             fails: true,
             ..Default::default()
@@ -345,7 +365,10 @@ mod tests {
         let error = injector.press(key(0x0A), ms(0)).unwrap_err();
         assert!(matches!(error, InjectError::Refused { .. }), "{error}");
         assert_eq!(world.key_reports(), reports);
+        // The refused key is not held either.
         injector.release(key(0x04), ms(0)).unwrap();
+        let held = world.key_reports().pop().unwrap().1;
+        assert!(!held.contains(&key(0x0A)));
         assert!(injector.press(key(0x0A), ms(0)).is_ok());
     }
 }

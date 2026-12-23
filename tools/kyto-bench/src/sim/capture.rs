@@ -1,5 +1,7 @@
 //! The simulated display capture and the display that it captures.
 
+use std::ops::Range;
+
 use crate::device::{
     CaptureCapabilities, CaptureError, Captured, Clock, DisplayCapture, Frame, Nanos, PixelFormat,
     Signal,
@@ -13,8 +15,8 @@ pub struct SimDisplay {
     pub width: u32,
     /// The height in pixels.
     pub height: u32,
-    /// The time from one frame to the next. Frame `n`, counted from 0,
-    /// arrives when `n` of them have passed since time 0.
+    /// The time from one frame to the next. Frame `n`, counted from 0, is due
+    /// when `n` of them have passed since time 0.
     pub frame_period: Nanos,
     /// Gives the pixels of a frame from its number, as
     /// [`PixelFormat::Rgb24`].
@@ -35,33 +37,46 @@ pub struct SimCapture {
 pub struct CaptureKnobs {
     /// The device delivers [`PixelFormat::Yuy2`], which is lossy.
     pub lossy: bool,
-    /// The frames due from this time on do not come, while the signal stays.
-    pub stalls_at: Option<Nanos>,
-    /// The device loses the signal at this time, and the frames due from then
-    /// on do not come.
-    pub signal_lost_at: Option<Nanos>,
+    /// From the start of this range to before its end, the display stalls: a
+    /// frame that is due then never comes, while the signal stays. A test sets
+    /// it before it starts.
+    pub stalled: Range<Nanos>,
+    /// The same, but the device has no signal.
+    pub no_signal: Range<Nanos>,
     /// Every call fails, as when the device is unplugged.
     pub fails: bool,
 }
 
 impl CaptureKnobs {
-    /// The number of the newest frame that arrived by `at`, if one did.
-    fn newest(&self, at: Nanos, frame_period: Nanos) -> Option<u64> {
-        let end = [self.stalls_at, self.signal_lost_at]
-            .into_iter()
-            .flatten()
-            .min();
-        let at = match end {
-            Some(end) if end <= at => end.0.checked_sub(1)?,
-            _ => at.0,
-        };
-        Some(at / frame_period.0)
+    /// The range that keeps a frame due at `at` from coming, if one does.
+    fn gap(&self, at: Nanos) -> Option<&Range<Nanos>> {
+        let mut gaps = [&self.stalled, &self.no_signal].into_iter();
+        gaps.find(|gap| gap.contains(&at))
+    }
+
+    /// The number of the newest frame that came by `now`, if one did.
+    fn newest(&self, now: Nanos, period: Nanos) -> Option<u64> {
+        let mut number = now.0 / period.0;
+        while let Some(gap) = self.gap(Nanos(number * period.0)) {
+            number = gap.start.0.checked_sub(1)? / period.0;
+        }
+        Some(number)
+    }
+
+    /// The number of the first frame that comes after `now`, if one does.
+    fn next(&self, now: Nanos, period: Nanos) -> Option<u64> {
+        let mut number = (now.0 / period.0).checked_add(1)?;
+        while let Some(gap) = self.gap(Nanos(number.checked_mul(period.0)?)) {
+            number = gap.end.0.div_ceil(period.0);
+        }
+        Some(number)
     }
 
     fn signal(&self, now: Nanos) -> Signal {
-        match self.signal_lost_at {
-            Some(lost_at) if lost_at <= now => Signal::Lost,
-            _ => Signal::Locked,
+        if self.no_signal.contains(&now) {
+            Signal::Lost
+        } else {
+            Signal::Locked
         }
     }
 }
@@ -92,19 +107,6 @@ impl SimCapture {
         }
         Ok(knobs)
     }
-
-    /// Returns frame `sequence`, which has arrived.
-    fn frame(&mut self, sequence: u64, lossy: bool) -> Captured {
-        self.last = Some(sequence);
-        let pixels = (self.display.picture)(sequence);
-        let size = u64::from(self.display.width) * u64::from(self.display.height) * 3;
-        assert_eq!(pixels.len() as u64, size, "the picture fills the display");
-        Captured::Frame(Frame {
-            sequence,
-            at: Nanos(sequence * self.display.frame_period.0),
-            bytes: if lossy { yuy2(&pixels) } else { pixels },
-        })
-    }
 }
 
 impl DisplayCapture for SimCapture {
@@ -127,23 +129,31 @@ impl DisplayCapture for SimCapture {
     fn next_frame(&mut self, deadline: Nanos) -> Result<Captured, CaptureError> {
         let knobs = self.knobs()?;
         let period = self.display.frame_period;
-        let held = knobs.newest(self.world.now(), period);
-        if let Some(sequence) = held.filter(|held| Some(*held) > self.last) {
-            return Ok(self.frame(sequence, knobs.lossy));
-        }
-        // No new frame has arrived yet, so the next one is due after now.
-        let until = self.world.now().max(deadline);
-        let next = self.last.map_or(0, |last| last + 1);
-        if knobs.newest(until, period) >= Some(next) {
-            self.world.wait_until(Nanos(next * period.0));
-            return Ok(self.frame(next, knobs.lossy));
-        }
-        let at = self.world.wait_until(until);
-        let last = self.last;
-        Ok(match knobs.signal(at) {
-            Signal::Lost => Captured::SignalLost { at, last },
-            Signal::Locked | Signal::Unknown => Captured::NoNewFrame { at, last },
-        })
+        let now = self.world.now();
+        let held = knobs.newest(now, period);
+        let coming = knobs.next(now, period);
+        let Some(sequence) = held
+            .filter(|held| Some(*held) > self.last)
+            .or(coming.filter(|next| Nanos(next * period.0) <= deadline))
+        else {
+            let at = self.world.wait_until(deadline);
+            let last = self.last;
+            return Ok(match knobs.signal(at) {
+                Signal::Lost => Captured::SignalLost { at, last },
+                Signal::Locked | Signal::Unknown => Captured::NoNewFrame { at, last },
+            });
+        };
+        let at = Nanos(sequence * period.0);
+        self.world.wait_until(at);
+        self.last = Some(sequence);
+        let pixels = (self.display.picture)(sequence);
+        let size = u64::from(self.display.width) * u64::from(self.display.height) * 3;
+        assert_eq!(pixels.len() as u64, size, "the picture fills the display");
+        Ok(Captured::Frame(Frame {
+            sequence,
+            at,
+            bytes: if knobs.lossy { yuy2(&pixels) } else { pixels },
+        }))
     }
 }
 
@@ -151,10 +161,11 @@ impl DisplayCapture for SimCapture {
 /// of a row one colour, that of their mean, by the factors of BT.709.
 fn yuy2(rgb: &[u8]) -> Vec<u8> {
     let luma = |[r, g, b]: [i32; 3]| (54 * r + 183 * g + 19 * b) / 256;
-    rgb.chunks_exact(6)
+    let (pairs, _) = rgb.as_chunks::<6>();
+    pairs
+        .iter()
         .flat_map(|pair| {
-            let pair: [i32; 6] = std::array::from_fn(|i| i32::from(pair[i]));
-            let [r0, g0, b0, r1, g1, b1] = pair;
+            let [r0, g0, b0, r1, g1, b1] = pair.map(i32::from);
             let (r, g, b) = ((r0 + r1) / 2, (g0 + g1) / 2, (b0 + b1) / 2);
             let mean = luma([r, g, b]);
             [
@@ -237,7 +248,7 @@ mod tests {
     #[test]
     fn no_new_frame_by_the_deadline_keeps_the_last_number() {
         let (world, mut capture) = bench();
-        world.knobs().capture.stalls_at = Some(ms(20));
+        world.knobs().capture.stalled = ms(20)..ms(250);
         assert_eq!(capture.next_frame(ms(5)), frame(0));
         // The next frame is due after this deadline.
         let none = |at, last| Ok(Captured::NoNewFrame { at, last });
@@ -248,16 +259,19 @@ mod tests {
         assert_eq!(capture.next_frame(ms(100)), none(ms(100), Some(1)));
         assert_eq!(capture.next_frame(ms(200)), none(ms(200), Some(1)));
         assert_eq!(capture.capabilities().unwrap().signal, Signal::Locked);
+        // A frame that comes again before the deadline ends the wait.
+        assert_eq!(capture.next_frame(ms(400)), frame(25));
+        assert_eq!(world.now(), ms(250));
         // A display that never showed anything has no last number.
         let (world, mut capture) = bench();
-        world.knobs().capture.stalls_at = Some(ms(0));
+        world.knobs().capture.stalled = ms(0)..Nanos(u64::MAX);
         assert_eq!(capture.next_frame(ms(30)), none(ms(30), None));
     }
 
     #[test]
     fn a_lost_signal_is_told_from_a_missing_frame() {
         let (world, mut capture) = bench();
-        world.knobs().capture.signal_lost_at = Some(ms(15));
+        world.knobs().capture.no_signal = ms(15)..ms(125);
         assert_eq!(capture.next_frame(ms(100)), frame(0));
         assert_eq!(capture.next_frame(ms(100)), frame(1));
         assert_eq!(capture.capabilities().unwrap().signal, Signal::Locked);
@@ -267,15 +281,17 @@ mod tests {
             last: Some(1),
         };
         assert_eq!(capture.next_frame(ms(14)), Ok(none));
-        let lost = Captured::SignalLost {
-            at: ms(100),
-            last: Some(1),
-        };
-        assert_eq!(capture.next_frame(ms(100)), Ok(lost));
+        let lost = |at, last| Ok(Captured::SignalLost { at, last });
+        assert_eq!(capture.next_frame(ms(100)), lost(ms(100), Some(1)));
         assert_eq!(capture.capabilities().unwrap().signal, Signal::Lost);
-        // Frames come again with the signal.
-        world.knobs().capture.signal_lost_at = None;
-        assert_eq!(capture.next_frame(ms(100)), frame(10));
+        // Without a signal from the start, a wait still lasts until its
+        // deadline, unless the signal comes back with a frame before that.
+        assert_eq!(capture.next_frame(ms(110)), lost(ms(110), Some(1)));
+        assert_eq!(capture.next_frame(ms(200)), frame(13));
+        assert_eq!(world.now(), ms(130));
+        // A signal that is lost at the deadline is lost.
+        world.knobs().capture.no_signal = ms(135)..ms(150);
+        assert_eq!(capture.next_frame(ms(135)), lost(ms(135), Some(13)));
         // An unplugged device is an error, not a lost signal.
         world.knobs().capture.fails = true;
         let error = capture.next_frame(ms(200)).unwrap_err();
@@ -299,5 +315,6 @@ mod tests {
         let coloured = [102, 100, 100, 100, 100, 100];
         assert_eq!(yuy2(&grey), [100, 128, 100, 128]);
         assert_eq!(yuy2(&coloured), yuy2(&grey));
+        assert_eq!(yuy2(&[255, 0, 0, 255, 0, 0]), [53, 100, 53, 255]);
     }
 }

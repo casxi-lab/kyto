@@ -174,7 +174,9 @@ impl Key {
     pub const MAX_HELD: usize = 6;
 
     /// The key with the usage ID `usage`, 0x04 to 0xE7. The IDs below stand
-    /// for no key and for errors, and those above are reserved.
+    /// for no key and for errors, and those above are reserved. An injector
+    /// may still refuse a key that it cannot send, such as one of the few
+    /// reserved IDs in between.
     pub const fn new(usage: u8) -> Option<Self> {
         match usage {
             0x04..=0xE7 => Some(Self(usage)),
@@ -194,11 +196,11 @@ impl Key {
     }
 }
 
-/// Presses and releases keys on the board as a USB keyboard. Each operation
-/// sends one report, of every key that is held after it, and waits for the
-/// board to take it, for up to `within` after it was sent: a USB host polls a
-/// keyboard, and never sees a report that it does not poll for. A device that
-/// cannot tell when a report was taken does not wait.
+/// Presses and releases keys on the board as a USB keyboard. Each press and
+/// each release sends one report, of every key that is held after it, and
+/// waits for the board to take it, for up to `within` after it was sent: a
+/// USB host polls a keyboard, and never sees a report that it does not poll
+/// for. A device that cannot tell when a report was taken does not wait.
 ///
 /// Keys stay held between two operations, however long that is; what a device
 /// needs for that, such as a heartbeat, is the work of its driver. The
@@ -211,11 +213,13 @@ pub trait KeyInjector {
     fn press(&mut self, key: Key, within: Nanos) -> Result<Injected, InjectError>;
     /// Releases `key`.
     fn release(&mut self, key: Key, within: Nanos) -> Result<Injected, InjectError>;
-    /// Presses `key`, and sends its release `duration` after the press was
-    /// sent, whether or not the board took the press by then. Nothing is sent
-    /// between the two, and the wait for the press ends when the release is
-    /// due. A caller that captures frames while the key is held presses and
-    /// releases it instead. The error is that of the press.
+    /// Presses `key`, and releases it when `duration` has passed since the
+    /// press was sent, whether or not the board took the press by then. No
+    /// other report is sent between the two. Each waits up to `within`, and
+    /// the press no longer than until the release is due. The error is that
+    /// of the press; that of the release is in [`Held`]. A caller that
+    /// captures frames while the key is held calls [`KeyInjector::press`] and
+    /// [`KeyInjector::release`] instead.
     fn hold(&mut self, key: Key, duration: Nanos, within: Nanos) -> Result<Held, InjectError>;
     /// Releases every key.
     fn release_all(&mut self, within: Nanos) -> Result<Injected, InjectError>;
@@ -233,7 +237,8 @@ pub struct Injected {
 /// Whether and when the board took a report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
-    /// It took the report. The time is when the word of it reached the bench,
+    /// It took the report of this operation; that it now took an earlier one
+    /// does not count. The time is when the word of it reached the bench,
     /// which can be later by the delay of the link to the injector.
     At(Nanos),
     /// It had not taken the report by this time, when the wait ended. It may
@@ -273,9 +278,10 @@ pub trait DisplayCapture {
     /// The next frame, or why none came by `deadline`. The device keeps only
     /// its newest frame, so a frame that it replaced before this call shows
     /// as a gap in the numbers. Without a frame, with or without a signal,
-    /// the wait lasts until `deadline`; a deadline that has passed does not
-    /// wait: the device gives a new frame that it holds already, or says at
-    /// once that there is none.
+    /// the wait lasts until `deadline`. A new frame that the device holds
+    /// already comes at once, even when it arrived after a `deadline` that
+    /// has passed, unlike a chunk of [`Console::receive`]; when it holds none,
+    /// such a deadline does not wait.
     fn next_frame(&mut self, deadline: Nanos) -> Result<Captured, CaptureError>;
 }
 
@@ -287,7 +293,8 @@ pub struct CaptureCapabilities {
     /// range of the frames. A device for which this is not known says no.
     pub lossless: bool,
     pub format: PixelFormat,
-    /// The width of a frame in pixels.
+    /// The width of a frame in pixels, an even number in a format that holds
+    /// pixels in twos.
     pub width: u32,
     /// The height of a frame in pixels.
     pub height: u32,
@@ -302,7 +309,8 @@ pub struct CaptureCapabilities {
 pub enum PixelFormat {
     /// 3 bytes for each pixel: red, green and blue.
     Rgb24,
-    /// 4 bytes for each pixel: red, green, blue and one that means nothing.
+    /// 4 bytes for each pixel: red, green, blue and a 0, which the driver
+    /// writes whatever the device gave.
     Rgb32,
     /// 4 bytes for each two pixels of a row, Y0, U, Y1 and V: a brightness of
     /// their own and one colour for both, so it is lossy.
@@ -321,13 +329,15 @@ pub enum Signal {
     Unknown,
 }
 
-/// What [`DisplayCapture::next_frame`] returned.
+/// What [`DisplayCapture::next_frame`] returned. Without a frame, `at` is
+/// when the wait ended, and `last` is the number of the last frame returned,
+/// if any was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Captured {
     /// A frame newer than the last one returned.
     Frame(Frame),
     /// No new frame came by the deadline, and the device knows of no lost
-    /// signal. `last` is the number of the last frame returned, if any was.
+    /// signal.
     NoNewFrame { at: Nanos, last: Option<u64> },
     /// No new frame came by the deadline, when the device had no signal. A
     /// picture that the device makes itself is not a frame.
@@ -337,7 +347,9 @@ pub enum Captured {
 /// A frame of the board's display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
-    /// Its number, higher than that of every frame before it.
+    /// Its number: 1 more than that of the frame before it, and higher by
+    /// more than 1 when the device replaced frames in between. After a lost
+    /// signal or a stall it can be higher by any amount.
     pub sequence: u64,
     /// When it arrived on the bench host.
     pub at: Nanos,

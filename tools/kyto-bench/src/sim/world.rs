@@ -63,7 +63,7 @@ pub struct SupplyKnobs {
 
 impl SimWorld {
     /// A world at time 0 with the contacts open, the supply off, no console
-    /// output, nothing staged and every knob off.
+    /// output, nothing staged, no key report taken and every knob off.
     pub fn new() -> Self {
         Self::default()
     }

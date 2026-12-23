@@ -24,7 +24,7 @@ macro_rules! sources {
 /// Every source of the library and of the command, and the test files that
 /// the contract may name. The modules that any source of the crates
 /// declares are checked against this list, so a new module joins it.
-const SOURCES: [(&str, &str); 53] = sources![
+const SOURCES: [(&str, &str); 55] = sources![
     "tools/kyto-bench-core/src/board.rs",
     "tools/kyto-bench-core/src/bootloader.rs",
     "tools/kyto-bench-core/src/digest.rs",
@@ -67,8 +67,10 @@ const SOURCES: [(&str, &str); 53] = sources![
     "tools/kyto-bench/src/provenance.rs",
     "tools/kyto-bench/src/record.rs",
     "tools/kyto-bench/src/run.rs",
+    "tools/kyto-bench/src/sim/capture.rs",
     "tools/kyto-bench/src/sim/console.rs",
     "tools/kyto-bench/src/sim/ina228.rs",
+    "tools/kyto-bench/src/sim/injector.rs",
     "tools/kyto-bench/src/sim/meter.rs",
     "tools/kyto-bench/src/sim/mod.rs",
     "tools/kyto-bench/src/sim/relay.rs",

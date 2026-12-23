@@ -37,11 +37,11 @@ pub struct SimCapture {
 pub struct CaptureKnobs {
     /// The device delivers [`PixelFormat::Yuy2`], which is lossy.
     pub lossy: bool,
-    /// From the start of this range to before its end, the display stalls: a
-    /// frame that is due then never comes, while the signal stays. A test sets
-    /// it before it starts.
+    /// While the display stalls: a frame that is due in this range of time
+    /// never comes, and the signal stays. Set the range before it begins.
     pub stalled: Range<Nanos>,
-    /// The same, but the device has no signal.
+    /// While the device has no signal: a frame that is due in this range of
+    /// time never comes either. Set the range before it begins.
     pub no_signal: Range<Nanos>,
     /// Every call fails, as when the device is unplugged.
     pub fails: bool,

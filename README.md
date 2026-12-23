@@ -108,9 +108,10 @@ are built on, the screen panel of both forms (DXQ667003-V0, a 6.67 in 20:9
 flexible AMOLED) and the keyboard switch family and controller of both forms
 (Snaptron F-Series metal domes with a custom printed and die-cut membrane
 overlay and a Raspberry Pi RP2040 USB HID controller) are fixed. The battery
-and power circuit are narrowed to two designs, which will both be prototyped
-before one is chosen. No other part of the device has been chosen, and the key
-count, the key pitch and the arrangement within each form remain open.
+and power circuit are narrowed to two candidate designs, which will both be
+prototyped before one is chosen. No other part of the device has been chosen,
+and the key count, the key pitch and the arrangement within each form remain
+open.
 Nothing has been designed or modelled yet: there are no design files and no
 models, and nothing to build, order, print or assemble. The bench tool in
 `tools/` is partly written: it runs

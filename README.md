@@ -26,10 +26,10 @@ Electrical design:
 - **Product screen.** For each form, a screen module and its connection to
   the compute module, with a stated resolution, orientation, pixel format,
   interface, update regions, backlight and refresh target.
-- **Keyboard.** For each form, the key count and layout, the switches, the
-  key matrix and its debouncing, and the path by which key presses reach the
-  compute module: either a keyboard controller that appears as a USB HID
-  device, or scanning through GPIO or I2C.
+- **Keyboard.** For each form, the key count and layout, the switches, the key
+  matrix and its debouncing, and the path by which key presses reach the
+  compute module: USB HID on the USB ports of the RP1 I/O controller, or I2C on
+  the same controller.
 - **Power.** A battery with its charger and fuel gauge, the supply to the
   compute module, the power button, and a shutdown flow that saves state,
   stops computation, cuts power and powers up again as separate steps.
@@ -105,11 +105,11 @@ kyto is newly initialized. The repository holds documentation, the kyto logo,
 a commit hook and the repository checks, which CI runs on every pull request
 to `main` and every push to `main`. The two forms, the compute module they
 are built on, the screen panel of both forms (DXQ667003-V0, a 6.67 in 20:9
-flexible AMOLED) and the landscape handheld keyboard switch family and
-controller (Snaptron F-Series metal domes with a custom printed and die-cut
-membrane overlay and a Raspberry Pi RP2040 USB HID controller) are fixed; no
-other part of the device has been chosen, and the clamshell keyboard, the key
-count, the key pitch and the arrangement within each form remain open.
+flexible AMOLED) and the keyboard switch family and controller of both forms
+(Snaptron F-Series metal domes with a custom printed and die-cut membrane
+overlay and a Raspberry Pi RP2040 USB HID controller) are fixed; no other part
+of the device has been chosen, and the key count, the key pitch and the
+arrangement within each form remain open.
 Nothing has been designed or modelled yet: there are no design files and no
 models, and nothing to build, order, print or assemble. The bench tool in
 `tools/` is partly written: it runs

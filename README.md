@@ -28,7 +28,8 @@ Electrical design:
   interface, update regions, backlight and refresh target.
 - **Keyboard.** For each form, the key count and layout, the switches, the key
   matrix and its debouncing, and the path by which key presses reach the
-  compute module: USB HID on the RP1 xHCI ports, or I2C on the RP1.
+  compute module: USB HID on the USB ports of the RP1 I/O controller, or I2C on
+  the same controller.
 - **Power.** A battery with its charger and fuel gauge, the supply to the
   compute module, the power button, and a shutdown flow that saves state,
   stops computation, cuts power and powers up again as separate steps.

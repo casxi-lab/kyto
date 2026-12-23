@@ -344,6 +344,14 @@ the console stamps each chunk when it arrives on the host, after the
 adapter's own buffering, so a stamp can be later than the board wrote the
 bytes, and every byte of a chunk has the same stamp.
 
+Two more interfaces, for key presses that the bench injects as a USB keyboard
+and for capturing the board's display, have a simulated device each and no
+driver yet, and no command, run plan or receipt uses them. They only report
+what happened: whether and when the board took a key report, a control link
+that broke, a new frame with its number and time, no new frame by a deadline,
+a lost signal, and whether the captured pixels are lossless. Holding a key
+and waiting for a frame go by the same clock as everything else.
+
 ### Wiring a bench
 
 Wire a bench with its supply unplugged at the wall. Every device, model and

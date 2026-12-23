@@ -1,7 +1,8 @@
 //! The kyto hardware-in-the-loop bench tool. It drives a bench through the
 //! device interfaces of [`device`], of which [`sim`] has one simulated device
-//! per class and [`drivers`] the drivers of real devices, stages payload
-//! files that let the board's firmware write only through the write
+//! per class and [`drivers`] the drivers of real devices, of every class but
+//! the key injector and the display capture, which no run uses yet. It stages
+//! payload files that let the board's firmware write only through the write
 //! [`gate`], and knows the revision that its build embeds. Its command line,
 //! [`cli`], reads the files of a run ([`inputs`]), opens the bench of the
 //! instance configuration ([`env`]), runs the plan ([`run`]) while it records

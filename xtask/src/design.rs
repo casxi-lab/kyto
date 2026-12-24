@@ -502,16 +502,18 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     let (design, text) = copy.design(project, true)?;
     session.keep(project, "drc.json", text.as_bytes())?;
     problems.extend(design.problems(version));
-    for exclusion in design.stale(&design_exclusions) {
-        problems.push(format!(
-            "{settings}: no violation matches the exclusion {exclusion}"
-        ));
-    }
+    problems.extend(
+        design
+            .stale(&design_exclusions)
+            .into_iter()
+            .map(|problem| format!("{settings}: {problem}")),
+    );
 
     // The same check of the board that KiCad saved.
     let (saved, text) = copy.design(project, false)?;
     session.keep(project, "drc-saved.json", text.as_bytes())?;
-    if saved.violations != design.violations {
+    // An excluded violation may name other objects in the second report.
+    if saved.problems(version) != design.problems(version) {
         problems.push("the saved board has other violations than before it was saved".to_string());
     }
     let board = project.file("kicad_pcb");

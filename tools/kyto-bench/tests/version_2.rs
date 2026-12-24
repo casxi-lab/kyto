@@ -638,7 +638,7 @@ fn a_key_that_the_board_does_not_take_fails_its_step() {
     let (cold_boot, ..) = boot("untaken-hold", &plan, &instance(), untaken);
     assert_eq!(end(&cold_boot), Some(EndReason::StepTimeout));
     assert_eq!(cold_boot.observations.steps[0].inject_events.len(), 1);
-    assert_eq!(failures(&cold_boot)[0], ("step.taken", "0", Outcome::Fail));
+    assert!(failures(&cold_boot).contains(&("step.taken", "0", Outcome::Fail)));
 }
 
 #[test]

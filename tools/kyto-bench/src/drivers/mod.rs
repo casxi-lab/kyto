@@ -509,6 +509,48 @@ mod tests {
     }
 
     #[test]
+    fn a_device_of_version_2_without_a_driver_is_refused() {
+        let example = include_str!("../../../examples/bench-instance.toml");
+        let placeholder = "replace with the output of openssl rand -hex 16";
+        let example = example
+            .replacen(placeholder, &crate::env::nonce().unwrap(), 1)
+            .replacen("format_version = 1", "format_version = 2", 1);
+        let with = |devices: &str, tables: &str| {
+            let devices = format!("[devices]\n{devices}\n");
+            let text = example.replacen("[devices]\n", &devices, 1) + tables;
+            Instance::parse(&text).unwrap()
+        };
+        assert_eq!(real(&with("", "")), Ok(true));
+        let input = |kind: &str| format!("input = {{ kind = \"{kind}\", model = \"a keyboard\" }}");
+        let times =
+            "\n[input]\npoll_interval_ns = 1000000\ntaken_error_ns = 0\nlink_timeout_ms = 500\n";
+        let meter = |device: &str| {
+            let item = "at = \"the 5 V input\"\nvoltage_range_micro = 40960000\n";
+            format!("\n[[meters]]\nname = \"supply\"\ndevice = \"{device}\"\n{item}")
+        };
+        let instrument = |kind: &str| {
+            let device = format!("name = \"rail\"\nkind = \"{kind}\"\nmodel = \"a meter\"\n");
+            meter("rail") + "\n[[devices.meters]]\n" + &device
+        };
+        let refused = [
+            (
+                with(&input("usb-keyboard"), times),
+                "this build has no input device of the kind usb-keyboard",
+            ),
+            (with(&input(SIMULATED), times), MIXED),
+            (
+                with("", &instrument("usb-meter")),
+                "this build has no instrument of the kind usb-meter, that of rail",
+            ),
+            (with("", &instrument(SIMULATED)), MIXED),
+            (with("", &meter("power_confirmation")), NO_MEASURE),
+        ];
+        for (instance, error) in refused {
+            assert_eq!(real(&instance), Err(error.into()));
+        }
+    }
+
+    #[test]
     fn device_errors_name_no_local_value() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/no-such-directory");
         let port = format!("{dir}/cu.usbserial-AB12CD");

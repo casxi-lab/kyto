@@ -10,8 +10,8 @@ use embassy_rp::peripherals::USB;
 use embassy_rp::{Peri, bind_interrupts, usb};
 use embassy_time::{Duration, Timer};
 use injector_chip::device::{self, Memory};
-use injector_chip::{Keyboard, controller_faults, pullup, started, tune, watchdog};
-use injector_logic::{Injector, Input, Output, Start, WATCHDOG_US};
+use injector_chip::{Keyboard, begin, controller_faults, pullup, tune, watchdog};
+use injector_logic::{Injector, Input, Output, WATCHDOG_US};
 use kyto_link::{Faults, Reset};
 
 use crate::board::{self, MAIN_LOOP, restart};
@@ -30,18 +30,9 @@ bind_interrupts!(struct Interrupts {
 
 #[embassy_executor::main]
 async fn main(_: Spawner) {
-    // The pull-up may still be on from the run before. The library waits for the
-    // crystal without a limit, so the watchdog runs before it.
-    pullup::off(&Hardware);
-    watchdog::start(&Hardware, WATCHDOG_US as u32);
-    let started = started(&Hardware);
-    let mut chip = embassy_rp::init(Config::default());
-    let start = Start {
-        identity: identity(),
-        starts: started.starts,
-        reset: started.reset,
-        pull_up: pullup::is_on(&Hardware),
-    };
+    let (mut chip, start) = begin(&Hardware, WATCHDOG_US as u32, || {
+        (embassy_rp::init(Config::default()), identity())
+    });
     let mut image = Image {
         injector: Injector::new(start),
         serial: Serial::new(chip.UART0, chip.PIN_0, chip.PIN_1),

@@ -3,10 +3,12 @@
 //!
 //! Between the registers of the USB controller and the resistor are latches
 //! (sections 9.7 and 12.7.2.2.1). While they are closed, the resistor stays as
-//! it was, whatever the registers say. They are closed after a reset of the
-//! chip, and only a loss of power, the RUN pin and a debugger that resets the
-//! whole chip clear them. So after a reset by the watchdog the registers say
-//! that the pull-up is off, and it can still be on.
+//! it was, whatever the registers say. The bit that closes them is set at its
+//! reset (section 12.7.5), and only a loss of power, the RUN pin and a debugger
+//! that resets the whole chip clear the latches themselves (section 9.7). The
+//! manual does not say whether a reset by the watchdog closes them on a pull-up
+//! that is still on or already off. This takes the worse of the two: the
+//! registers say that it is off, and it is still on.
 
 use embassy_usb_driver::{self as driver, EndpointAddress, EndpointAllocError, EndpointType};
 

@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 embassy-usb = { workspace = true }
 embassy-usb-driver = { workspace = true }
+injector-logic = { path = "../injector-logic" }
 kyto-link = { path = "../link" }
 
 [lints.rust]

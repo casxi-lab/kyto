@@ -704,6 +704,7 @@ version = "0.0.0"
 dependencies = [
  "embassy-usb",
  "embassy-usb-driver",
+ "injector-logic",
  "kyto-link",
 ]
 

@@ -193,7 +193,10 @@ depends on them:
 - `link_timeout_ms` is at least 1,500, and more than the longer of two times. A
   `detach` that does not arrive while the injector runs: the lapse and the
   release, 1,250 ms, and the packet. An injector that hangs: the watchdog, and
-  the time from its reset until the pull-up is off, which is not measured yet.
+  the time from its reset until the firmware has opened the latches of the USB
+  pins, so that its registers hold them again. That is later than its first write
+  to a register. It is not known yet; [measure it](#what-to-measure-before-a-board-is-connected)
+  before a board is connected.
 
 ## What the board sees
 
@@ -244,10 +247,10 @@ reports are the same.
 9. **After the injector went silent** take the voltage on `D+` as unknown until
    the state in a packet says that the pull-up is off, also that of `started`:
    the pull-up may have stayed on. When the watchdog runs out while the pull-up
-   is on, it may stay on until the firmware runs again and turns it off, which is
-   the first thing that it does. Latches hold the USB pins of the chip over such a
-   reset, and its datasheet does not say in which state (release 9, sections 9.7
-   and 12.7.2.2.1).
+   is on, it may stay on until the firmware runs again and has opened the latches
+   of the USB pins, which is the first thing that it does. The datasheet does not
+   say what these latches hold after such a reset; the
+   [contract](contract.md#open-obligations) says what it does say.
 
 The time in `keys` is how long the injector lets the report wait. Its word then
 takes a while to reach the host: 1 ms to see it, two packets of 5.6 ms and
@@ -287,3 +290,57 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 - After a UF2 file was copied the first start says `boot ROM`, not `watchdog`,
   though the chip gives the same reason for both: the firmware tells them apart
   by a mark of its own.
+
+## What to measure before a board is connected
+
+Nobody has seen yet what `D+` does over a reset while the pull-up is on. Look at
+that with no board on the USB cable. The pull-up needs only commands, and a
+resistor from `D+` to ground stands for the board: 15 kΩ, or any between 14.25 and
+24.8 kΩ, since a USB host may have any of these (USB 2.0, section 7.1.5, and its
+change notice on pull-up and pull-down resistors). The pull-up of the chip has
+0.87 to 1.55 kΩ (RP2350 datasheet, release 9, section 14.9.4), so `D+` is at about
+3 V while it is on, and at about 0 V while it is off. USB takes a line above 2.0 V
+as high and one below 0.8 V as low.
+
+Give `open` and `attach`, keep the `beat` going, and trigger one reset after the
+other. None of them needs another image.
+
+| Reset | How to trigger it while the pull-up is on | What the injector says then |
+| --- | --- | --- |
+| Power | Take the supply of the injector away, and give it back | `started` with the reset 1, power |
+| The RUN pin | Pull RUN to ground, and let it go | `started` with the reset 3, the RUN pin |
+| The watchdog | With a debugger on the SWD pins, write 1 to WATCHDOG LOAD (0x400D8004) while the firmware runs. The counter is then at its end after a microsecond. Write again if the firmware has fed it in between | `started` with the reset 5, the watchdog ran out |
+| The USB controller alone | With the debugger, set bit 28 of RESETS RESET (0x40020000), and clear it again | `detached` with the cause `fault`, and no `started`: the firmware finds the controller changed |
+
+**The debugger writes these two registers and nothing else**: no flash, no
+one-time programmable memory, and no other image.
+
+A multimeter is enough for this:
+
+- after each of the four, `D+` stays low until the next `attach`, for at least ten
+  seconds and with the `beat` going on.
+
+It does not show how `D+` got there. That takes an oscilloscope or a logic
+analyzer, and without one it is recorded as not measured:
+
+- the time from the reset until `D+` stays low;
+- whether it stays high until then, or goes low and up again in between.
+
+The host can give a limit for that time without either of them. It takes its clock
+just before it has the debugger write WATCHDOG LOAD, and again when `started` is
+there. The pull-up was turned off before `started` could be sent
+([CHIP-R05](requirements.md#chip-r05)), so it was on for less than the time in
+between. That holds only when the state in `started` says that the pull-up is off.
+The watchdog, 500 ms, and the longest such time of ten tries together have to be
+less than `link_timeout_ms`.
+
+- The main loop does not have to hang for the reset by the watchdog, and that
+  could not be used: the watch on the loop turns the pull-up off before the
+  watchdog runs out.
+- A debugger can write these registers while the processor runs (the same
+  datasheet, sections 3.5.2 and 10.6.2). To halt the processor instead also lets
+  the watchdog run out, since the firmware clears the bits that would pause it. But
+  whether the processor then starts by itself after the reset is not in the
+  datasheet, and until it does the latches stay as they are.
+- Do not connect the debugger under reset. Its request to reset the whole chip
+  clears the latches, and what is seen is then another reset.

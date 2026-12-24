@@ -14,7 +14,7 @@ hold, and lists what no test shows yet.
 | `pullup::off`, `pullup::is_on`, `pullup::Driver` | `injector-chip` | `CHIP-R01` |
 | `Keyboard::will_write`, `Keyboard::is_taken`, `Keyboard::heard`, `Keyboard::take_back`, `Bus` | `injector-chip` | `CHIP-R02`, `CHIP-R03` |
 | `tune`, `controller_faults`, `watchdog::start`, `watchdog::feed`, `watchdog::faults` | `injector-chip` | `CHIP-R04` |
-| `started`, `restart` | `injector-chip` | `CHIP-R05` |
+| `begin`, `restart` | `injector-chip` | `CHIP-R05` |
 | `FrameWatch::look` | `injector-chip` | `CHIP-R06` |
 | `device::connect` | `injector-chip` | `CHIP-R07` |
 
@@ -132,6 +132,7 @@ there.
 | [CHIP-R04](requirements.md#chip-r04) | `a_controller_that_is_not_as_it_was_set_is_a_fault` | `firmware/injector-chip/tests/usb.rs` | negative |
 | [CHIP-R04](requirements.md#chip-r04) | `the_watchdog_runs_only_with_its_whole_scope` | `firmware/injector-chip/tests/watchdog.rs` | negative |
 | [CHIP-R04](requirements.md#chip-r04) | `a_watchdog_that_is_not_as_it_was_set_is_a_fault` | `firmware/injector-chip/tests/watchdog.rs` | negative |
+| [CHIP-R05](requirements.md#chip-r05) | `started_is_said_only_after_the_pull_up_was_turned_off` | `firmware/injector-chip/tests/start.rs` | negative |
 | [CHIP-R05](requirements.md#chip-r05) | `the_pull_up_is_off_before_the_chip_restarts` | `firmware/injector-chip/tests/start.rs` | negative |
 | [CHIP-R05](requirements.md#chip-r05) | `a_reset_that_is_asked_for_has_the_whole_scope` | `firmware/injector-chip/tests/watchdog.rs` | negative |
 | [CHIP-R05](requirements.md#chip-r05) | `a_reset_by_the_watchdog_counts_on` | `firmware/injector-chip/tests/start.rs` | negative |
@@ -164,7 +165,10 @@ rules above.
 - That a board finds the keyboard, takes its reports, and takes a key as
   released when it was told so, has not been seen on a board.
 - Whether the pull-up stays on when the watchdog runs out, until the firmware runs
-  again, and for how long. Latches between the registers and the USB pins close at
-  such a reset and are not cleared by it, and the datasheet does not say in which
-  state they then hold the pins (release 9, sections 7.3.1, 9.7 and 12.7.2.2.1).
-  The firmware takes the worse case, and a program on the host has to as well.
+  again, and for how long; [what to measure](injector.md#what-to-measure-before-a-board-is-connected)
+  shows it. The datasheet (release 9) names what clears the latches between the
+  registers and the pins, and the watchdog is not among it (sections 7.3.1 and
+  9.7), and the bit that closes those of the USB pins is one after a reset (section
+  12.7.2.2.1). From this we conclude that the pins can keep what they had. It does
+  not say so, nor in which state they would be held. The firmware takes the worse
+  case, and a program on the host has to as well.

@@ -19,7 +19,7 @@ mod usb;
 pub mod watchdog;
 
 pub use control::Control;
-pub use start::{Started, restart, started};
+pub use start::{begin, restart};
 pub use usb::{Back, Bus, FrameWatch, Heard, KEYBOARD, Keyboard, controller_faults, tune};
 
 /// The registers of the chip.

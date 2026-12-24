@@ -152,12 +152,15 @@ The section numbers are those of the RP2350 datasheet, release 9.
 
 **The pull-up goes off however the run before ended, and reads as on whenever
 that cannot be told.** Turning it off works at any time: before the clocks are
-set up, while the USB device runs, in an exception and in the middle of itself.
-It does not turn the pull-up on for a moment, and it ends. It opens the latches
-between the registers and the pins, which can keep the pull-up on over a reset
-(sections 9.7 and 12.7.2.2.1). Only the start of the USB driver turns the pull-up
-on. It reads as off only when the registers reach the pins and none of them asks
-for it.
+set up, while the USB device runs, in the middle of itself, and in an exception
+that does not return to what it interrupted. It does not turn the pull-up on for
+a moment, and it ends. It opens the latches between the registers and the pins:
+they may keep the pull-up on over a reset by the watchdog, of which the datasheet
+does not say what they hold after it (sections 9.7 and 12.7.2.2.1). In this image
+only the start of the USB driver turns the pull-up on. It reads as off only when
+the registers reach the pins and none of them asks for it. One case is not seen,
+and this image does not lead to it: a clock of the USB controller that says that
+it runs while its source has stopped.
 
 ### CHIP-R02
 
@@ -189,8 +192,10 @@ on while a debugger holds the processor. The registers are read back.
 ### CHIP-R05
 
 **The pull-up is off before the firmware restarts the chip**, and the next start
-says why. After any start it says how often the injector has started since power
-came on and what the reason was, by which a command from before is known.
+says why. After any start the firmware turns it off before all else, and nothing
+is said before that: `started` comes from what the firmware read afterwards. It
+says how often the injector has started since power came on and what the reason
+was, by which a command from before is known.
 
 ### CHIP-R06
 

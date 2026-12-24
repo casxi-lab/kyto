@@ -1,11 +1,13 @@
-//! Why the chip started, and how often since power came on.
+//! The first steps of the firmware, why the chip started, and how often since
+//! power came on.
 //!
 //! The scratch registers 0 and 1 of the watchdog keep the number of starts and
 //! a mark across a reset by the watchdog and one of the processor alone. The
 //! boot ROM and the library use neither. A loss of power, the RUN pin and a
 //! debugger that resets the whole chip clear them (section 12.9.5).
 
-use kyto_link::Reset;
+use injector_logic::Start;
+use kyto_link::{Identity, Reset};
 
 use crate::{Register, Registers, pullup, watchdog};
 
@@ -27,17 +29,35 @@ const CHIP_RESETS: [(u32, Reset); 6] = [
     (27, Reset::Debugger),
 ];
 
-/// How the chip started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Started {
-    /// This start included.
-    pub starts: u32,
-    pub reset: Reset,
+/// What the firmware does first after every start. It turns the pull-up off,
+/// which may still be on from the run before, and starts the watchdog. Then
+/// `library` sets the chip up: it waits for the crystal without a limit, so the
+/// watchdog has to run before it. The pull-up is looked at last.
+///
+/// The decisions begin only with the [`Start`] that this gives, so the injector
+/// cannot say `started` before the pull-up was turned off. A host that knows when
+/// a reset began takes the time until `started` as the longest that the pull-up
+/// can have stayed on.
+pub fn begin<T>(
+    registers: &impl Registers,
+    timeout_us: u32,
+    library: impl FnOnce() -> (T, Identity),
+) -> (T, Start) {
+    pullup::off(registers);
+    watchdog::start(registers, timeout_us);
+    let (starts, reset) = count(registers);
+    let (chip, identity) = library();
+    let start = Start {
+        identity,
+        starts,
+        reset,
+        pull_up: pullup::is_on(registers),
+    };
+    (chip, start)
 }
 
-/// Says how the chip started, and counts it. To be called once after each
-/// start.
-pub fn started(registers: &impl Registers) -> Started {
+/// How often the chip has started, this start included, and why it did.
+fn count(registers: &impl Registers) -> (u32, Reset) {
     let word = registers.read(Register::Scratch1);
     let marked = word & !0xff == MARK;
     let by_watchdog = registers.read(Register::WatchdogReason) & BY_WATCHDOG != 0;
@@ -59,14 +79,14 @@ pub fn started(registers: &impl Registers) -> Started {
     };
     registers.write(Register::Scratch0, starts);
     registers.write(Register::Scratch1, MARK);
-    Started { starts, reset }
+    (starts, reset)
 }
 
 /// Turns the pull-up off and restarts the chip; the next start says why. To be
 /// called with the interrupts off, and what it interrupts must not go on: that
 /// may be turning the pull-up on.
 pub fn restart(registers: &impl Registers, why: Reset) {
-    // The latches of the pins would keep the pull-up on over the reset.
+    // The latches of the pins could keep the pull-up on over the reset.
     pullup::off(registers);
     registers.write(Register::Scratch1, MARK | u32::from(why.code()));
     watchdog::reset(registers);

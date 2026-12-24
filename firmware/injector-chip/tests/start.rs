@@ -1,4 +1,5 @@
-//! Why the chip started and how often, and how the firmware restarts it.
+//! What the firmware does first, why the chip started and how often, and how the
+//! firmware restarts it.
 
 mod common;
 
@@ -7,15 +8,79 @@ use injector_chip::Register::{
     ChipReset, MainControl, Reset as Resets, Scratch0, Scratch1, SerialControl, UsbClock,
     WatchdogControl, WatchdogReason,
 };
-use injector_chip::{Registers, Started, restart, started};
-use kyto_link::Reset;
+use injector_chip::{Registers, begin, restart, watchdog};
+use injector_logic::{Injector, Start};
+use kyto_link::{self as link, Faults, Identity, Product, Reply, Reset};
 
 const RAN_OUT: u32 = 1;
 const ASKED: u32 = 2;
 
+const LIMIT: u32 = 500_000;
+const IDENTITY: Identity = Identity {
+    link: link::VERSION,
+    product: Product::KeyInjector,
+    version: [0, 1, 0],
+    chip: link::Chip::Rp2350,
+    stepping: 2,
+    length: 3,
+    image: [7; 32],
+};
+
 /// A chip whose power came on.
 fn chip() -> Chip {
     Chip::new(&[(ChipReset, 1 << 16)])
+}
+
+/// Starts the firmware with `library` as what the library does.
+fn start(chip: &Chip, library: impl FnOnce()) -> Start {
+    let ((), start) = begin(chip, LIMIT, || {
+        library();
+        ((), IDENTITY)
+    });
+    start
+}
+
+/// How often the chip says that it has started, and why it did.
+fn count(chip: &Chip) -> (u32, Reset) {
+    let start = start(chip, || ());
+    (start.starts, start.reset)
+}
+
+/// Turns the pull-up on, so that a board sees a keyboard.
+fn connect(chip: &Chip) {
+    chip.reset();
+    chip.write(Resets, 0);
+    chip.write(UsbClock, 1 << 11);
+    chip.wait(5000);
+    chip.write(MainControl, 1);
+    chip.write(SerialControl, 1 << 16);
+    chip.wait(1000);
+    assert!(chip.is_pulled_up());
+}
+
+#[test]
+fn started_is_said_only_after_the_pull_up_was_turned_off() {
+    for on_again in [false, true] {
+        let chip = chip();
+        start(&chip, || ());
+        connect(&chip);
+        // The watchdog runs out, and the latches keep the pull-up.
+        chip.reset();
+        chip.set(WatchdogReason, RAN_OUT);
+        assert!(chip.is_pulled_up());
+        let start = start(&chip, || {
+            // The library can wait here for a crystal that does not run.
+            assert!(!chip.is_pulled_up());
+            assert_eq!(watchdog::faults(&chip), Faults::NONE);
+            if on_again {
+                connect(&chip);
+            }
+        });
+        let (_, started) = Injector::new(start).next_answer().unwrap();
+        assert_eq!(started.reply, Reply::Started);
+        assert_eq!(started.state.reset, Reset::Watchdog);
+        assert_eq!(started.state.pull_up, on_again);
+    }
 }
 
 #[test]
@@ -31,14 +96,14 @@ fn power_on_is_the_first_start() {
         (26, Reset::Unknown),
     ] {
         let chip = Chip::new(&[(ChipReset, 1 << bit), (Scratch0, 7)]);
-        assert_eq!(started(&chip), Started { starts: 1, reset });
+        assert_eq!(count(&chip), (1, reset));
     }
 }
 
 #[test]
 fn a_reset_by_the_watchdog_counts_on() {
     let chip = chip();
-    started(&chip);
+    count(&chip);
     for (starts, reason, word, reset) in [
         (2, RAN_OUT, None, Reset::Watchdog),
         (3, ASKED, Some(Reset::Fault), Reset::Fault),
@@ -55,7 +120,7 @@ fn a_reset_by_the_watchdog_counts_on() {
             restart(&chip, why);
         }
         chip.set(WatchdogReason, reason);
-        assert_eq!(started(&chip), Started { starts, reset });
+        assert_eq!(count(&chip), (starts, reset));
     }
 }
 
@@ -64,38 +129,26 @@ fn the_boot_rom_is_not_the_watchdog() {
     // It starts a program by the watchdog, and the mark is not there.
     let chip = chip();
     chip.set(WatchdogReason, RAN_OUT);
-    let first = Started {
-        starts: 1,
-        reset: Reset::BootRom,
-    };
-    assert_eq!(started(&chip), first);
+    assert_eq!(count(&chip), (1, Reset::BootRom));
     // Another program that used the register.
     let chip = Chip::new(&[(WatchdogReason, RAN_OUT), (Scratch1, 0x6ab7_3121)]);
-    assert_eq!(started(&chip), first);
+    assert_eq!(count(&chip), (1, Reset::BootRom));
 }
 
 #[test]
 fn the_number_of_starts_does_not_wrap() {
     let chip = chip();
-    started(&chip);
+    count(&chip);
     chip.set(Scratch0, u32::MAX);
-    assert_eq!(started(&chip).starts, u32::MAX);
+    assert_eq!(count(&chip), (u32::MAX, Reset::Debugger));
 }
 
 #[test]
 fn the_pull_up_is_off_before_the_chip_restarts() {
     for why in [Reset::Hang, Reset::Fault] {
         let chip = chip();
-        started(&chip);
-        // The board sees a keyboard.
-        chip.reset();
-        chip.write(Resets, 0);
-        chip.write(UsbClock, 1 << 11);
-        chip.wait(5000);
-        chip.write(MainControl, 1);
-        chip.write(SerialControl, 1 << 16);
-        chip.wait(1000);
-        assert!(chip.is_pulled_up());
+        count(&chip);
+        connect(&chip);
         chip.writes();
         // The last register that is read before the reset is asked for.
         chip.before(WatchdogControl, |chip| assert!(!chip.is_pulled_up()));
@@ -107,12 +160,6 @@ fn the_pull_up_is_off_before_the_chip_restarts() {
         chip.reset();
         assert!(!chip.is_pulled_up());
         chip.set(WatchdogReason, ASKED);
-        assert_eq!(
-            started(&chip),
-            Started {
-                starts: 2,
-                reset: why
-            }
-        );
+        assert_eq!(count(&chip), (2, why));
     }
 }

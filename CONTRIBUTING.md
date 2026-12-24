@@ -1,11 +1,11 @@
 # Contributing
 
-kyto is newly initialized. It has no design files or models yet. Its Cargo
-workspaces are the repository tasks in `xtask/` and the bench tool in
-`tools/`, which runs [run plans](docs/bench/formats.md#run-plans) on a bench
-of the devices that it has drivers for and on simulated devices, and writes
-their receipts. Before proposing a change, enable the commit message hook
-once and run these commands from the repository root:
+kyto is newly initialized. It has no design files or models of the device
+yet. Its Cargo workspaces are the repository tasks in `xtask/` and the bench
+tool in `tools/`, which runs [run plans](docs/bench/formats.md#run-plans) on a
+bench of the devices that it has drivers for and on simulated devices, and
+writes their receipts. Before proposing a change, enable the commit message
+hook once and run these commands from the repository root:
 
 ```sh
 git config --local core.hooksPath .githooks
@@ -39,7 +39,8 @@ first one that fails:
 4. `design-tools`: a workflow obtains a design tool, and `README.md`,
    `AGENTS.md`, `docs/scope.md` and this page state its version, only as
    `xtask/design-tools.toml` registers it; they name another release by its
-   series, such as `KiCad 9`;
+   series, such as `KiCad 9`. The locked Python packages in
+   `xtask/design/requirements.txt` hold the same version of build123d;
 5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
@@ -133,26 +134,76 @@ runs with:
 cargo test --release --locked --manifest-path tools/Cargo.toml --test fuzz -- --ignored
 ```
 
-The change that adds the first design file or model also adds the checks of
-the design tools, such as electrical rule checks, design rule checks and
-reproducible manufacturing outputs and exports, and updates this section and
-[AGENTS](AGENTS.md) to match. These checks will be `xtask` steps written in
-Rust that run `kicad-cli` and the Python programs that use build123d as
-subprocesses and judge their exit status and JSON reports; KiCad's electrical
-and design rule checks run with `--exit-code-violations`. The checks do not
-use KiCad's SWIG or IPC scripting interfaces and never call build123d's
-`export_to_pcbway`, which uploads a model to a manufacturer's service. They
-will run in a separate job on the hosted `ubuntu-24.04` (x86_64) runner,
-while the bench tool and the other steps stay on `ubuntu-24.04-arm`. The name
-of that job and whether it is required are set by the same change.
+### Checking design files
+
+`cargo xtask design` runs the design tools on every KiCad project of the
+repository. It needs Docker, Python 3.12 and a network connection to get the
+tools. CI runs it as the job `design files` of `.github/workflows/check.yml`
+on a hosted `ubuntu-24.04` (x86_64) runner, because KiCad's container image is
+for x86_64 only, and uploads the reports, the exports and a receipt in the
+format above as the artifact `design-files-<commit>-<attempt>`. The job is not
+a required check yet. Its steps run in order and stop at the first one that
+fails:
+
+1. `tools`: gets the container image of KiCad by its digest, installs the
+   Python packages of
+   [`xtask/design/requirements.txt`](xtask/design/requirements.txt) with
+   `--require-hashes`, and compares the versions of KiCad and build123d
+   with `xtask/design-tools.toml`;
+2. `rules`: the electrical rule check and the design rule check of every
+   project find no error and no warning, no missing connection and no
+   difference between the board and its schematic. The design rule check fills
+   the zones and saves the board first, and a second check of the saved board
+   finds the same;
+3. `negative-cases`: on changed copies of the check board, the design rule
+   check finds a broken track, two vias too close to each other, an exclusion
+   without a reason and a track that breaks a custom rule;
+4. `exports`: two exports of the Gerber, drill, placement and bill of
+   materials files of every project are byte for byte the same after their
+   dates are normalized;
+5. `board-models`: two STEP exports of every board describe the same shape,
+   as the rule on [generated files](#design-files) below defines it, and KiCad
+   finds every 3D model that a footprint names. The export of a changed copy
+   of the check board, in which one is missing, is refused. A footprint that
+   names no 3D model is not reported.
+
+The tools work on copies of the tracked files in `xtask/target/design/`.
+KiCad's container has no network; the program that reads the STEP files with
+build123d runs on the machine itself. The reports and the exports are written to
+`artifacts/design/`, which Git ignores.
+
+The rule checks run with `--exit-code-violations` and are also judged by their
+JSON reports, because KiCad exits with status 0 when it cannot read a file of
+custom rules or cannot compare a board with its schematic. A project therefore
+also keeps to these rules:
+
+- A KiCad project has a schematic, a board, a project file and a file of
+  custom rules (`.kicad_dru`), which may be empty, with one name in one
+  directory. Its other sheets lie in that directory or below it.
+- An exclusion in the project file has a reason. One of the design rule check
+  also matches a violation that is still there.
+- KiCad ignores nine checks unless a project turns them on. A project file
+  turns on `missing_courtyard`, `footprint_type_mismatch` and
+  `single_global_label`; the other six, and why they may stay off, are in
+  `xtask/src/kicad.rs`. No project file and no custom rule turns off another
+  check.
+
+[`xtask/design/check-board/`](xtask/design/check-board) is a small KiCad
+project that belongs to these checks: it holds one instance of what they judge.
+It is not a design of the device, and its parts are placeholders that were not
+selected for anything.
+
+The checks do not use KiCad's SWIG or IPC scripting interfaces and never call
+build123d's `export_to_pcbway`, which uploads a model to a manufacturer's
+service.
 
 ## Design files
 
 The electronic design tool is KiCad 10.0.9. The mechanical design tool is
 build123d 0.13.0, a Python library that builds parametric solid models in
-code on Open CASCADE. No design file or model exists yet; the directory layout
-and the rules below apply from the first one, as do the rules in
-[Revisions](docs/revisions.md) on how a revision is named, marked and
+code on Open CASCADE. No design file or model of the device exists yet; the
+directory layout and the rules below apply from the first one, as do the rules
+in [Revisions](docs/revisions.md) on how a revision is named, marked and
 released.
 
 | Directory | What it holds |
@@ -164,6 +215,7 @@ released.
 | `mechanical/landscape/<part>/`, `mechanical/clamshell/<part>/` | The model of a part of one form |
 | `mockups/<form>/<layout>/` | The drawings and records of the mockups of one layout; a layout under comparison is marked as a candidate, and the ones that are not chosen are removed |
 | `bench/<item>/` | The design files of one piece of bench hardware |
+| `xtask/design/` | What the [checks of design files](#checking-design-files) use: the check board, the helper programs and the locked Python packages. Nothing in it is a design |
 
 The `files` step of the check accepts only these kinds of file there: KiCad's
 sources and library tables, Python programs, Markdown, SVG, CSV and TOML, and
@@ -180,17 +232,18 @@ is added to `xtask/src/files.rs` by the change that needs it.
   runner. KiCad is the versioned macOS disk image with its SHA-256 and, on the
   runner, the official `kicad/kicad` container image pinned by its manifest
   digest; the `full` variant of the image is used because the plain one lacks
-  KiCad's 3D model library. build123d and every package it depends on are
-  exact PyPI versions with file hashes, installed with `pip install
-  --require-hashes` on one fixed Python minor version from 3.11 to 3.14. The
-  `design-tools` step of the check compares the workflows and the
-  documentation with the registered versions and digests. Sources that keep
-  only the latest version, such as KiCad's Ubuntu PPA, and development
-  snapshots are not used for pinning. Upgrading a tool is a change of its own
-  that updates both digests; the outputs of released revisions are then
-  generated again and kept as described under released outputs below. The
-  symbol, footprint and 3D model libraries that the checks use are pinned too;
-  how they are pinned is fixed with the first design file.
+  KiCad's 3D model library. build123d and every package it depends on are exact
+  PyPI versions with file hashes in
+  [`xtask/design/requirements.txt`](xtask/design/requirements.txt), installed
+  with `pip install --require-hashes` on Python 3.12. The `design-tools` step
+  of the check compares the workflows, the documentation and that list with the
+  registered versions and digests. Sources that keep only the latest version,
+  such as KiCad's Ubuntu PPA, and development snapshots are not used for
+  pinning. Upgrading a tool is a change of its own that updates both digests;
+  the outputs of released revisions are then generated again and kept as
+  described under released outputs below. The symbol, footprint and 3D model
+  libraries of KiCad come from the same container image, so its digest pins
+  them too; a library made for kyto is a file of this repository.
 - **Sources.** Each electrical module (for example the screen connection, the
   keyboard or the power circuit) keeps its editable schematic and board layout
   as KiCad files: `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`,
@@ -214,14 +267,17 @@ is added to `xtask/src/files.rs` by the change that needs it.
   to its sources, listing each part with its manufacturer, part number,
   quantity and reference designators. A part enters a bill of materials only
   after the decision that selects it is recorded in the project's
-  coordination records. Prices, quotes, suppliers and lead times are not kept
-  in this repository.
+  coordination records. This does not apply to a board that only tries the
+  checks or the layout work, whose documentation says so: its parts are not
+  selected for the device. Prices, quotes, suppliers and lead times are not
+  kept in this repository.
 - **Generated files.** The files sent to a manufacturer, the STEP exports and
   the print models are generated from a committed revision with the pinned
   versions of the tools, through one entry point, an `xtask` subcommand used
   both locally and in CI, and are never edited by hand. KiCad's command-line
   interface exports the Gerber files, the Excellon drill files
-  (`--excellon-min-header`), the bill of materials as CSV, the placement file
+  (`--excellon-min-header`, with the plated and the other holes in separate
+  files), the bill of materials as CSV, the placement file
   (`--format csv`), PDF plots of the fabrication layers and the board's STEP
   export, and every time or version field that an option can leave out is
   left out; build123d writes STEP files with a fixed `timestamp=`. Two exports
@@ -229,9 +285,14 @@ is added to `xtask/src/files.rs` by the change that needs it.
   date and version fields are normalized: in KiCad's outputs, the date in the
   Gerber `G04` comment and `TF.CreationDate`, the job file, the dates of
   IPC-2581 and ODB++ outputs, the PDF `/CreationDate` and the timestamp in the
-  STEP header; in build123d's, the STEP header timestamp. KiCad's board STEP
-  and 3MF print models do not meet this yet; how their checks judge them is
-  set with the first design file.
+  STEP header; in build123d's, the STEP header timestamp. No sheet, board or
+  footprint uses KiCad's text variable `${CURRENT_DATE}`: it changes the
+  exports every day, which two exports in a row do not show. KiCad's board STEP
+  differs from one export to the next in more than its dates, so two exports
+  are compared by what they describe: the number of solids is the same, the
+  volumes differ by at most one part in a million, and the bounding boxes by
+  at most 0.000001 mm. Print models are STEP and STL files; 3MF files are not
+  made, because build123d writes new identifiers into them each time.
 - **Released outputs and large files.** Of the outputs of a released
   revision, the text manufacturing outputs (Gerber, drill, bill of materials
   and placement files) are committed. STEP exports, print models and photos
@@ -567,10 +628,11 @@ characters, for example `docs(scope): describe the fit tests`, and a blank
 line between the header and the body, since Git reads the whole first
 paragraph as the subject. Characters are counted, not bytes. The accepted
 types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
-`build`, `ci`, `chore` and `revert`. Headers that start with `Merge `,
-`Revert `, `fixup! ` or `squash! ` are accepted as they are. The `commits`
-step of the check applies the same rules to the commits of a branch. Do not
-bypass the hook or change global Git configuration.
+`build`, `ci`, `chore` and `revert`. Headers that Git writes itself, which
+start with `Merge `, `Revert `, `Reapply `, `fixup! `, `squash! ` or `amend! `,
+are accepted as they are. The `commits` step of the check applies the same
+rules to the commits of a branch. Do not bypass the hook or change global Git
+configuration.
 
 ## Documentation
 

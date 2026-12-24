@@ -9,7 +9,7 @@
 //!    none at the root is a symbolic link: both could bring in a directory
 //!    that is not in the list. The [`DESIGN`] directories hold the design
 //!    files, in directories below them, and only regular files. KiCad files
-//!    lie nowhere else.
+//!    lie nowhere else but in [`CHECK_FILES`].
 //! 2. **Kinds.** Files that a design tool keeps for itself, exports, images,
 //!    PDF files and archives are not tracked, by their extension. A design
 //!    directory holds only the kinds in [`SOURCES`]. A file outside [`TOOLS`]
@@ -61,6 +61,10 @@ pub const DIRECTORIES: [&str; 10] = [
 
 /// The directories of the design files.
 pub const DESIGN: [&str; 4] = ["bench", "electrical", "mechanical", "mockups"];
+
+/// The directory of the files that the checks of the design tools use. Its
+/// KiCad files are no design: the checks try themselves on them.
+pub const CHECK_FILES: &str = "xtask/design/";
 
 /// The directory of the programs, whose recordings and boot images are not
 /// text.
@@ -248,7 +252,7 @@ fn directory_problem(path: &str, entry: &Entry) -> Option<String> {
             format!("lies directly in `{first}`; keep it in the directory of its module or part")
         });
     }
-    is_kicad(path).then(|| {
+    (is_kicad(path) && !path.starts_with(CHECK_FILES)).then(|| {
         format!(
             "is a KiCad file outside the design directories {}",
             DESIGN.join(", ")
@@ -353,8 +357,13 @@ fn check_kicad_file(tree: &Tree, path: &str, text: &str, problems: &mut Vec<Stri
 /// Every path that leaves the repository among the strings of a project file.
 fn check_json(path: &str, json: &Json, problems: &mut Vec<String>) {
     // The names of nets and sheets, which start with `/`, are only in these
-    // two settings.
-    let names = |key: &str| matches!(key, "net_settings" | "component_class_settings");
+    // settings and in the reasons of exclusions.
+    let names = |key: &str| {
+        matches!(
+            key,
+            "net_settings" | "component_class_settings" | "drc_exclusions" | "erc_exclusions"
+        )
+    };
     let mut open = vec![(json, false)];
     while let Some((value, in_names)) = open.pop() {
         match value {
@@ -658,7 +667,7 @@ mod tests {
         let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"out/${PROJECTNAME}\")))\n  (net_class \"USB\" (add_net \"/home/USB_P\"))\n  (zone (net_name \"/home/USB_P\"))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetname \"/home/keys/\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/home/KEY_ROW\"))\n    (generated (last_netname \"/media/PAIR_N\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part/part.step\"))\n)\n";
         let part = "electrical/lib/part/part.step";
         let models = register("MIT", &format!("{SOURCE}{}", copy_at(part, "solid")));
-        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"../out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
+        let project = "{\"erc\": {\"erc_exclusions\": [[\"pin_not_driven|1|2\", \"/home/SIG has a pull-up\"]]}, \"last_paths\": {\"step\": \"\", \"plot\": \"../out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
         assert_eq!(
             problems(&[
                 ("README.md", ""),
@@ -681,6 +690,10 @@ mod tests {
                     "(footprint \"part\" (model \"${KIPRJMOD}/../lib/part.step\"))"
                 ),
                 ("mechanical/shared/tray/tray.py", ""),
+                (
+                    "xtask/design/check-board/check-board.kicad_pcb",
+                    "(kicad_pcb)"
+                ),
                 ("mockups/landscape/a/layout.svg", ""),
                 (
                     "bench/adapter/adapter.kicad_dru",

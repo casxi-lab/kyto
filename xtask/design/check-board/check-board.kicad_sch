@@ -36,6 +36,7 @@
   (wire (pts (xy 96.52 104.14) (xy 91.44 104.14)) (stroke (width 0) (type default)) (uuid "a0000000-0000-4000-8000-000000000011"))
   (wire (pts (xy 127 97.79) (xy 127 95.25)) (stroke (width 0) (type default)) (uuid "a0000000-0000-4000-8000-000000000012"))
   (wire (pts (xy 127 105.41) (xy 127 107.95)) (stroke (width 0) (type default)) (uuid "a0000000-0000-4000-8000-000000000013"))
+  (no_connect (at 139.7 101.6) (uuid "a0000000-0000-4000-8000-000000000018"))
   (label "SIG" (at 91.44 101.6 180) (effects (font (size 1.27 1.27)) (justify right bottom)) (uuid "a0000000-0000-4000-8000-000000000014"))
   (label "SIG" (at 127 95.25 90) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "a0000000-0000-4000-8000-000000000015"))
   (global_label "GND" (shape passive) (at 91.44 104.14 180) (effects (font (size 1.27 1.27)) (justify right)) (uuid "a0000000-0000-4000-8000-000000000016")

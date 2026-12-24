@@ -738,6 +738,32 @@ fn a_picture_of_the_capture_device_itself_is_no_frame_of_the_board() {
     let (cold_boot, _, status) = boot("cannot-tell-2", &pressing(), &unlisted, cannot_tell);
     assert_eq!(status, cli::BENCH_FAULT);
     assert!(!powered(&cold_boot));
+    // It always gives a picture, so it has failed once none came for as long
+    // as it may take to be ready, though it had given its own before.
+    let short = edited(
+        &instance,
+        "ready_timeout_ms = 5000",
+        "ready_timeout_ms = 300",
+    );
+    let on = Nanos(moment("cannot-tell-on", "Power"));
+    for (dir, stalled, fails) in [
+        ("cannot-tell-3", false, false),
+        ("cannot-tell-4", true, true),
+    ] {
+        let knobs = |knobs: &mut Knobs| {
+            cannot_tell(knobs);
+            if stalled {
+                knobs.capture.stalled = on..ms(3_600_000);
+            }
+        };
+        let (cold_boot, _, status) = boot(dir, &pressing(), &short, knobs);
+        let failed = failures(&cold_boot).contains(&("device.error", "capture", Outcome::Fault));
+        assert_eq!(
+            (failed, status == cli::BENCH_FAULT),
+            (fails, fails),
+            "{dir}"
+        );
+    }
 }
 
 #[test]

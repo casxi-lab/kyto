@@ -29,6 +29,9 @@ pub struct Screen<'a> {
     state: Option<SignalSeen>,
     /// The number and the time of the last frame.
     last: Option<(u64, Nanos)>,
+    /// For a device that cannot tell whether it has a signal, when it gave its
+    /// last picture or, before the first, was opened.
+    pictured: Option<Nanos>,
     /// What came after the time up to which the run asked.
     later: Option<Captured>,
 }
@@ -48,6 +51,7 @@ impl<'a> Screen<'a> {
             is_open: false,
             state: None,
             last: None,
+            pictured: None,
             later: None,
         }
     }
@@ -65,6 +69,7 @@ impl<'a> Screen<'a> {
         self.is_open = true;
         let found = device.capabilities()?;
         self.fits(&found)?;
+        self.pictured = (found.signal == SignalSeen::Unknown).then_some(at);
         record::add(events, at, 0, EventKind::CaptureReady {});
         self.signal(at, found.signal, events, 0);
         Ok(())
@@ -119,13 +124,25 @@ impl<'a> Screen<'a> {
             match next {
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. } if at > by => {
                     self.later = Some(next);
-                    return Ok(());
+                    return self.gives_pictures(by);
                 }
                 Captured::Frame(frame) => self.frame(frame, events, received)?,
                 Captured::Signal { at, state } => self.signal(at, state, events, received),
-                Captured::Deadline { .. } => return Ok(()),
+                Captured::Deadline { .. } => return self.gives_pictures(by),
             }
         }
+    }
+
+    /// Refuses a device that cannot tell whether it has a signal and by `now`
+    /// gave no picture for as long as it may take to be ready: it always gives
+    /// one, of the board or its own.
+    fn gives_pictures(&self, now: Nanos) -> Result<(), DeviceError> {
+        let longest = Nanos::from_millis(self.capture.ready_timeout_ms);
+        let silent = |last: Nanos| last.saturating_add(longest) <= now;
+        if self.pictured.is_some_and(silent) {
+            return fault("it gave no picture for ready_timeout_ms, not even one of its own");
+        }
+        Ok(())
     }
 
     /// Takes a frame: a picture that the device shows by itself is a lost
@@ -155,6 +172,7 @@ impl<'a> Screen<'a> {
             return fault("it gave a frame out of its order");
         }
         self.last = Some((sequence, at));
+        self.pictured = self.pictured.map(|_| at);
         if self.own_picture(&bytes) {
             self.signal(at, SignalSeen::Lost, events, received);
             return Ok(());

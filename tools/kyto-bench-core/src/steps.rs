@@ -16,7 +16,7 @@ use crate::plan::{MAX_MS, MAX_SEND, Picture, Region};
 pub const KEYBOARD_PAGE: u16 = 0x07;
 
 /// The most keys other than modifiers that can be held at once.
-const MAX_HELD: usize = 6;
+pub const MAX_HELD: usize = 6;
 
 /// The most cells of a pattern.
 const MAX_CELLS: u32 = 1024;

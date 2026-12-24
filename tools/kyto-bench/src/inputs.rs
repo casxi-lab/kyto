@@ -1,17 +1,21 @@
-//! The files that a run reads: the run plan, the instance configuration and
-//! the source files of each payload. Each is read once, into memory; the
-//! SHA-256 that a receipt records is that of the bytes read, and the
+//! The files that a run reads: the run plan, the instance configuration, the
+//! pictures of the plan, the source files of each payload and, for a part of
+//! a series, the receipt of the part before. Each is read once, into memory;
+//! the SHA-256 that a receipt records is that of the bytes read, and the
 //! document is read from the same bytes, so the two cannot differ. The board
 //! description is one that the tool holds, recorded with its own SHA-256.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use kyto_bench_core::board::Board;
 use kyto_bench_core::digest::Sha256;
-use kyto_bench_core::document::Version;
+use kyto_bench_core::inputs::{self, InputError};
 use kyto_bench_core::instance::{Instance, PinnedFile};
 use kyto_bench_core::plan::{Entry, RunPlan};
+use kyto_bench_core::receipt::Receipt;
+use kyto_bench_core::records::Series;
 
 /// What a run reads before it opens the bench.
 #[derive(Clone, Debug)]
@@ -25,24 +29,20 @@ pub struct Inputs {
     pub instance_dir: PathBuf,
     /// The description of the board that the plan and the instance name.
     pub board: Board,
-    /// The directory that holds the payload directory of each entry.
+    /// The directory that holds the payload directory of each entry and the
+    /// pictures of the plan.
     pub payload_root: PathBuf,
+    /// The pixels of each picture of the plan, by its name.
+    pub pictures: BTreeMap<String, Vec<u8>>,
+    /// Which part of a longer run the run is; `None` from [`Inputs::read`].
+    pub series: Option<Series>,
 }
-
-/// The reason given for a document of version 2, which the tool reads but
-/// cannot run yet: no run drives the devices that version 2 adds.
-const NOT_RUN_YET: &str = "this build runs documents of version 1 only";
-
-/// The reason given when a run plan holds a value to hide.
-const IN_PLAN: &str = "the run plan holds this value to hide; choose another";
 
 impl Inputs {
     /// Reads the run plan at `plan` and the instance configuration at
     /// `instance`, takes the description of the plan's board from `boards`,
-    /// and checks them together: the instance is for that board and passes
-    /// its checks against the description, the plan passes its checks
-    /// against the description and the pinned sets, and no value to hide of
-    /// the instance occurs in the plan, which a receipt records verbatim.
+    /// checks them together, as [`inputs::check`] does, and reads the
+    /// pictures of the plan, which must be what it says.
     pub fn read(
         plan: &Path,
         instance: &Path,
@@ -54,20 +54,23 @@ impl Inputs {
         let (instance_sha256, text) = read_text(instance)?;
         let config = Instance::parse(&text).map_err(|error| at(instance, error))?;
         let board = board(boards, &run_plan.board)?;
-        if run_plan.version() != Version::V1 {
-            return Err(at(plan, NOT_RUN_YET));
+        inputs::check(&board, &config, &run_plan).map_err(|error| {
+            let path = match error {
+                InputError::Instance(_) => instance,
+                InputError::Plan(_) => plan,
+            };
+            at(path, error)
+        })?;
+        let mut pictures = BTreeMap::new();
+        for picture in &run_plan.pictures {
+            let path = payload_root.join(picture.file.as_str());
+            let bytes = read_bytes(&path)?;
+            if !picture.is(&bytes) {
+                let error = format!("these are not the pixels of the picture {}", picture.name);
+                return Err(at(&path, error));
+            }
+            pictures.insert(picture.name.clone(), bytes);
         }
-        only_v1(instance, &config, &board)?;
-        config
-            .check_board(&board)
-            .map_err(|error| at(instance, error))?;
-        let pins = &config.parameters().pins;
-        run_plan
-            .check(&board, pins)
-            .map_err(|error| at(plan, error))?;
-        config
-            .check_text(run_plan.text(), IN_PLAN)
-            .map_err(|error| at(instance, error))?;
         Ok(Self {
             plan: run_plan,
             plan_sha256,
@@ -76,6 +79,8 @@ impl Inputs {
             instance_dir: instance.parent().map(Path::to_path_buf).unwrap_or_default(),
             board,
             payload_root: payload_root.to_path_buf(),
+            pictures,
+            series: None,
         })
     }
 
@@ -92,6 +97,25 @@ impl Inputs {
         let dir = self.payload_root.join(entry.payload_dir.as_str());
         let read = |file: &PinnedFile| fs::read(dir.join(file.name.as_str())).ok();
         self.payload(entry).iter().map(read).collect()
+    }
+
+    /// The part of a series that follows the one whose receipt is the file at
+    /// `receipt`, a run of the same plan; `unrecorded` runs were started as
+    /// this part before.
+    pub fn part_after(&self, receipt: &Path, unrecorded: u64) -> Result<Series, String> {
+        let bytes = read_bytes(receipt)?;
+        let before = Receipt::parse(&bytes).map_err(|error| at(receipt, error))?;
+        let Some(series) = &before.series else {
+            return Err(at(receipt, "this run is no part of a series"));
+        };
+        if before.inputs.run_plan.sha256 != self.plan_sha256 {
+            return Err(at(
+                receipt,
+                "the parts of a series are runs of one run plan",
+            ));
+        }
+        let next = series.next(Sha256::of(&bytes), unrecorded);
+        next.map_err(|error| at(receipt, error))
     }
 }
 
@@ -114,7 +138,6 @@ pub fn read_instance(instance: &Path, boards: &[&str]) -> Result<InstanceInputs,
     let (instance_sha256, text) = read_text(instance)?;
     let config = Instance::parse(&text).map_err(|error| at(instance, error))?;
     let board = board(boards, config.board())?;
-    only_v1(instance, &config, &board)?;
     config
         .check_board(&board)
         .map_err(|error| at(instance, error))?;
@@ -124,17 +147,6 @@ pub fn read_instance(instance: &Path, boards: &[&str]) -> Result<InstanceInputs,
         instance_dir: instance.parent().map(Path::to_path_buf).unwrap_or_default(),
         board,
     })
-}
-
-/// Refuses an instance configuration or a board description of version 2.
-fn only_v1(path: &Path, instance: &Instance, board: &Board) -> Result<(), String> {
-    if instance.version() != Version::V1 {
-        return Err(at(path, NOT_RUN_YET));
-    }
-    match board.version() {
-        Version::V1 => Ok(()),
-        Version::V2 => Err(format!("the description of {}: {NOT_RUN_YET}", board.id)),
-    }
 }
 
 /// The description in `boards` of the board `id`.
@@ -149,10 +161,14 @@ fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
 }
 
+/// The bytes of the file at `path`.
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+}
+
 /// The SHA-256 and the text of the file at `path`, read once.
 fn read_text(path: &Path) -> Result<(Sha256, String), String> {
-    let bytes =
-        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let bytes = read_bytes(path)?;
     let sha256 = Sha256::of(&bytes);
     let text = String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))?;
     Ok((sha256, text))
@@ -163,37 +179,6 @@ mod tests {
     use kyto_bench_core::board::EMBEDDED;
 
     use super::*;
-
-    /// The run plan of the examples and that of version 2, each with an
-    /// instance configuration, for a run or a publication; and an instance
-    /// configuration alone, for a power off.
-    #[test]
-    fn a_document_of_version_2_is_refused() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let (first, second) = (root.join("../examples"), root.join("tests/data/version-2"));
-        let module = fs::read_to_string(second.join("board.toml")).unwrap();
-        let boards = [EMBEDDED[0], module.as_str()];
-        let [plan_1, plan_2] = [&first, &second].map(|dir| dir.join("run-plan.toml"));
-        let [instance_1, instance_2] = [&first, &second].map(|dir| dir.join("instance.toml"));
-        for (plan, instance) in [(&plan_2, &instance_1), (&plan_1, &instance_2)] {
-            let error = Inputs::read(plan, instance, root, &boards).unwrap_err();
-            assert!(error.ends_with(NOT_RUN_YET), "{error}");
-        }
-        let error = read_instance(&instance_2, &boards).unwrap_err();
-        assert!(error.ends_with(NOT_RUN_YET), "{error}");
-        // The description of the board, beside documents of version 1.
-        let newer = EMBEDDED[0].replacen("format_version = 1", "format_version = 2", 1);
-        for error in [
-            read_instance(&instance_1, &[newer.as_str()]).unwrap_err(),
-            Inputs::read(&plan_1, &instance_1, root, &[newer.as_str()]).unwrap_err(),
-        ] {
-            assert!(
-                error.starts_with("the description of raspberry-pi-5: ")
-                    && error.ends_with(NOT_RUN_YET),
-                "{error}"
-            );
-        }
-    }
 
     #[test]
     fn an_instance_is_read_on_its_own_with_the_description_of_its_board() {

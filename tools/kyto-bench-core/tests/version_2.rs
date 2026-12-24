@@ -6,6 +6,7 @@ use kyto_bench_core::board::{Board, DeliveryMethod, Level, NETWORK, RASPBERRY_PI
 use kyto_bench_core::capability::{self, Capability};
 use kyto_bench_core::document::Version;
 use kyto_bench_core::identity::{Field, IdentityRecord};
+use kyto_bench_core::inputs;
 use kyto_bench_core::instance::{Instance, Role, SetBy};
 use kyto_bench_core::plan::{AfterFailedStep, RunPlan};
 use kyto_bench_core::steps::{self, Comparison, Key, Keys};
@@ -36,14 +37,8 @@ fn record(instance: &str) -> String {
 fn read(board: &str, instance: &str, plan: &str) -> Result<(), String> {
     let board = Board::parse(board).map_err(|error| error.to_string())?;
     let instance = Instance::parse(instance).map_err(|error| error.to_string())?;
-    let checked = instance.check_board(&board);
-    checked.map_err(|error| error.to_string())?;
     let plan = RunPlan::parse(plan).map_err(|error| error.to_string())?;
-    let pins = &instance.parameters().pins;
-    plan.check(&board, pins)
-        .map_err(|error| error.to_string())?;
-    plan.check_bench(&board, &instance)
-        .map_err(|error| error.to_string())
+    inputs::check(&board, &instance, &plan).map_err(|error| error.to_string())
 }
 
 /// Asserts that each edit `(from, to)` of one document of the set is refused

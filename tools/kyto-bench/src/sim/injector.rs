@@ -2,15 +2,22 @@
 
 use std::collections::BTreeSet;
 
-use crate::device::{Clock, Held, InjectError, Injected, Key, KeyInjector, Nanos, Taken};
+use kyto_bench_core::steps::{KEYBOARD_PAGE, MAX_HELD};
 
-use super::world::SimWorld;
+use crate::device::{
+    Answer, Clock, DeviceError, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState,
+};
 
-/// A key injector whose reports the board takes at once, unless a knob delays
-/// it or stops it. [`SimWorld::key_reports`] gives the reports that the board
-/// took. A report that the board has not taken when the next one is sent is
-/// replaced by it. When the link breaks, the keys stay as they are: an
-/// injector that then releases them by itself is not simulated.
+use super::world::{SimWorld, World};
+
+/// The usage page of the keys that control a device, which this injector
+/// sends beside those of a keyboard.
+const CONSUMER_PAGE: u16 = 0x0C;
+
+/// A key injector. The board takes a report at once while its supply is on
+/// and the keyboard is connected, unless a knob delays it or stops it.
+/// [`SimWorld::key_reports`] gives the reports that the board took. A report
+/// that the board has not taken when the next one is sent is replaced by it.
 pub struct SimInjector {
     world: SimWorld,
 }
@@ -24,8 +31,12 @@ pub struct InjectorKnobs {
     /// The board never takes a report that is sent while this is set, as when
     /// it stopped polling.
     pub never_taken: bool,
-    /// The injector cannot tell when the board takes a report.
-    pub cannot_tell: bool,
+    /// The injector does not say that it connected or disconnected its
+    /// keyboard, though it does.
+    pub silent: bool,
+    /// The injector starts again at this time: its keyboard is disconnected
+    /// and its clock begins at 0.
+    pub restarts_at: Option<Nanos>,
     /// The link to the injector breaks at this time.
     pub link_lost_at: Option<Nanos>,
     /// Every command fails, over a link that works.
@@ -35,36 +46,43 @@ pub struct InjectorKnobs {
 /// The injector's part of the world.
 #[derive(Default)]
 pub(super) struct InjectorState {
+    /// Since when the keyboard is connected.
+    attached: Option<Nanos>,
     /// The keys of the last report.
     held: BTreeSet<Key>,
-    /// The last report and the time the board takes it; none once it is
-    /// among `taken`, or when the board never takes it.
-    pending: Option<(Nanos, Vec<Key>)>,
+    /// The last report and the time the board takes it, if it does.
+    last: Option<(Nanos, Vec<Key>)>,
     /// The reports that the board took before the last one was sent.
     taken: Vec<(Nanos, Vec<Key>)>,
 }
 
 impl InjectorState {
-    /// The injector sends a report of `held` at `now`, which the board takes
-    /// at `due`, if it does. A report that the board has not taken by `now`
-    /// is replaced.
-    fn send(&mut self, now: Nanos, due: Option<Nanos>, held: BTreeSet<Key>) {
-        self.taken = self.taken_by(now);
-        self.pending = due.map(|due| (due, held.iter().copied().collect()));
-        self.held = held;
-    }
-
     /// The reports that the board has taken by `now`.
     pub(super) fn taken_by(&self, now: Nanos) -> Vec<(Nanos, Vec<Key>)> {
-        let last = self.pending.iter().filter(|(due, _)| *due <= now);
+        let last = self.last.iter().filter(|(due, _)| *due <= now);
         self.taken.iter().chain(last).cloned().collect()
     }
 }
 
-fn link_lost() -> InjectError {
-    InjectError::LinkLost {
-        detail: "the simulated link broke".to_owned(),
-    }
+fn input_error(detail: impl Into<String>) -> DeviceError {
+    DeviceError::new(Role::Input, detail)
+}
+
+/// When the injector of `world` started again, if it did by now.
+fn restarted(world: &World) -> Option<Nanos> {
+    let at = world.knobs.injector.restarts_at;
+    at.filter(|at| *at <= world.now)
+}
+
+/// Whether the keyboard is connected now.
+fn attached(world: &World) -> bool {
+    let since = world.injector.attached;
+    since.is_some_and(|since| restarted(world).is_none_or(|at| at <= since))
+}
+
+/// The clock of the injector at the time `at`.
+fn injector_ns(world: &World, at: Nanos) -> u64 {
+    at.0 - restarted(world).unwrap_or_default().0.min(at.0)
 }
 
 impl SimInjector {
@@ -75,300 +93,290 @@ impl SimInjector {
         }
     }
 
-    /// Sends a report of the held keys after `change`, and waits for the
-    /// board to take it.
-    fn send(
-        &mut self,
-        within: Nanos,
-        change: impl FnOnce(&mut BTreeSet<Key>),
-    ) -> Result<Injected, InjectError> {
-        let mut guard = self.world.borrow_mut();
-        let world = &mut *guard;
-        let knobs = world.knobs.injector.clone();
+    /// The error of a command that ends at `end`, and the time at which it
+    /// shows, when a knob makes it fail.
+    fn failure(world: &World, end: Nanos) -> Option<(Nanos, DeviceError)> {
+        let knobs = &world.knobs.injector;
+        if let Some(lost_at) = knobs.link_lost_at.filter(|at| *at <= end) {
+            let error = input_error("the simulated link broke");
+            return Some((lost_at.max(world.now), error));
+        }
+        let error = || input_error("the simulated injector failed");
+        knobs.fails.then(|| (world.now, error()))
+    }
+
+    /// Connects or disconnects the keyboard, with no key held.
+    fn link(&mut self, connect: bool, deadline: Nanos) -> Result<Link, DeviceError> {
+        let world = &mut *self.world.borrow_mut();
         let sent_at = world.now;
-        let lost_by = |time| knobs.link_lost_at.filter(|lost_at| *lost_at <= time);
-        if lost_by(sent_at).is_some() {
-            return Err(link_lost());
+        if let Some((_, error)) = Self::failure(world, sent_at) {
+            return Err(error);
         }
-        if knobs.fails {
-            return Err(InjectError::Device {
-                detail: "the simulated injector failed".to_owned(),
+        let state = &mut world.injector;
+        (state.taken, state.last) = (state.taken_by(sent_at), None);
+        state.held.clear();
+        state.attached = connect.then_some(sent_at);
+        if world.knobs.injector.silent {
+            world.now = sent_at.max(deadline);
+            return Ok(Link {
+                sent_at,
+                said: None,
             });
         }
-        let mut held = world.injector.held.clone();
-        change(&mut held);
-        if held.iter().filter(|key| !key.is_modifier()).count() > Key::MAX_HELD {
-            return Err(InjectError::Refused {
-                detail: format!("more than {} keys besides modifiers", Key::MAX_HELD),
-            });
-        }
-        let due = (!knobs.never_taken).then(|| sent_at.saturating_add(knobs.taken_after));
-        world.injector.send(sent_at, due, held);
-        if knobs.cannot_tell {
-            let taken = Taken::Unknown;
-            return Ok(Injected { sent_at, taken });
-        }
-        let limit = sent_at.saturating_add(within);
-        let (end, taken) = match due {
-            Some(due) if due <= limit => (due, Taken::At(due)),
-            _ => (limit, Taken::NotBy(limit)),
+        let said = LinkSaid {
+            starts: 1 + u64::from(restarted(world).is_some()),
+            injector_ns: injector_ns(world, sent_at),
         };
-        // The injector says over its link what the board took, so a link that
-        // breaks during the wait ends it, whatever the board did.
-        if let Some(lost_at) = lost_by(end) {
-            world.now = lost_at;
-            return Err(link_lost());
-        }
-        world.now = end;
-        Ok(Injected { sent_at, taken })
+        Ok(Link {
+            sent_at,
+            said: Some(said),
+        })
     }
 }
 
 impl KeyInjector for SimInjector {
-    fn press(&mut self, key: Key, within: Nanos) -> Result<Injected, InjectError> {
-        self.send(within, |held| {
-            held.insert(key);
+    fn sends(&self, key: Key) -> bool {
+        match key.page {
+            KEYBOARD_PAGE => (0x04..=0xE7).contains(&key.usage),
+            CONSUMER_PAGE => (0x01..=0x3FF).contains(&key.usage),
+            _ => false,
+        }
+    }
+
+    fn attach(&mut self, deadline: Nanos) -> Result<Link, DeviceError> {
+        self.link(true, deadline)
+    }
+
+    fn detach(&mut self, deadline: Nanos) -> Result<Link, DeviceError> {
+        self.link(false, deadline)
+    }
+
+    fn send(&mut self, report: Report) -> Result<Nanos, DeviceError> {
+        let world = &mut *self.world.borrow_mut();
+        let sent_at = world.now;
+        if let Some((_, error)) = Self::failure(world, sent_at) {
+            return Err(error);
+        }
+        let mut held = world.injector.held.clone();
+        match report {
+            Report::Press(key) if !self.sends(key) => {
+                return Err(input_error("it cannot send this key"));
+            }
+            Report::Press(key) => {
+                held.insert(key);
+            }
+            Report::Release(key) => {
+                held.remove(&key);
+            }
+            Report::ReleaseAll => held.clear(),
+        }
+        if held.iter().filter(|key| !key.is_modifier()).count() > MAX_HELD {
+            let error = format!("more than {MAX_HELD} keys besides modifiers");
+            return Err(input_error(error));
+        }
+        let polled = attached(world) && world.supply_on() && !world.knobs.injector.never_taken;
+        let due = polled.then(|| sent_at.saturating_add(world.knobs.injector.taken_after));
+        let state = &mut world.injector;
+        state.taken = state.taken_by(sent_at);
+        state.last = due.map(|due| (due, held.iter().copied().collect()));
+        state.held = held;
+        Ok(sent_at)
+    }
+
+    fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError> {
+        let world = &mut *self.world.borrow_mut();
+        let limit = deadline.max(world.now);
+        let due = world.injector.last.as_ref().map(|(due, _)| *due);
+        let taken_at = due.filter(|due| *due <= limit);
+        let end = taken_at.unwrap_or(limit).max(world.now);
+        // The injector says over its link what the board took, so a link that
+        // breaks during the wait ends it, whatever the board did.
+        if let Some((at, error)) = Self::failure(world, end) {
+            world.now = at;
+            return Err(error);
+        }
+        world.now = end;
+        let usb = match (attached(world), world.supply_on()) {
+            (false, _) => UsbState::Detached,
+            (true, false) => UsbState::Attached,
+            (true, true) => UsbState::Configured,
+        };
+        Ok(Answer {
+            taken_at,
+            usb: Some(usb),
+            injector_ns: taken_at.map(|at| injector_ns(world, at)),
         })
-    }
-
-    fn release(&mut self, key: Key, within: Nanos) -> Result<Injected, InjectError> {
-        self.send(within, |held| {
-            held.remove(&key);
-        })
-    }
-
-    fn hold(&mut self, key: Key, duration: Nanos, within: Nanos) -> Result<Held, InjectError> {
-        let press = self.press(key, within.min(duration))?;
-        self.world
-            .wait_until(press.sent_at.saturating_add(duration));
-        let release = self.release(key, within);
-        Ok(Held { press, release })
-    }
-
-    fn release_all(&mut self, within: Nanos) -> Result<Injected, InjectError> {
-        self.send(within, BTreeSet::clear)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::{PowerState, PowerSwitch};
+    use crate::sim::SimRelay;
 
     const fn ms(ms: u64) -> Nanos {
         Nanos::from_millis(ms)
     }
 
-    fn key(usage: u8) -> Key {
-        Key::new(usage).unwrap()
+    fn key(usage: u16) -> Key {
+        Key {
+            page: KEYBOARD_PAGE,
+            usage,
+        }
     }
 
+    /// An injector whose keyboard is connected to a board that is on.
     fn bench() -> (SimWorld, SimInjector) {
         let world = SimWorld::new();
-        let injector = SimInjector::new(&world);
+        SimRelay::new(&world).command(PowerState::On).unwrap();
+        let mut injector = SimInjector::new(&world);
+        assert!(injector.attach(ms(0)).unwrap().said.is_some());
         (world, injector)
     }
 
+    /// What a report that the board took at `at` ms gives.
+    fn taken(at: u64) -> Result<Answer, DeviceError> {
+        Ok(Answer {
+            taken_at: Some(ms(at)),
+            usb: Some(UsbState::Configured),
+            injector_ns: Some(ms(at).0),
+        })
+    }
+
+    fn untaken(usb: UsbState) -> Result<Answer, DeviceError> {
+        Ok(Answer {
+            usb: Some(usb),
+            ..Answer::default()
+        })
+    }
+
     #[test]
-    fn the_host_sees_each_press_and_release_in_order() {
+    fn the_host_sees_each_report_in_order() {
         let (world, mut injector) = bench();
         let (control, c) = (key(0xE0), key(0x06));
         world.knobs().injector.taken_after = ms(8);
-        let sent = |at| {
-            Ok(Injected {
-                sent_at: ms(at),
-                taken: Taken::At(ms(at + 8)),
-            })
-        };
-        assert_eq!(injector.press(control, ms(100)), sent(0));
-        assert_eq!(injector.press(c, ms(100)), sent(8));
-        assert_eq!(injector.release(c, ms(100)), sent(16));
-        assert_eq!(injector.press(c, ms(100)), sent(24));
-        assert_eq!(injector.release_all(ms(100)), sent(32));
-        assert_eq!(world.now(), ms(40));
-        assert_eq!(
-            world.key_reports(),
-            [
-                (ms(8), vec![control]),
-                (ms(16), vec![c, control]),
-                (ms(24), vec![control]),
-                (ms(32), vec![c, control]),
-                (ms(40), vec![]),
-            ]
-        );
+        let reports = [
+            Report::Press(control),
+            Report::Press(c),
+            Report::Release(c),
+            Report::Press(c),
+            Report::ReleaseAll,
+        ];
+        for (report, at) in reports.into_iter().zip([0, 8, 16, 24, 32]) {
+            assert_eq!(injector.send(report), Ok(ms(at)));
+            assert_eq!(world.now(), ms(at), "sending does not wait");
+            assert_eq!(injector.taken(ms(at + 100)), taken(at + 8));
+        }
+        let held = [
+            (ms(8), vec![control]),
+            (ms(16), vec![c, control]),
+            (ms(24), vec![control]),
+            (ms(32), vec![c, control]),
+            (ms(40), vec![]),
+        ];
+        assert_eq!(world.key_reports(), held);
+        // Asked again, it gives the same answer.
+        assert_eq!(injector.taken(ms(0)), taken(40));
     }
 
     #[test]
-    fn a_two_second_hold_releases_two_seconds_later() {
-        let (world, mut injector) = bench();
-        let enter = key(0x28);
-        world.wait_until(ms(500));
-        world.knobs().injector.taken_after = ms(8);
-        let held = injector.hold(enter, ms(2_000), ms(100)).unwrap();
-        assert_eq!(
-            held,
-            Held {
-                press: Injected {
-                    sent_at: ms(500),
-                    taken: Taken::At(ms(508)),
-                },
-                release: Ok(Injected {
-                    sent_at: ms(2_500),
-                    taken: Taken::At(ms(2_508)),
-                }),
-            }
-        );
-        assert_eq!(world.now(), ms(2_508));
-        // The board saw one press and one release, and nothing in between.
-        assert_eq!(
-            world.key_reports(),
-            [(ms(508), vec![enter]), (ms(2_508), vec![])]
-        );
-    }
-
-    #[test]
-    fn an_untaken_report_is_reported_as_not_taken() {
+    fn a_report_that_the_board_does_not_take_is_told_with_the_state_of_the_link() {
         let (world, mut injector) = bench();
         let a = key(0x04);
-        world.knobs().injector.never_taken = true;
-        assert_eq!(
-            injector.press(a, ms(100)),
-            Ok(Injected {
-                sent_at: ms(0),
-                taken: Taken::NotBy(ms(100)),
-            })
-        );
-        assert_eq!(world.now(), ms(100));
-        // The release of a hold is due after its duration all the same, which
-        // also ends a longer wait for the press.
-        let held = injector.hold(a, ms(50), ms(80)).unwrap();
-        assert_eq!(held.press.taken, Taken::NotBy(ms(150)));
-        let released = Injected {
-            sent_at: ms(150),
-            taken: Taken::NotBy(ms(230)),
-        };
-        assert_eq!(held.release, Ok(released));
-        assert_eq!(world.key_reports(), []);
-        // A board that polls late takes the report after the wait ended,
-        // unless another one replaced it by then.
-        world.knobs().injector.never_taken = false;
         world.knobs().injector.taken_after = ms(20);
-        let late = injector.press(a, ms(10)).unwrap();
-        assert_eq!(late.taken, Taken::NotBy(ms(240)));
-        assert_eq!(world.key_reports(), []);
-        let replaced = injector.release(a, ms(10)).unwrap();
-        assert_eq!(replaced.taken, Taken::NotBy(ms(250)));
-        world.wait_until(ms(1_000));
-        assert_eq!(world.key_reports(), [(ms(260), vec![])]);
+        injector.send(Report::Press(a)).unwrap();
+        assert_eq!(injector.taken(ms(10)), untaken(UsbState::Configured));
+        assert_eq!(world.now(), ms(10));
+        // The wait goes on, or the next report replaces it.
+        assert_eq!(injector.taken(ms(30)), taken(20));
+        injector.send(Report::Release(a)).unwrap();
+        world.wait_until(ms(39));
+        injector.send(Report::Press(a)).unwrap();
+        world.wait_until(ms(100));
+        assert_eq!(world.key_reports().len(), 2);
+        world.knobs().injector.never_taken = true;
+        injector.send(Report::ReleaseAll).unwrap();
+        assert_eq!(injector.taken(ms(150)), untaken(UsbState::Configured));
+        world.knobs().injector.never_taken = false;
+        SimRelay::new(&world).command(PowerState::Off).unwrap();
+        injector.send(Report::ReleaseAll).unwrap();
+        assert_eq!(injector.taken(ms(160)), untaken(UsbState::Attached));
+        assert!(injector.detach(ms(200)).unwrap().said.is_some());
+        injector.send(Report::ReleaseAll).unwrap();
+        assert_eq!(injector.taken(ms(170)), untaken(UsbState::Detached));
+        assert_eq!(world.key_reports().len(), 2);
     }
 
     #[test]
-    fn a_broken_control_link_is_told_from_an_untaken_report() {
+    fn an_injector_that_started_again_is_told_by_its_starts_and_its_clock() {
         let (world, mut injector) = bench();
-        let a = key(0x04);
-        // The link breaks during the wait for a report that the board does
-        // not take.
-        world.knobs().injector.never_taken = true;
+        world.wait_until(ms(50));
+        let said = |starts, at: u64| {
+            Some(LinkSaid {
+                starts,
+                injector_ns: ms(at).0,
+            })
+        };
+        assert_eq!(injector.attach(ms(60)).unwrap().said, said(1, 50));
+        world.knobs().injector.restarts_at = Some(ms(70));
+        world.wait_until(ms(75));
+        injector.send(Report::Press(key(0x04))).unwrap();
+        assert_eq!(injector.taken(ms(80)), untaken(UsbState::Detached));
+        let link = injector.detach(ms(90)).unwrap();
+        assert_eq!((link.sent_at, link.said), (ms(80), said(2, 10)));
+        // One that does not say so did it all the same.
+        world.knobs().injector.silent = true;
+        let link = injector.attach(ms(95)).unwrap();
+        assert_eq!((link.sent_at, link.said), (ms(80), None));
+        assert_eq!(world.now(), ms(95));
+        injector.send(Report::Press(key(0x04))).unwrap();
+        assert!(injector.taken(ms(100)).unwrap().taken_at.is_some());
+    }
+
+    #[test]
+    fn a_broken_link_is_told_from_an_untaken_report() {
+        let (world, mut injector) = bench();
+        let a = Report::Press(key(0x04));
+        world.knobs().injector.taken_after = ms(70);
         world.knobs().injector.link_lost_at = Some(ms(60));
-        let error = injector.press(a, ms(100)).unwrap_err();
-        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
-        assert_eq!(world.now(), ms(60));
+        injector.send(a).unwrap();
+        // The link breaks during the wait, before the board takes the report.
+        let error = injector.taken(ms(100)).unwrap_err();
+        assert_eq!((error.role, world.now()), (Role::Input, ms(60)));
         // Once it is broken, every command says so at once.
-        let error = injector.release_all(ms(100)).unwrap_err();
-        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
+        assert!(injector.send(a).is_err());
+        assert!(injector.detach(ms(100)).is_err());
         assert_eq!(world.now(), ms(60));
-        // One that breaks during a hold is noticed when the release is due:
-        // the press is not forgotten, and the board still sees the key as
-        // held.
-        world.knobs().injector = InjectorKnobs {
-            link_lost_at: Some(ms(1_000)),
-            ..Default::default()
-        };
-        let held = injector.hold(a, ms(2_000), ms(100)).unwrap();
-        assert_eq!(held.press.taken, Taken::At(ms(60)));
-        let error = held.release.unwrap_err();
-        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
-        assert_eq!(world.now(), ms(2_060));
-        assert_eq!(world.key_reports(), [(ms(60), vec![a])]);
-        // A report that the board takes after the break does not hide it, and
-        // one that it took before the break is still reported as taken.
-        world.knobs().injector = InjectorKnobs {
-            taken_after: ms(50),
-            link_lost_at: Some(ms(2_090)),
-            ..Default::default()
-        };
-        let error = injector.release(a, ms(100)).unwrap_err();
-        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
-        assert_eq!(world.now(), ms(2_090));
-        world.wait_until(ms(2_110));
-        assert_eq!(world.key_reports().last(), Some(&(ms(2_110), vec![])));
-        world.knobs().injector.link_lost_at = Some(ms(2_200));
-        let pressed = injector.press(a, ms(100)).unwrap();
-        assert_eq!(pressed.taken, Taken::At(ms(2_160)));
-        world.knobs().injector.link_lost_at = Some(ms(2_210));
-        let error = injector.release(a, ms(100)).unwrap_err();
-        assert!(matches!(error, InjectError::LinkLost { .. }), "{error}");
-        // Nor is an injector that fails over a working link one that lost it.
+        // The board can have taken the report all the same.
+        world.wait_until(ms(70));
+        assert_eq!(world.key_reports().len(), 1);
         world.knobs().injector = InjectorKnobs {
             fails: true,
             ..Default::default()
         };
-        let error = injector.release_all(ms(100)).unwrap_err();
-        assert!(matches!(error, InjectError::Device { .. }), "{error}");
+        let error = injector.attach(ms(100)).unwrap_err();
+        assert!(error.detail.contains("failed"), "{error}");
     }
 
     #[test]
-    fn a_device_that_cannot_tell_reports_the_time_as_unknown() {
+    fn it_sends_keys_of_two_pages_and_no_seventh() {
         let (world, mut injector) = bench();
-        let a = key(0x04);
-        world.knobs().injector.cannot_tell = true;
-        for never_taken in [false, true] {
-            world.knobs().injector.never_taken = never_taken;
-            let sent_at = world.now();
-            let taken = Taken::Unknown;
-            let sent = Ok(Injected { sent_at, taken });
-            assert_eq!(injector.press(a, ms(100)), sent);
-            assert_eq!(world.now(), sent_at, "it does not wait");
-        }
-        let held = injector.hold(a, ms(2_000), ms(100)).unwrap();
-        assert_eq!(held.release.unwrap().sent_at, ms(2_000));
-    }
-
-    #[test]
-    fn release_all_sends_one_report_with_no_key_down() {
-        let (world, mut injector) = bench();
-        for usage in [0xE1, 0x04, 0x05] {
-            injector.press(key(usage), ms(0)).unwrap();
-        }
-        world.wait_until(ms(10));
-        let released = Injected {
-            sent_at: ms(10),
-            taken: Taken::At(ms(10)),
-        };
-        assert_eq!(injector.release_all(ms(0)), Ok(released));
-        let reports = world.key_reports();
-        assert_eq!(reports.len(), 4);
-        assert_eq!(reports[2].1, [key(0x04), key(0x05), key(0xE1)]);
-        assert_eq!(reports[3], (ms(10), vec![]));
-    }
-
-    #[test]
-    fn a_seventh_key_is_refused_without_a_report() {
-        let (world, mut injector) = bench();
-        assert_eq!(Key::new(0x03), None);
-        assert_eq!(Key::new(0xE8), None);
+        let sends = |page, usage| injector.sends(Key { page, usage });
+        assert!(sends(7, 0x04) && sends(7, 0xE7) && sends(0x0C, 0x223));
+        assert!(!sends(7, 0x03) && !sends(7, 0xE8) && !sends(1, 0x04));
+        assert!(injector.send(Report::Press(key(0x03))).is_err());
         // Modifiers do not count, nor does a key that is held already.
         for usage in [0xE0, 0xE7, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x09] {
-            injector.press(key(usage), ms(0)).unwrap();
+            injector.send(Report::Press(key(usage))).unwrap();
         }
         let reports = world.key_reports();
         assert_eq!(reports.last().unwrap().1.len(), 8);
-        let error = injector.press(key(0x0A), ms(0)).unwrap_err();
-        assert!(matches!(error, InjectError::Refused { .. }), "{error}");
+        assert!(injector.send(Report::Press(key(0x0A))).is_err());
         assert_eq!(world.key_reports(), reports);
         // The refused key is not held either.
-        injector.release(key(0x04), ms(0)).unwrap();
-        let held = world.key_reports().pop().unwrap().1;
-        assert!(!held.contains(&key(0x0A)));
-        assert!(injector.press(key(0x0A), ms(0)).is_ok());
+        injector.send(Report::Release(key(0x04))).unwrap();
+        assert!(!world.key_reports().pop().unwrap().1.contains(&key(0x0A)));
+        assert!(injector.send(Report::Press(key(0x0A))).is_ok());
     }
 }

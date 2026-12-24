@@ -8,17 +8,17 @@ use kyto_bench_core::digest::Sha256;
 use kyto_bench_core::document::Version;
 use kyto_bench_core::evidence;
 use kyto_bench_core::instance::PinnedFile;
-use kyto_bench_core::plan::Entry;
+use kyto_bench_core::plan::{Entry, Picture};
 use kyto_bench_core::receipt::{
     self, Base64, BoardText, ColdBootRecord, EntryRecord, HardwareRevision, InstanceRecord,
     PayloadFile, PayloadRecord, Receipt, Refusal, RevisionKind, Serial, Start, Text, Tool, Verdict,
 };
-use kyto_bench_core::records::{Capabilities, DeviceRecord};
+use kyto_bench_core::records::{Capabilities, DeviceRecord, PictureRecord};
 use kyto_bench_core::verdict::{self, ColdBoot};
 
+use crate::boot::Recorded;
 use crate::inputs::Inputs;
 use crate::provenance::ToolRevision;
-use crate::record::Capture;
 
 /// The receipt of a run of `inputs` before anything ran, with `nonce` and
 /// the revision `tool`: the inputs of judgement, and every entry of the
@@ -31,6 +31,10 @@ pub fn start(inputs: &Inputs, nonce: String, tool: ToolRevision) -> Receipt {
         clean: tool.clean,
     };
     let (run_plan, board_text) = (plan.text().to_string(), board.text().to_string());
+    let picture = |picture: &Picture| {
+        let pixels = inputs.pictures.get(&picture.name).cloned();
+        PictureRecord::new(picture, pixels.unwrap_or_default())
+    };
     Receipt {
         format: receipt::FORMAT.into(),
         format_version: receipt::FORMAT_VERSION,
@@ -50,7 +54,7 @@ pub fn start(inputs: &Inputs, nonce: String, tool: ToolRevision) -> Receipt {
             inventory_sha256: instance.devices().inventory_sha256.clone(),
             devices: DeviceRecord::list(instance.devices(), |key| instance.bound_by(key)),
         },
-        series: None,
+        series: inputs.series.clone(),
         inputs: receipt::Inputs {
             run_plan: Text {
                 sha256: inputs.plan_sha256.clone(),
@@ -66,8 +70,7 @@ pub fn start(inputs: &Inputs, nonce: String, tool: ToolRevision) -> Receipt {
                 sha256: inputs.instance_sha256.clone(),
                 parameters: instance.parameters().clone(),
             },
-            // `Inputs::read` refuses a plan with pictures.
-            pictures: Vec::new(),
+            pictures: plan.pictures.iter().map(picture).collect(),
         },
         reference: plan.reference.clone(),
         refusal: None,
@@ -115,18 +118,25 @@ pub fn refused(mut receipt: Receipt, refusal: Refusal) -> Receipt {
     receipt
 }
 
-/// The record of cold boot `number` of `entry` from what `capture`
-/// recorded, the supply having been confirmed off before it at `off_at` and
+/// The record of cold boot `number` of `entry` from what it `recorded`, the
+/// supply having been confirmed off before it at `off_at` and
 /// the signal of the display `locked_before` in the run or not.
 pub fn cold_boot(
     inputs: &Inputs,
     entry: &Entry,
     number: usize,
-    capture: Capture<'_>,
+    recorded: Recorded,
     off_at: u64,
     locked_before: bool,
 ) -> ColdBootRecord {
-    let (events, bytes, index) = (capture.events, capture.bytes, capture.index);
+    let Recorded {
+        events,
+        bytes,
+        index,
+        display,
+        measurements,
+        ..
+    } = recorded;
     let judged = verdict::judge(&ColdBoot {
         version: Version::V2,
         board: &inputs.board,
@@ -137,11 +147,11 @@ pub fn cold_boot(
         transcript: &bytes,
         index: &index,
         events: &events,
-        display: None,
+        display: display.as_ref(),
         off_at: Some(off_at),
         locked_before,
     });
-    // A capture keeps chunks of at least one byte, in order of time.
+    // A cold boot keeps chunks of at least one byte, in order of time.
     let (observations, checks) = judged.expect("the index of a capture describes its bytes");
     let length = bytes.len() as u64;
     ColdBootRecord {
@@ -153,8 +163,8 @@ pub fn cold_boot(
             bytes_base64: Base64(bytes),
             index,
         },
-        display: None,
-        measurements: Vec::new(),
+        display,
+        measurements,
         observations,
         verdict: verdict::cold_boot(&checks),
         checks,

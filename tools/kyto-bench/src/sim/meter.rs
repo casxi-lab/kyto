@@ -1,16 +1,19 @@
 //! The simulated supply meter: measurement and the power confirmation.
 
-use crate::device::{DeviceError, Measurement, Meter, Quantity, Role};
+use crate::device::{DeviceError, Measurement, Meter, Nanos, Quantity, Role, Sample, SupplyMeter};
 
-use super::world::{ON_MICRO, SimWorld};
+use super::world::{ON_CURRENT_MICRO, ON_MICRO, SimWorld, World};
 
-/// A meter of the supply voltage, a device of its own beside the relay. It
-/// reads the supply that the relay's contacts feed, never the command:
-/// [`ON_MICRO`] while the supply is on, and the residual voltage of
-/// [`super::SupplyKnobs`] (0 V unless set) while it is off. Wrapped in
-/// [`crate::device::MeterConfirm`], it is the power confirmation.
+/// A meter of the supply, a device of its own beside the relay. It reads the
+/// supply that the relay's contacts feed, never the command: [`ON_MICRO`] and
+/// [`ON_CURRENT_MICRO`] while the supply is on, and no current and the
+/// residual voltage of [`super::SupplyKnobs`] (0 V unless set) while it is
+/// off. Wrapped in [`crate::device::MeterConfirm`], it is the power
+/// confirmation, which reads one quantity; as a [`SupplyMeter`] it samples
+/// both.
 pub struct SimSupplyMeter {
     world: SimWorld,
+    quantity: Quantity,
 }
 
 /// Faults of the meter.
@@ -18,22 +21,55 @@ pub struct SimSupplyMeter {
 pub struct MeterKnobs {
     /// Every sample fails.
     pub fails: bool,
-    /// Every sample reads this value, in microvolts, whatever the supply.
+    /// Every reading that confirms the supply gives this value, whatever the
+    /// supply.
     pub stuck_micro: Option<i64>,
+    /// The meter gives no more samples of a stretch of the supply from this
+    /// time on.
+    pub stops_at: Option<Nanos>,
 }
 
 impl SimSupplyMeter {
-    /// The supply meter of `world`.
+    /// The supply meter of `world`, which confirms by the voltage.
     pub fn new(world: &SimWorld) -> Self {
+        Self::of(world, Quantity::SupplyVoltage)
+    }
+
+    /// The supply meter of `world`, which confirms by `quantity`.
+    pub fn of(world: &SimWorld, quantity: Quantity) -> Self {
         Self {
             world: world.clone(),
+            quantity,
         }
+    }
+}
+
+/// The voltage and the current of the supply of `world` now.
+fn supply(world: &World) -> (i64, i64) {
+    match world.supply_on() {
+        true => (ON_MICRO, ON_CURRENT_MICRO),
+        false => (world.knobs.supply.residual_micro, 0),
+    }
+}
+
+impl SupplyMeter for SimSupplyMeter {
+    fn sample(&mut self) -> Result<Sample, String> {
+        let world = self.world.borrow();
+        if world.knobs.meter.stops_at.is_some_and(|at| at <= world.now) {
+            return Err("the simulated meter stopped".into());
+        }
+        let (voltage, current) = supply(&world);
+        Ok(Sample {
+            at_ns: world.now.0,
+            voltage_micro: Some(voltage),
+            current_micro: Some(current),
+        })
     }
 }
 
 impl Meter for SimSupplyMeter {
     fn quantity(&self) -> Quantity {
-        Quantity::SupplyVoltage
+        self.quantity
     }
 
     fn sample(&mut self) -> Result<Measurement, DeviceError> {
@@ -45,14 +81,14 @@ impl Meter for SimSupplyMeter {
                 "the simulated meter could not take a sample",
             ));
         }
-        let supply = if world.supply_on() {
-            ON_MICRO
-        } else {
-            knobs.supply.residual_micro
+        let (voltage, current) = supply(&world);
+        let read = match self.quantity {
+            Quantity::SupplyVoltage => voltage,
+            Quantity::SupplyCurrent => current,
         };
         Ok(Measurement {
             at: world.now,
-            micro: knobs.meter.stuck_micro.unwrap_or(supply),
+            micro: knobs.meter.stuck_micro.unwrap_or(read),
         })
     }
 }
@@ -103,6 +139,31 @@ mod tests {
             4,
             "the failed command was not sent"
         );
+    }
+
+    #[test]
+    fn a_sample_holds_the_voltage_and_the_current_until_the_meter_stops() {
+        let (world, mut relay, _) = bench();
+        let mut meter = SimSupplyMeter::of(&world, Quantity::SupplyCurrent);
+        let sample = |at_ns, voltage, current| {
+            Ok(Sample {
+                at_ns,
+                voltage_micro: Some(voltage),
+                current_micro: Some(current),
+            })
+        };
+        assert_eq!(SupplyMeter::sample(&mut meter), sample(0, 0, 0));
+        relay.command(PowerState::On).unwrap();
+        world.wait_until(Nanos(5));
+        world.knobs().meter.stops_at = Some(Nanos(6));
+        let on = sample(5, ON_MICRO, ON_CURRENT_MICRO);
+        assert_eq!(SupplyMeter::sample(&mut meter), on);
+        world.wait_until(Nanos(6));
+        assert!(SupplyMeter::sample(&mut meter).is_err());
+        // The readings that confirm the supply go on, of its own quantity.
+        let mut confirm = MeterConfirm(meter);
+        assert_eq!(confirm.quantity(), Quantity::SupplyCurrent);
+        assert_eq!(reading(&mut confirm), ON_CURRENT_MICRO);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 use kyto_bench_core::board::{Board, EMBEDDED};
 use kyto_bench_core::digest::Sha256;
+use kyto_bench_core::inputs::{self, InputError};
 use kyto_bench_core::instance::{Instance, InstanceError, Pin, PinnedFile};
 use kyto_bench_core::names::{PayloadName, is_segment};
 use kyto_bench_core::plan::{End, Entry, PlanError, RunPlan, Timeout};
@@ -26,6 +27,8 @@ fn a_plan_is_checked_against_a_board_and_the_pinned_sets() {
     let checked: Result<(), InstanceError> = instance.check_board(&board);
     checked.unwrap();
     let checked: Result<(), InstanceError> = instance.check_text(plan.text(), "a reason");
+    checked.unwrap();
+    let checked: Result<(), InputError> = inputs::check(&board, &instance, &plan);
     checked.unwrap();
     assert_eq!(plan.text(), PLAN);
 

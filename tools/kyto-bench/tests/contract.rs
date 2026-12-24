@@ -24,7 +24,7 @@ macro_rules! sources {
 /// Every source of the library and of the command, and the test files that
 /// the contract may name. The modules that any source of the crates
 /// declares are checked against this list, so a new module joins it.
-const SOURCES: [(&str, &str); 62] = sources![
+const SOURCES: [(&str, &str); 68] = sources![
     "tools/kyto-bench-core/src/board.rs",
     "tools/kyto-bench-core/src/bootloader.rs",
     "tools/kyto-bench-core/src/capability.rs",
@@ -33,6 +33,7 @@ const SOURCES: [(&str, &str); 62] = sources![
     "tools/kyto-bench-core/src/document.rs",
     "tools/kyto-bench-core/src/evidence.rs",
     "tools/kyto-bench-core/src/identity.rs",
+    "tools/kyto-bench-core/src/inputs.rs",
     "tools/kyto-bench-core/src/instance.rs",
     "tools/kyto-bench-core/src/lib.rs",
     "tools/kyto-bench-core/src/lines.rs",
@@ -50,10 +51,12 @@ const SOURCES: [(&str, &str); 62] = sources![
     "tools/kyto-bench-core/src/rejudge.rs",
     "tools/kyto-bench-core/src/roles.rs",
     "tools/kyto-bench-core/src/steps.rs",
+    "tools/kyto-bench-core/src/supply.rs",
     "tools/kyto-bench-core/src/verdict.rs",
     "tools/kyto-bench-core/src/write.rs",
     "tools/kyto-bench-core/tests/receipt_2.rs",
     "tools/kyto-bench/src/assemble.rs",
+    "tools/kyto-bench/src/boot.rs",
     "tools/kyto-bench/src/cli.rs",
     "tools/kyto-bench/src/commands.rs",
     "tools/kyto-bench/src/device.rs",
@@ -70,10 +73,13 @@ const SOURCES: [(&str, &str); 62] = sources![
     "tools/kyto-bench/src/inputs.rs",
     "tools/kyto-bench/src/lib.rs",
     "tools/kyto-bench/src/main.rs",
+    "tools/kyto-bench/src/measure.rs",
     "tools/kyto-bench/src/output.rs",
     "tools/kyto-bench/src/provenance.rs",
     "tools/kyto-bench/src/record.rs",
     "tools/kyto-bench/src/run.rs",
+    "tools/kyto-bench/src/screen.rs",
+    "tools/kyto-bench/src/sim/boot.rs",
     "tools/kyto-bench/src/sim/capture.rs",
     "tools/kyto-bench/src/sim/console.rs",
     "tools/kyto-bench/src/sim/ina228.rs",

@@ -9,15 +9,16 @@ use std::io::{self, Write as _};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use clap::{Arg, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgGroup, ArgMatches, Command, value_parser};
 
 use kyto_bench_core::receipt::Verdict;
+use kyto_bench_core::records::Series;
 
 use crate::commands;
 use crate::env::Env;
 use crate::inputs::Inputs;
 use crate::output::{self, RECEIPT};
-use crate::run::{self, NoReceipt};
+use crate::run::{self, NoReceipt, Ran};
 
 /// The exit status of a run that passed.
 pub const PASS: u8 = 0;
@@ -87,9 +88,31 @@ pub fn command() -> Command {
         "DIR",
         "The directory to create for the receipt; it must not exist",
     );
+    let number = |name: &'static str, help: &'static str| {
+        let arg = Arg::new(name).long(name).value_name("N");
+        arg.value_parser(value_parser!(u64)).help(help)
+    };
+    let series = Arg::new("series")
+        .long("series")
+        .value_name("ID")
+        .help("Makes the run part 0 of the series of this name, a longer run in parts");
+    let count = number("count", "How many parts the series is to have").requires("series");
+    let after = path(
+        "after",
+        "FILE",
+        "Makes the run the part after the one whose receipt this is, of the same run plan",
+    );
+    let after = after.required(false).conflicts_with("series");
+    let unrecorded = number(
+        "unrecorded",
+        "How many runs were started as this part before and left no receipt",
+    )
+    .requires("part");
     let run = Command::new("run")
         .about("Runs a run plan and writes its receipt and the receipt's public version")
         .args([plan.clone(), instance.clone(), payloads.clone(), out])
+        .args([series, count, after, unrecorded])
+        .group(ArgGroup::new("part").args(["series", "after"]))
         .after_help(EXIT_STATUS);
     let power_off = Command::new("power-off")
         .about("Switches the supply off once and waits for readings to confirm it")
@@ -150,19 +173,34 @@ fn usage_status(error: &clap::Error) -> u8 {
     u8::try_from(error.exit_code()).unwrap_or(INPUT_ERROR)
 }
 
+/// The part of a series that the options of `run` name, if they name one.
+fn series(args: &ArgMatches, inputs: &Inputs) -> Result<Option<Series>, String> {
+    let number = |name: &str| args.get_one::<u64>(name).copied();
+    let unrecorded = number("unrecorded").unwrap_or(0);
+    if let Some(id) = args.get_one::<String>("series") {
+        let first = Series::first(id, number("count"), unrecorded);
+        return first.map(Some).map_err(|error| error.to_string());
+    }
+    let after = args.get_one::<PathBuf>("after");
+    after
+        .map(|receipt| inputs.part_after(receipt, unrecorded))
+        .transpose()
+}
+
 /// The command `run`.
 fn run_plan(args: &ArgMatches, env: &dyn Env) -> Result<u8, String> {
     let out = path(args, "out");
     let (plan, instance) = (path(args, "plan"), path(args, "instance"));
-    let inputs = Inputs::read(plan, instance, path(args, "payload-root"), env.boards())?;
+    let mut inputs = Inputs::read(plan, instance, path(args, "payload-root"), env.boards())?;
+    inputs.series = series(args, &inputs)?;
     output::create(out)?;
     // A run that gives no receipt, or unwinds, leaves no output directory.
     let ran = panic::catch_unwind(AssertUnwindSafe(|| run::run(env, &inputs)));
     if !matches!(ran, Ok(Ok(_))) {
         output::remove_empty(out);
     }
-    let receipt = match ran.unwrap_or_else(|panic| panic::resume_unwind(panic)) {
-        Ok(receipt) => receipt,
+    let Ran { receipt, samples } = match ran.unwrap_or_else(|panic| panic::resume_unwind(panic)) {
+        Ok(ran) => ran,
         Err(NoReceipt::Input(message)) => return Err(message),
         Err(NoReceipt::Interrupted) => return Ok(INTERRUPTED),
     };
@@ -172,7 +210,8 @@ fn run_plan(args: &ArgMatches, env: &dyn Env) -> Result<u8, String> {
         (None, Some(Verdict::Fail)) => (FAIL, "FAIL".into()),
         _ => (BENCH_FAULT, "BENCH FAULT".into()),
     };
-    let written = output::write(out, &receipt, &inputs.instance.deidentify_values());
+    let hidden = inputs.instance.deidentify_values();
+    let written = output::write(out, &receipt, &samples, &hidden);
     let unwritten = written.map_err(|message| {
         output::remove_empty(out);
         format!("the run gave {result}, but no receipt: {message}")

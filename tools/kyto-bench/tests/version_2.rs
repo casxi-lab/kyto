@@ -1,0 +1,1040 @@
+//! Runs with the documents of version 2 (`tests/data/version-2`) on simulated
+//! devices, each one call of the command line that the binary calls: a run
+//! that fills every new key of a receipt, one that leaves every one of them
+//! empty, and what a device that fails, a board that does not answer and an
+//! option of `run` make of a run. The simulated board shows a field on its
+//! display that a key changes. Every time is one of the bench clock.
+
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kyto_bench::cli;
+use kyto_bench::device::{Nanos, PixelFormat, PowerState};
+use kyto_bench::env::{self, Bench, Env};
+use kyto_bench::sim::{
+    Knobs, ON_CURRENT_MICRO, ON_MICRO, Picture, Responder, Script, ScriptProvider, SimCapture,
+    SimWorld,
+};
+use kyto_bench_core::board::{Board, Level, RASPBERRY_PI_5};
+use kyto_bench_core::digest::Sha256;
+use kyto_bench_core::instance::Instance;
+use kyto_bench_core::public::PublicReceipt;
+use kyto_bench_core::receipt::{
+    ColdBootRecord, Command, EndReason, Event, EventKind, KeyAction, Outcome, Receipt, Taken,
+    UsbLoad, UsbState, Verdict,
+};
+use kyto_bench_core::records::BoundBy;
+use kyto_bench_core::rejudge::rejudge;
+
+const BOARD: &str = include_str!("data/version-2/board.toml");
+const INSTANCE: &str = include_str!("data/version-2/instance.toml");
+const PLAN: &str = include_str!("data/version-2/run-plan.toml");
+
+const MS: u64 = 1_000_000;
+
+/// The size of a frame.
+const WIDTH: usize = 640;
+const HEIGHT: usize = 480;
+
+/// The brightness of the background, of the field before a key, of the field
+/// that the key shows, and of the picture that the field is compared with.
+const GREY: u8 = 30;
+const OLD: u8 = 60;
+const NEW: u8 = 200;
+const PICTURE: u8 = 203;
+
+/// The usage of the key that changes the field, and how long the board takes
+/// to show it.
+const ONE: u16 = 0x1E;
+const DRAWS: u64 = 40 * MS;
+
+/// An entry that boots over the network, for the set of documents.
+const NETWORK: &str = "\n[[entries]]\nname = \"net\"\npayload_dir = \"keys\"\n\
+    payload = [{ name = \"board-b.dtb\", sha256 = \"PAYLOAD\" }]\ncold_boots = 1\n\
+    boot_timeout_ms = 1000\nend = { marker = \"board.handoff\" }\nsends = false\n\
+    expect = [{ marker = \"board.net\", count = 1 }]\n";
+
+/// The payload of the entries.
+const PAYLOAD: &[u8] = b"a device tree";
+
+const fn ms(ms: u64) -> Nanos {
+    Nanos::from_millis(ms)
+}
+
+/// `text` with `from`, which occurs exactly once, replaced by `to`.
+#[track_caller]
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from:?} is there once");
+    text.replacen(from, to, 1)
+}
+
+/// The pixels of the field or of a picture of it, all of one brightness.
+fn field(brightness: u8) -> Vec<u8> {
+    vec![brightness; 3 * 400 * 48]
+}
+
+/// A frame with the cells of the plan's pattern in the region `code` and
+/// `brightness` in the region `field`.
+fn frame(brightness: u8) -> Vec<u8> {
+    let mut bytes = vec![GREY; 3 * WIDTH * HEIGHT];
+    let mut fill = |x: usize, y: usize, width: usize, height: usize, value: u8| {
+        for row in y..y + height {
+            let start = 3 * (row * WIDTH + x);
+            bytes[start..start + 3 * width].fill(value);
+        }
+    };
+    for (cell, digit) in "01011010".bytes().enumerate() {
+        let value = if digit == b'1' { 255 } else { 0 };
+        fill(16 * (cell % 4), 16 * (cell / 4), 16, 16, value);
+    }
+    fill(40, 400, 400, 48, brightness);
+    bytes
+}
+
+/// What the display of the board on `world` shows: the field changes for good
+/// once the board has had [`DRAWS`] after it took the key [`ONE`].
+fn picture(world: &SimWorld) -> Picture {
+    let world = world.clone();
+    Box::new(move |_, at| {
+        let shown = world.key_reports().iter().any(|(taken, keys)| {
+            keys.iter().any(|key| key.usage == ONE) && taken.0 + DRAWS <= at.0
+        });
+        frame(if shown { NEW } else { OLD })
+    })
+}
+
+fn chunk(at: u64, line: &str) -> (Nanos, Vec<u8>) {
+    (ms(at), format!("{line}\r\n").into_bytes())
+}
+
+/// The console output of the board: a boot over USB at every odd power on,
+/// one over the network at every even one.
+fn script() -> ScriptProvider {
+    Box::new(|power_on, _| {
+        let network = Script {
+            chunks: vec![
+                chunk(1, "syn rom v3"),
+                chunk(2, "syn boot via net code=7"),
+                chunk(3, "syn got rack-a/board-b.dtb size 13"),
+                chunk(300, "syn handoff"),
+            ],
+            responders: Vec::new(),
+        };
+        let answer = |trigger: &str, bytes: &str| Responder {
+            trigger: trigger.into(),
+            delay: ms(1),
+            bytes: bytes.into(),
+        };
+        let usb = Script {
+            chunks: vec![
+                chunk(1, "syn waits for usb"),
+                chunk(300, "ready"),
+                chunk(1500, "key seq=7"),
+                chunk(2000, "ready"),
+            ],
+            responders: vec![
+                answer("?\r", "STATS seq=1\r\n"),
+                answer("record\r", "record begins\r\nrecord ends\r\nhalted\r\n"),
+            ],
+        };
+        if power_on % 2 == 0 { network } else { usb }
+    })
+}
+
+/// Surroundings whose bench has a simulated device for each role and meter of
+/// the instance configuration, on `world`.
+struct TestEnv {
+    world: SimWorld,
+    script: RefCell<Option<ScriptProvider>>,
+    said: RefCell<Vec<String>>,
+}
+
+impl TestEnv {
+    /// The surroundings with the knobs that `set` sets.
+    fn new(set: impl FnOnce(&mut Knobs)) -> Self {
+        let world = SimWorld::new();
+        world.knobs().loader.takes = ms(20);
+        set(&mut world.knobs());
+        Self {
+            world,
+            script: RefCell::new(Some(script())),
+            said: RefCell::default(),
+        }
+    }
+}
+
+impl Env for TestEnv {
+    fn open_bench(&self, _: &Board, instance: &Instance, _: &Path) -> Result<Bench, String> {
+        let script = self.script.borrow_mut().take().ok_or("the bench is open")?;
+        let picture = picture(&self.world);
+        Ok(env::simulated_as(&self.world, script, instance, picture))
+    }
+
+    fn boards(&self) -> &[&'static str] {
+        &[RASPBERRY_PI_5, BOARD]
+    }
+
+    fn say(&self, message: &str) {
+        self.said.borrow_mut().push(message.into());
+    }
+}
+
+/// The files of a run in the scratch directory of a test.
+struct Files {
+    dir: PathBuf,
+}
+
+impl Files {
+    /// The set of documents with `plan` and `instance` made of it, and the
+    /// payload and the picture that the plan names.
+    fn new(name: &str, plan: &str, instance: &str) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("version-2")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("payload/keys")).unwrap();
+        fs::write(dir.join("payload/keys/board-b.dtb"), PAYLOAD).unwrap();
+        fs::write(dir.join("payload/field-one.rgb"), field(PICTURE)).unwrap();
+        fs::write(dir.join("plan.toml"), plan).unwrap();
+        fs::write(dir.join("instance.toml"), instance).unwrap();
+        Self { dir }
+    }
+
+    /// One call of `kyto-bench run` into the directory `out`, with `options`.
+    fn run(&self, out: &str, options: &[&str], env: &TestEnv) -> Ran {
+        let paths = [
+            ("--plan", "plan.toml"),
+            ("--instance", "instance.toml"),
+            ("--payload-root", "payload"),
+            ("--out", out),
+        ];
+        let mut line: Vec<OsString> = vec!["kyto-bench".into(), "run".into()];
+        for (name, path) in paths {
+            line.extend([name.into(), self.dir.join(path).into()]);
+        }
+        line.extend(options.iter().map(OsString::from));
+        let status = cli::run(line, env);
+        let out = self.dir.join(out);
+        Ran { status, out }
+    }
+}
+
+/// What a run left in its output directory.
+struct Ran {
+    status: u8,
+    out: PathBuf,
+}
+
+impl Ran {
+    /// The receipt, which is read, re-derives to itself and has a public
+    /// version.
+    fn receipt(&self) -> Receipt {
+        let receipt = Receipt::parse(&fs::read(self.out.join("receipt.json")).unwrap()).unwrap();
+        assert_eq!(rejudge(&receipt).unwrap(), receipt);
+        let public = fs::read(self.out.join("receipt.public.json")).unwrap();
+        PublicReceipt::parse(&public).unwrap();
+        receipt
+    }
+}
+
+/// The plan of the set of documents with the digests of the payload, of the
+/// field that the key shows and of the picture.
+fn plan() -> String {
+    let empty = Sha256::of(b"");
+    let edits = [
+        ("file = \"field-one.rgb\"\n", field(PICTURE)),
+        ("name = \"board-b.dtb\", ", PAYLOAD.to_vec()),
+        ("method = \"exact\", ", field(NEW)),
+    ];
+    edits
+        .iter()
+        .fold(PLAN.to_string(), |text, (before, bytes)| {
+            let from = format!("{before}sha256 = \"{empty}\"");
+            edited(
+                &text,
+                &from,
+                &format!("{before}sha256 = \"{}\"", Sha256::of(bytes)),
+            )
+        })
+}
+
+/// The instance configuration of the set of documents with the digest of the
+/// picture that the simulated capture device shows by itself.
+fn instance() -> String {
+    let own = Sha256::of(&[SimCapture::OWN_PICTURE; 3 * 8 * 8]);
+    let part = "width = 8, height = 8, sha256 = ";
+    let from = format!("{part}\"{}\"", Sha256::of(b""));
+    edited(INSTANCE, &from, &format!("{part}\"{own}\""))
+}
+
+/// The steps of the plan of the set of documents replaced by `steps`, with
+/// the keys of its entry that need the others left out.
+fn plan_of(steps: &str) -> String {
+    let plan = plan();
+    let from = plan.find("steps = [").unwrap();
+    let to = plan.find("measure = [").unwrap();
+    let text = [&plan[..from], "steps = [\n", steps, "]\n", &plan[to..]].concat();
+    edited(&text, "after_failed_step = \"continue\"\n", "")
+}
+
+/// The one cold boot of a run of `plan` with `instance` and the knobs that
+/// `set` sets, with the receipt and the exit status of the run.
+fn boot(
+    name: &str,
+    plan: &str,
+    instance: &str,
+    set: impl FnOnce(&mut Knobs),
+) -> (ColdBootRecord, Receipt, u8) {
+    let ran = Files::new(name, plan, instance).run("out", &[], &TestEnv::new(set));
+    let receipt = ran.receipt();
+    let [cold_boot] = &receipt.entries[0].cold_boots[..] else {
+        panic!("one cold boot: {receipt:?}");
+    };
+    (cold_boot.clone(), receipt, ran.status)
+}
+
+/// The checks of `cold_boot` that did not pass.
+fn failures(cold_boot: &ColdBootRecord) -> Vec<(&str, &str, Outcome)> {
+    let checks = cold_boot.checks.iter();
+    let failed = checks.filter(|check| check.result != Outcome::Pass);
+    failed
+        .map(|check| (&check.rule[..], &check.subject[..], check.result))
+        .collect()
+}
+
+fn end(cold_boot: &ColdBootRecord) -> Option<EndReason> {
+    let mut events = cold_boot.events.iter();
+    events.find_map(|event| match event.event {
+        EventKind::End { reason } => Some(reason),
+        _ => None,
+    })
+}
+
+/// The names of `events` in receipts.
+fn names(events: &[Event]) -> Vec<String> {
+    let kind = |event: &Event| format!("{:?}", event.event);
+    let name = |text: String| text.split([' ', '{']).next().unwrap().to_string();
+    events.iter().map(kind).map(name).collect()
+}
+
+fn powered(cold_boot: &ColdBootRecord) -> bool {
+    let on = |event: &Event| {
+        matches!(
+            event.event,
+            EventKind::Power {
+                command: Command::On,
+                ..
+            }
+        )
+    };
+    cold_boot.events.iter().any(on)
+}
+
+#[test]
+fn a_run_with_every_new_key_filled_passes_and_writes_its_samples() {
+    let plan = plan() + &NETWORK.replace("PAYLOAD", Sha256::of(PAYLOAD).as_str());
+    let files = Files::new("every-key", &plan, &instance());
+    let answers = |knobs: &mut Knobs| knobs.tftp.answers = Some(true);
+    let first = files.run(
+        "0",
+        &["--series", "endurance", "--count", "3"],
+        &TestEnv::new(answers),
+    );
+    let env = TestEnv::new(answers);
+    let before = files.dir.join("0/receipt.json");
+    let options = ["--after", before.to_str().unwrap(), "--unrecorded", "1"];
+    let ran = files.run("1", &options, &env);
+    let receipt = ran.receipt();
+    let failed: Vec<_> = receipt
+        .entries
+        .iter()
+        .flat_map(|e| &e.cold_boots)
+        .map(failures)
+        .collect();
+    assert_eq!(failed, [[], []], "{:?}", env.said.borrow());
+    assert_eq!((first.status, ran.status), (cli::PASS, cli::PASS));
+
+    // The series, whose first part names no receipt before it.
+    let part = |receipt: &Receipt| receipt.series.clone().unwrap();
+    let (zero, one) = (part(&first.receipt()), part(&receipt));
+    assert_eq!(
+        (zero.index, zero.previous_sha256, zero.unrecorded),
+        (0, None, 0)
+    );
+    assert_eq!(
+        (&one.id[..], one.index, one.count),
+        ("endurance", 1, Some(3))
+    );
+    let digest = Sha256::of(&fs::read(&before).unwrap());
+    assert_eq!((one.previous_sha256, one.unrecorded), (Some(digest), 1));
+
+    // The bench and the pictures.
+    let bench = &receipt.bench;
+    assert_eq!(bench.capabilities.names.len(), 10);
+    assert!(bench.inventory_sha256.is_some());
+    assert_eq!(bench.devices.len(), 9);
+    let bound = bench.devices.iter().filter_map(|device| device.bound_by);
+    let bound: Vec<BoundBy> = bound.collect();
+    assert!(bound.contains(&BoundBy::UsbSerial) && bound.contains(&BoundBy::UsbPort));
+    assert_eq!(receipt.inputs.pictures[0].pixels_base64.0, field(PICTURE));
+
+    // Every new event is there.
+    let entries = &receipt.entries;
+    let cold_boots = [&entries[0].cold_boots[0], &entries[1].cold_boots[0]];
+    let mut seen = names(&receipt.start.events);
+    cold_boots
+        .iter()
+        .for_each(|cold_boot| seen.extend(names(&cold_boot.events)));
+    for name in [
+        "SetSignal",
+        "CaptureReady",
+        "DisplaySignal",
+        "DeliveryReady",
+        "UsbLoad",
+        "Attach",
+        "Detach",
+        "Inject",
+        "AwaitRegion",
+        "LogRequest",
+    ] {
+        assert!(seen.iter().any(|seen| seen == name), "{name}: {seen:?}");
+    }
+    let boot_methods = cold_boots.map(|cold_boot| &cold_boot.boot_method[..]);
+    assert_eq!(boot_methods, ["usb", "network"]);
+    // The board waited for a boot over USB only while it was told to.
+    let set: Vec<_> = env
+        .world
+        .signals_set()
+        .into_iter()
+        .map(|set| set.2)
+        .collect();
+    assert_eq!(set, [Level::Low, Level::High, Level::High]);
+    assert_eq!(env.world.loaded().len(), 1);
+
+    // The display and the steps.
+    let cold_boot = cold_boots[0];
+    let display = cold_boot.display.as_ref().unwrap();
+    assert!(display.frames > 100 && display.lost == 0);
+    let looks = &display.looks;
+    assert!(looks.iter().any(|look| look.brightness.is_some()));
+    assert!(looks.iter().any(|look| look.outliers.is_some()));
+    assert!(looks.iter().any(|look| look.pixels_base64.is_some()));
+    let observed = &cold_boot.observations;
+    let steps = &observed.steps;
+    assert_eq!(steps.len(), 8);
+    assert_eq!(
+        steps[5].inject_events.len(),
+        2,
+        "a hold presses and releases"
+    );
+    assert_eq!(steps[2].trace.as_ref().unwrap().value, "7");
+    let latency = steps[3].region.as_ref().unwrap().latency.unwrap();
+    // From 40 ms to one frame later, less the range of the capture device.
+    assert!(
+        latency.min_ns < 40 * MS as i64 && latency.max_ns > 0,
+        "{latency:?}"
+    );
+    let logs = observed.system_logs.as_ref().unwrap();
+    assert!(logs.len() == 1 && logs[0].to_line.is_some());
+
+    // The measurements and the files of their samples.
+    let [running, core] = &cold_boot.measurements[..] else {
+        panic!("two stretches");
+    };
+    assert_eq!((running.lost, running.saturated), (0, 0));
+    let (voltage, current) = (running.voltage.unwrap(), running.current.unwrap());
+    assert_eq!(
+        (voltage.mean_micro, current.max_micro),
+        (ON_MICRO, ON_CURRENT_MICRO)
+    );
+    // 3.06 W for as many tenths of a second as there are samples.
+    let energy = 306_000 * i64::try_from(running.samples).unwrap();
+    assert_eq!(running.energy_micro, Some(energy));
+    assert_eq!(
+        (core.samples, core.voltage, core.energy_micro),
+        (1, None, None)
+    );
+    for (item, seen) in [running, core].into_iter().enumerate() {
+        let name = format!("supply-0-0-{item}.txt");
+        assert_eq!(seen.file.as_deref(), Some(&name[..]));
+        let text = fs::read(ran.out.join(name)).unwrap();
+        assert_eq!(seen.file_sha256, Some(Sha256::of(&text)));
+        assert_eq!(
+            text.iter().filter(|byte| **byte == b'\n').count() as u64,
+            seen.samples
+        );
+    }
+    assert!(cold_boots[1].display.is_none() && cold_boots[1].measurements.is_empty());
+    assert_eq!(fs::read_dir(&ran.out).unwrap().count(), 4);
+}
+
+/// The example plan and instance configuration, of version 1, and the same
+/// with version 2 and none of its keys: the receipt has every new key, each
+/// with the value of nothing, and the same cold boots.
+#[test]
+fn a_run_with_no_new_key_leaves_every_one_of_them_empty() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    let [plan, instance] = ["run-plan.toml", "instance.toml"]
+        .map(|name| fs::read_to_string(examples.join(name)).unwrap());
+    let replayed = |name: &str, text: &str, out: &str| {
+        let files = Files::new(name, text, &instance);
+        let captures = examples.join("captures").to_str().unwrap().to_string();
+        let instance = instance.replace("\"captures/", &format!("\"{captures}/"));
+        fs::write(files.dir.join("instance.toml"), &instance).unwrap();
+        let line = [
+            "kyto-bench".into(),
+            "run".into(),
+            "--plan".into(),
+            files.dir.join("plan.toml").into_os_string(),
+            "--instance".into(),
+            files.dir.join("instance.toml").into_os_string(),
+            "--payload-root".into(),
+            examples.join("payload").into_os_string(),
+            "--out".into(),
+            files.dir.join(out).into_os_string(),
+        ];
+        let (status, out) = (cli::run(line, &env::HostEnv), files.dir.join(out));
+        let ran = Ran { status, out };
+        assert_eq!(ran.status, cli::PASS);
+        ran.receipt()
+    };
+    let first = replayed("no-key-1", &plan, "out");
+    let newer = edited(&plan, "format_version = 1", "format_version = 2");
+    let second = replayed("no-key-2", &newer, "out");
+    assert_eq!(first.entries, second.entries);
+    for receipt in [first, second] {
+        let bench = &receipt.bench;
+        assert!(receipt.series.is_none() && bench.inventory_sha256.is_none());
+        assert_eq!(bench.capabilities.names.len(), 3);
+        let bare = |device: &kyto_bench_core::records::DeviceRecord| {
+            device.name.is_none() && device.firmware.is_none() && device.bound_by.is_none()
+        };
+        assert!(bench.devices.len() == 4 && bench.devices.iter().all(bare));
+        assert!(receipt.inputs.pictures.is_empty());
+        let parameters = &receipt.inputs.instance.parameters;
+        assert!(parameters.board_state.is_empty() && parameters.meters.is_empty());
+        assert!(parameters.capture.is_none() && parameters.input.is_none());
+        for cold_boot in receipt.entries.iter().flat_map(|entry| &entry.cold_boots) {
+            assert_eq!(cold_boot.boot_method, "network");
+            assert!(cold_boot.display.is_none() && cold_boot.measurements.is_empty());
+            let observed = &cold_boot.observations;
+            assert!(observed.system_logs.is_none());
+            for step in &observed.steps {
+                assert!(step.inject_events.is_empty());
+                assert!(step.trace.is_none() && step.region.is_none());
+            }
+        }
+    }
+}
+
+/// A step that presses [`ONE`] once the board is ready, and one that waits
+/// for the field that it shows.
+const PRESS: &str = "{ after = \"ready\", inject = \"press\", usage = 0x1E, taken_within_ms = 100, wait_ms = 100 },\n";
+
+fn shows(brightness: u8, timeout_ms: u64) -> String {
+    let sha256 = Sha256::of(&field(brightness));
+    format!(
+        "{{ expect_region = \"field\", method = \"exact\", sha256 = \"{sha256}\", timeout_ms = {timeout_ms} }},\n"
+    )
+}
+
+/// The plan that presses a key and waits for the field that it shows, and
+/// ends 1 s later at the latest.
+fn pressing() -> String {
+    let plan = plan_of(&(PRESS.to_string() + &shows(NEW, 500)));
+    let plan = edited(&plan, "boot_timeout_ms = 60000", "boot_timeout_ms = 1500");
+    edited(
+        &plan,
+        "end = { marker = \"halted\" }",
+        "end = { marker = \"ready\" }",
+    )
+}
+
+#[test]
+fn a_key_that_the_board_does_not_take_fails_its_step() {
+    let untaken = |knobs: &mut Knobs| knobs.injector.never_taken = true;
+    let (cold_boot, _, status) = boot("untaken", &pressing(), &instance(), untaken);
+    assert_eq!(
+        (end(&cold_boot), status),
+        (Some(EndReason::StepTimeout), cli::FAIL)
+    );
+    let failed = [
+        ("step.taken", "0", Outcome::Fail),
+        ("step.region", "1", Outcome::Fail),
+    ];
+    assert_eq!(failures(&cold_boot), failed);
+    let reports: Vec<_> = cold_boot
+        .events
+        .iter()
+        .filter_map(|event| match event.event {
+            EventKind::Inject { taken, usb, .. } => Some((taken, usb)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports, [(Taken::No, Some(UsbState::Configured))]);
+
+    // The whole plan goes on after a step that failed: the release of the
+    // hold is sent all the same, and the record of the system comes.
+    let (cold_boot, _, status) = boot("untaken-on", &plan(), &instance(), untaken);
+    assert_eq!(
+        (end(&cold_boot), status),
+        (Some(EndReason::EndCondition), cli::FAIL)
+    );
+    let actions: Vec<_> = cold_boot
+        .events
+        .iter()
+        .filter_map(|event| match event.event {
+            EventKind::Inject { step, action, .. } => Some((step, action)),
+            _ => None,
+        })
+        .collect();
+    let sent = [
+        (2, KeyAction::Press),
+        (4, KeyAction::Release),
+        (5, KeyAction::Press),
+        (5, KeyAction::Release),
+        (7, KeyAction::ReleaseAll),
+    ];
+    assert_eq!(actions, sent);
+    let hold: Vec<u64> = cold_boot
+        .events
+        .iter()
+        .filter(|event| matches!(event.event, EventKind::Inject { step: 5, .. }))
+        .map(|event| event.at_ns)
+        .collect();
+    assert_eq!(hold[1] - hold[0], 500 * MS);
+    let failed: Vec<_> = failures(&cold_boot)
+        .iter()
+        .map(|check| (check.0, check.1))
+        .collect();
+    let steps = ["2", "4", "5", "7"].map(|step| ("step.taken", step));
+    assert!(steps.iter().all(|step| failed.contains(step)), "{failed:?}");
+    assert!(
+        cold_boot.observations.system_logs.unwrap()[0]
+            .to_line
+            .is_some()
+    );
+
+    // Without that, the cold boot ends at the press of a hold.
+    let hold = "{ after = \"ready\", inject = \"hold\", usage = 0x1E, hold_ms = 500, taken_within_ms = 100 },\n";
+    let plan = plan_of(hold).replace("boot_timeout_ms = 60000", "boot_timeout_ms = 1500");
+    let regions = plan.find("regions = [").unwrap();
+    let steps = plan.find("steps = [").unwrap();
+    let plan = [&plan[..regions], &plan[steps..]].concat();
+    let (cold_boot, ..) = boot("untaken-hold", &plan, &instance(), untaken);
+    assert_eq!(end(&cold_boot), Some(EndReason::StepTimeout));
+    assert_eq!(cold_boot.observations.steps[0].inject_events.len(), 1);
+    assert_eq!(failures(&cold_boot)[0], ("step.taken", "0", Outcome::Fail));
+}
+
+#[test]
+fn a_region_that_does_not_show_what_the_key_does_fails_its_step() {
+    let none = |_: &mut Knobs| {};
+    let (cold_boot, _, status) = boot("shown", &pressing(), &instance(), none);
+    assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
+    // The field never shows what the step expects.
+    let plan = pressing().replace(
+        Sha256::of(&field(NEW)).as_str(),
+        Sha256::of(&field(NEW + 1)).as_str(),
+    );
+    let (cold_boot, ..) = boot("never-shown", &plan, &instance(), none);
+    assert_eq!(end(&cold_boot), Some(EndReason::StepTimeout));
+    assert_eq!(failures(&cold_boot), [("step.region", "1", Outcome::Fail)]);
+    let looks = &cold_boot.display.as_ref().unwrap().looks;
+    assert_eq!(
+        looks.last().unwrap().pixels_base64.as_ref().unwrap().0,
+        field(NEW)
+    );
+    // It showed it before the key: the step fails before its time is up.
+    let plan = pressing().replace(
+        Sha256::of(&field(NEW)).as_str(),
+        Sha256::of(&field(OLD)).as_str(),
+    );
+    let (cold_boot, ..) = boot("shown-before", &plan, &instance(), none);
+    assert_eq!(end(&cold_boot), Some(EndReason::StepFailed));
+    assert_eq!(failures(&cold_boot), [("step.region", "1", Outcome::Fail)]);
+}
+
+#[test]
+fn a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_fail() {
+    // The signal is there and no frame comes after 1 s.
+    let stalls = |knobs: &mut Knobs| knobs.capture.stalled = ms(2_800)..ms(60_000);
+    let (cold_boot, _, status) = boot("stalled", &pressing(), &instance(), stalls);
+    assert_eq!(status, cli::BENCH_FAULT);
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("display.no_signal", "capture", Outcome::Fault)),
+        "{failed:?}"
+    );
+    // The board never sends a signal, though it takes the key.
+    let dark = |knobs: &mut Knobs| knobs.capture.signal_after = ms(60_000);
+    let (cold_boot, ..) = boot("dark", &pressing(), &instance(), dark);
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("display.no_signal", "capture", Outcome::Fault)),
+        "{failed:?}"
+    );
+    // It sent one in the cold boot before.
+    let twice = edited(&pressing(), "cold_boots = 1", "cold_boots = 2");
+    let script_twice = |power_on: u32| if power_on == 2 { 3 } else { power_on };
+    let env = TestEnv::new(|knobs| knobs.capture.no_signal = ms(6_000)..ms(60_000));
+    let mut inner = script();
+    let odd: ScriptProvider = Box::new(move |power_on, files| inner(script_twice(power_on), files));
+    env.script.replace(Some(odd));
+    let ran = Files::new("dark-later", &twice, &instance()).run("out", &[], &env);
+    let receipt = ran.receipt();
+    let cold_boots = &receipt.entries[0].cold_boots;
+    assert_eq!(
+        (cold_boots.len(), cold_boots[0].verdict),
+        (2, Verdict::Pass)
+    );
+    let failed = failures(&cold_boots[1]);
+    assert!(
+        failed.contains(&("display.no_signal", "capture", Outcome::Fail)),
+        "{failed:?}"
+    );
+    assert_eq!(ran.status, cli::FAIL);
+}
+
+#[test]
+fn a_picture_of_the_capture_device_itself_is_no_frame_of_the_board() {
+    let instance = instance();
+    let cannot_tell = |knobs: &mut Knobs| {
+        knobs.capture.cannot_tell = true;
+        knobs.capture.signal_after = ms(250);
+    };
+    let (cold_boot, _, status) = boot("cannot-tell", &pressing(), &instance, cannot_tell);
+    assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
+    let states: Vec<String> = cold_boot
+        .events
+        .iter()
+        .filter_map(|event| match event.event {
+            EventKind::DisplaySignal { state } => Some(format!("{state:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, ["Unknown", "Lost", "Locked"]);
+    // A device that cannot tell needs such a picture.
+    let from = instance.find("no_signal = [").unwrap();
+    let to = from + instance[from..].find('\n').unwrap() + 1;
+    let unlisted = [&instance[..from], &instance[to..]].concat();
+    let (cold_boot, _, status) = boot("cannot-tell-2", &pressing(), &unlisted, cannot_tell);
+    assert_eq!(status, cli::BENCH_FAULT);
+    assert!(!powered(&cold_boot));
+}
+
+#[test]
+fn a_device_that_is_not_ready_before_the_power_on_keeps_the_supply_off() {
+    let set: [(&str, fn(&mut Knobs), &str); 6] = [
+        (
+            "closed",
+            |knobs| knobs.capture.open_fails = true,
+            "capture.not_ready",
+        ),
+        (
+            "late",
+            |knobs| knobs.capture.ready_after = ms(5_001),
+            "capture.not_ready",
+        ),
+        (
+            "format",
+            |knobs| knobs.capture.delivers = Some(PixelFormat::Rgb32),
+            "capture.not_ready",
+        ),
+        (
+            "lossy",
+            |knobs| knobs.capture.lossy = true,
+            "capture.not_ready",
+        ),
+        (
+            "signal",
+            |knobs| knobs.signals.fails_from = Some(0),
+            "signal.not_set",
+        ),
+        (
+            "console",
+            |knobs| knobs.console.open_fails = true,
+            "console.not_ready",
+        ),
+    ];
+    for (name, knobs, rule) in set {
+        let (cold_boot, _, status) = boot(name, &pressing(), &instance(), knobs);
+        assert_eq!(
+            (status, end(&cold_boot)),
+            (cli::BENCH_FAULT, None),
+            "{name}"
+        );
+        assert!(!powered(&cold_boot), "{name}");
+        let failed = failures(&cold_boot);
+        assert!(
+            failed.iter().any(|check| check.0 == rule),
+            "{name}: {failed:?}"
+        );
+        assert!(
+            failed.iter().any(|check| check.0 == "device.error"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
+    let loads = |cold_boot: &ColdBootRecord| -> Vec<UsbLoad> {
+        let events = cold_boot.events.iter();
+        let loads = events.filter_map(|event| match event.event {
+            EventKind::UsbLoad { result } => Some(result),
+            _ => None,
+        });
+        loads.collect()
+    };
+    // No board waits for one until the boot timeout.
+    let nobody = |knobs: &mut Knobs| knobs.loader.no_board = true;
+    let (cold_boot, _, status) = boot("nobody", &pressing(), &instance(), nobody);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::BootTimeout))
+    );
+    assert_eq!(loads(&cold_boot), [UsbLoad::NoBoard]);
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("boot.usb_load", "usb_loader", Outcome::Fault)),
+        "{failed:?}"
+    );
+    // One waits and does not get all of it: that is the board's failure.
+    let slow = |knobs: &mut Knobs| knobs.loader.takes = ms(5_000);
+    let (cold_boot, _, status) = boot("slow", &pressing(), &instance(), slow);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::FAIL, Some(EndReason::BootTimeout))
+    );
+    assert_eq!(loads(&cold_boot), []);
+    // The loader fails.
+    let fails = |knobs: &mut Knobs| knobs.loader.fails = true;
+    let (cold_boot, _, status) = boot("loader", &pressing(), &instance(), fails);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+    // The signal that is held for the boot cannot be released after it.
+    let held = |knobs: &mut Knobs| knobs.signals.fails_from = Some(1);
+    let (cold_boot, _, status) = boot("held", &pressing(), &instance(), held);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("signal.not_set", "usb_boot", Outcome::Fault)),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_same() {
+    // Before the first power command: no cold boot follows.
+    let env = TestEnv::new(|knobs| knobs.injector.silent = true);
+    let files = Files::new("silent", &pressing(), &instance());
+    let ran = files.run("out", &[], &env);
+    let receipt = ran.receipt();
+    assert_eq!(ran.status, cli::BENCH_FAULT);
+    assert!(receipt.entries[0].cold_boots.is_empty());
+    let names = names(&receipt.start.events);
+    assert_eq!(names[..2], ["Detach", "Power"]);
+    let checks = &receipt.entries[0].checks;
+    let failed: Vec<_> = checks
+        .iter()
+        .filter(|check| check.result != Outcome::Pass)
+        .collect();
+    assert_eq!((failed.len(), &failed[0].rule[..]), (1, "input.link"));
+    let commands = env.world.power_commands();
+    assert!(
+        matches!(commands[..], [(_, PowerState::Off)]),
+        "it is confirmed off once"
+    );
+    // The command `power-off` says so too, and switches the supply off.
+    let env = TestEnv::new(|knobs| knobs.injector.silent = true);
+    let path = files.dir.join("instance.toml");
+    let line = [
+        OsString::from("kyto-bench"),
+        "power-off".into(),
+        "--instance".into(),
+        path.into(),
+    ];
+    assert_eq!(cli::run(line.clone(), &env), cli::BENCH_FAULT);
+    assert_eq!(env.world.power_commands().len(), 1);
+    assert!(env.said.borrow()[0].contains("injector"));
+    assert_eq!(cli::run(line, &TestEnv::new(|_| {})), cli::PASS);
+
+    // Its link breaks while the board has not taken the key yet, or it starts
+    // again during the cold boot.
+    let breaks = |knobs: &mut Knobs| {
+        knobs.injector.taken_after = ms(90);
+        knobs.injector.link_lost_at = Some(ms(2_700));
+    };
+    let plan = pressing().replace("wait_ms = 100", "wait_ms = 0");
+    let (cold_boot, _, status) = boot("broken", &plan, &instance(), breaks);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+    let taken = cold_boot.events.iter().find_map(|event| match event.event {
+        EventKind::Inject { taken, .. } => Some(taken),
+        _ => None,
+    });
+    assert_eq!(taken, Some(Taken::Unknown), "{:?}", cold_boot.events);
+    let restarts = |knobs: &mut Knobs| knobs.injector.restarts_at = Some(ms(3_000));
+    let (cold_boot, _, status) = boot("restarted", &pressing(), &instance(), restarts);
+    assert_eq!(status, cli::BENCH_FAULT);
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("input.link", "detach", Outcome::Fault)),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_server_that_does_not_answer_keeps_the_supply_off() {
+    let network = NETWORK.replace("PAYLOAD", Sha256::of(PAYLOAD).as_str());
+    let whole = plan();
+    let first = whole.find("[[entries]]").unwrap();
+    let plan = whole[..first].to_string() + &network;
+    let silent = |knobs: &mut Knobs| knobs.tftp.answers = Some(false);
+    let (cold_boot, _, status) = boot("no-server", &plan, &instance(), silent);
+    assert_eq!(status, cli::BENCH_FAULT);
+    assert!(!powered(&cold_boot));
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("device.error", "delivery", Outcome::Fault)),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_meter_that_stops_costs_its_numbers_and_no_verdict() {
+    let stops = |knobs: &mut Knobs| knobs.meter.stops_at = Some(ms(2_700));
+    let (cold_boot, _, status) = boot("meter", &pressing(), &instance(), stops);
+    assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
+    let running = &cold_boot.measurements[0];
+    assert!(running.samples > 0 && running.lost > 0 && running.voltage.is_none());
+    assert_eq!(
+        running.failure.as_deref(),
+        Some("the simulated meter stopped")
+    );
+}
+
+#[test]
+fn looks_that_do_not_fit_end_the_cold_boot() {
+    // 22 steps that wait for the picture of one key, each of a region whose
+    // pixels take more than a twenty-second of the 16 MiB.
+    let region = "{ expect_region = \"most\", method = \"exact\", sha256 = \"DIGEST\", timeout_ms = 100, since = \"one\" },\n";
+    let region = region.replace("DIGEST", Sha256::of(b"").as_str());
+    let press = PRESS.replace("taken_within_ms", "label = \"one\", taken_within_ms");
+    let plan = plan_of(&(press + &region.repeat(22)));
+    let plan = edited(
+        &plan,
+        "regions = [\n",
+        "regions = [\n  { name = \"most\", x = 0, y = 0, width = 640, height = 409 },\n",
+    );
+    let (cold_boot, _, status) = boot("look-limit", &plan, &instance(), |_| {});
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::FAIL, Some(EndReason::LookLimit))
+    );
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&("display.look_limit", "capture", Outcome::Fail)),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn inputs_that_the_bench_cannot_use_are_errors_before_anything_is_powered() {
+    let refused = |name: &str, plan: &str, spoil: &dyn Fn(&Path), options: &[&str]| {
+        let files = Files::new(name, plan, &instance());
+        spoil(&files.dir);
+        let env = TestEnv::new(|_| {});
+        let ran = files.run("out", options, &env);
+        assert_eq!(ran.status, cli::INPUT_ERROR, "{name}");
+        assert!(!ran.out.exists() && env.world.power_commands().is_empty());
+        env.said.borrow().join("\n")
+    };
+    let nothing = |_: &Path| {};
+    // The injector has no such key.
+    let plan = pressing().replace("usage = 0x1E", "page = 0x09, usage = 1");
+    let said = refused("no-key", &plan, &nothing, &[]);
+    assert!(
+        said.contains("the injector cannot send the usage 0x01 of the page 0x09"),
+        "{said}"
+    );
+    // The picture is not there, is another one, or has another size.
+    let picture = |bytes: Option<Vec<u8>>| {
+        move |dir: &Path| {
+            let path = dir.join("payload/field-one.rgb");
+            match &bytes {
+                Some(bytes) => fs::write(path, bytes).unwrap(),
+                None => fs::remove_file(path).unwrap(),
+            }
+        }
+    };
+    let said = refused("no-picture", &self::plan(), &picture(None), &[]);
+    assert!(said.contains("cannot read"), "{said}");
+    let said = refused(
+        "other-picture",
+        &self::plan(),
+        &picture(Some(field(NEW))),
+        &[],
+    );
+    assert!(said.contains("the picture field-one"), "{said}");
+    let short = picture(Some(field(PICTURE)[1..].to_vec()));
+    let digest = Sha256::of(&field(PICTURE)[1..]);
+    let plan = self::plan().replace(Sha256::of(&field(PICTURE)).as_str(), digest.as_str());
+    let said = refused("short-picture", &plan, &short, &[]);
+    assert!(said.contains("the picture field-one"), "{said}");
+
+    // The options of a series: the wrong ones, a file that is no receipt,
+    // a receipt of a run that is no part, one of another plan and the part
+    // after the last.
+    for options in [
+        &["--count", "3"][..],
+        &["--unrecorded", "1"],
+        &["--series", "one", "--after", "x"],
+        &["--series", "No Name"],
+        &["--series", "one", "--count", "0"],
+        &["--after", "/no/such/receipt"],
+    ] {
+        refused("series", &pressing(), &nothing, options);
+    }
+    let files = Files::new("parts", &pressing(), &instance());
+    let last = ["--series", "one", "--count", "1"];
+    assert_eq!(
+        files.run("last", &last, &TestEnv::new(|_| {})).status,
+        cli::PASS
+    );
+    assert_eq!(
+        files.run("alone", &[], &TestEnv::new(|_| {})).status,
+        cli::PASS
+    );
+    let after = |out: &str| {
+        files
+            .dir
+            .join(out)
+            .join("receipt.json")
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let said = refused("after", &pressing(), &nothing, &["--after", &after("last")]);
+    assert!(said.contains("the index is less than the count"), "{said}");
+    let said = refused(
+        "after",
+        &pressing(),
+        &nothing,
+        &["--after", &after("alone")],
+    );
+    assert!(said.contains("no part of a series"), "{said}");
+    let other = pressing().replace("timeout_ms = 500", "timeout_ms = 501");
+    let said = refused("after", &other, &nothing, &["--after", &after("last")]);
+    assert!(said.contains("runs of one run plan"), "{said}");
+}

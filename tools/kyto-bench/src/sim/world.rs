@@ -3,8 +3,12 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+use kyto_bench_core::board::Level;
+use kyto_bench_core::names::GenerationName;
+
 use crate::device::{Clock, Key, Nanos, PowerState};
 
+use super::boot::{LoaderKnobs, SignalKnobs};
 use super::capture::CaptureKnobs;
 use super::console::{ConsoleKnobs, ConsoleState};
 use super::injector::{InjectorKnobs, InjectorState};
@@ -14,6 +18,9 @@ use super::tftp::{TftpKnobs, TftpState};
 
 /// The supply voltage while the supply is on, in microvolts.
 pub const ON_MICRO: i64 = 5_100_000;
+
+/// The supply current while the supply is on, in microamperes.
+pub const ON_CURRENT_MICRO: i64 = 600_000;
 
 /// A handle to one simulated world; clones share it. It is the clock of the
 /// devices made on it: [`Clock::wait_until`] moves the simulated time on.
@@ -34,6 +41,10 @@ pub(super) struct World {
     pub(super) console: ConsoleState,
     pub(super) tftp: TftpState,
     pub(super) injector: InjectorState,
+    /// The commands that set a signal of the board.
+    pub(super) signals: Vec<(Nanos, String, Level)>,
+    /// The payloads handed over USB, with the times at which they were.
+    pub(super) loaded: Vec<(Nanos, GenerationName)>,
 }
 
 /// The fault knobs of every device of a world.
@@ -46,6 +57,8 @@ pub struct Knobs {
     pub tftp: TftpKnobs,
     pub injector: InjectorKnobs,
     pub capture: CaptureKnobs,
+    pub signals: SignalKnobs,
+    pub loader: LoaderKnobs,
 }
 
 /// How the supply follows the relay's contacts.
@@ -86,6 +99,18 @@ impl SimWorld {
         world.injector.taken_by(world.now)
     }
 
+    /// Every command that set a signal of the board, with the time it was
+    /// sent.
+    pub fn signals_set(&self) -> Vec<(Nanos, String, Level)> {
+        self.0.borrow().signals.clone()
+    }
+
+    /// Every payload that the board got over USB, with the time at which it
+    /// had all of it.
+    pub fn loaded(&self) -> Vec<(Nanos, GenerationName)> {
+        self.0.borrow().loaded.clone()
+    }
+
     pub(super) fn borrow(&self) -> Ref<'_, World> {
         self.0.borrow()
     }
@@ -110,11 +135,14 @@ impl Clock for SimWorld {
 impl World {
     /// Whether the supply is on now.
     pub(super) fn supply_on(&self) -> bool {
-        self.supply
-            .iter()
-            .rev()
-            .find(|(at, _)| *at <= self.now)
-            .is_some_and(|(_, state)| *state == PowerState::On)
+        self.on_since(self.now).is_some()
+    }
+
+    /// Since when the supply is on at the time `at`, if it is.
+    pub(super) fn on_since(&self, at: Nanos) -> Option<Nanos> {
+        let mut changes = self.supply.iter().rev();
+        let (since, state) = changes.find(|(change, _)| *change <= at)?;
+        (*state == PowerState::On).then_some(*since)
     }
 
     /// Closes or opens the contacts now. The supply follows after its rise

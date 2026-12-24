@@ -13,6 +13,7 @@ pub mod mcp2221;
 pub mod relay;
 pub mod tftp;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::rc::Rc;
 
@@ -31,29 +32,50 @@ use crate::env::{Bench, Interrupt};
 pub const KINDS: [&str; 4] = ["lcus-1", ina228::KIND, "serial", tftp::KIND];
 
 const MIXED: &str = "a bench's devices are all simulated or all real";
+const NO_MEASURE: &str = "[[meters]]: this build measures the supply of a simulated bench only";
 const NO_MODEL: &str =
     "this build has no power_confirmation device of the kind ina228-mcp2221 and the model";
 const NO_METER_SETTINGS: &str =
     "[local.power_confirmation]: an ina228-mcp2221 meter takes no settings";
 
 /// Whether the devices of `instance` are real, not simulated; an error
-/// names a kind that this build has no driver of for its role, or says that
-/// the two are mixed.
+/// names a kind that this build has no driver of for its role or for an
+/// instrument, says that the two are mixed, or that the bench measures its
+/// supply, which no driver does yet.
 pub fn real(instance: &Instance) -> Result<bool, String> {
-    let mut real = 0;
-    for (role, driver) in Role::REQUIRED.into_iter().zip(KINDS) {
-        let device = instance.devices().device(role);
-        let kind = device.map_or("", |device| device.kind.as_str());
-        if kind != driver && kind != SIMULATED {
-            let no = format!("this build has no {role} device of the kind {kind}");
+    let devices = instance.devices();
+    let (mut real, mut simulated) = (false, false);
+    for role in Role::ALL {
+        let Some(kind) = devices.device(role).map(|device| &device.kind) else {
+            continue;
+        };
+        let place = Role::REQUIRED.iter().position(|required| *required == role);
+        let driver = place.and_then(|place| KINDS.get(place));
+        match driver {
+            _ if kind == SIMULATED => simulated = true,
+            Some(driver) if kind == driver => real = true,
+            _ => {
+                return Err(format!(
+                    "this build has no {role} device of the kind {kind}"
+                ));
+            }
+        }
+    }
+    for instrument in &devices.meters {
+        let (name, kind) = (&instrument.name, &instrument.kind);
+        if kind != SIMULATED {
+            let no = format!("this build has no instrument of the kind {kind}, that of {name}");
             return Err(no);
         }
-        real += usize::from(kind == driver);
+        simulated = true;
     }
-    if real % KINDS.len() != 0 {
+    if real && simulated {
         return Err(MIXED.into());
     }
-    Ok(real > 0)
+    if real && !instance.parameters().meters.is_empty() {
+        return Err(NO_MEASURE.into());
+    }
+    Ok(real)
 }
 
 /// The settings of a bench of real devices.
@@ -105,6 +127,12 @@ pub fn open(settings: Settings) -> Result<Bench, String> {
         console: Box::new(serial),
         relay: Some(power.relay.clone()),
         delivery: Box::new(tftp::TftpDirectory::new(settings.delivery)),
+        // `real` refuses an instance with one of these.
+        input: None,
+        capture: None,
+        signals: None,
+        loader: None,
+        meters: BTreeMap::new(),
         interrupt: Interrupt::of(flag),
     })
 }

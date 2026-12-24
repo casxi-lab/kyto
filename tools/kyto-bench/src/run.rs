@@ -5,13 +5,16 @@
 //! each cold boot it takes the steps of the board description in their
 //! order: publishing the entry's payload and checking the copy that the
 //! board is served, for the first cold boot of the entry; waiting the off
-//! interval from the last off confirmation; opening the console; switching
-//! the supply on, confirmed by readings. It captures until the cold boot
-//! ends, sending each step once its trigger line has appeared, then switches
-//! the supply off, confirmed by readings, after every cold boot that
-//! started, and closes the console. A cold boot that does not pass ends its
-//! entry, and a fault ends the run; when readings did not confirm the last
-//! power off, the run switches the supply off once more first.
+//! interval from the last off confirmation; setting the signals of the
+//! board; opening the console and, for an entry that looks at the display,
+//! the capture device; switching the supply on, confirmed by readings. A
+//! [`Boot`] then takes the steps of the entry until the cold boot ends, and
+//! the run switches the supply off, confirmed by readings, after every cold
+//! boot that started, and closes the console. On a bench with an injector,
+//! its keyboard is disconnected before every power off. A cold boot that does
+//! not pass ends its entry, and a fault ends the run; when readings did not
+//! confirm the last power off, the run switches the supply off once more
+//! first.
 //!
 //! The steps that serve more than one cold boot are functions of their own,
 //! which the flow and the commands call: [`check_sources`] and
@@ -20,12 +23,9 @@
 //! [`readings_confirm`].
 //!
 //! Every wait, timeout and time comes from the bench clock, and the flow
-//! ends a cold boot at its deadline whatever the console reports. A console
-//! stamps a chunk when it arrives, which can be before the run takes it, so
-//! the run takes every chunk stamped before now before it sends a step, and
-//! past a deadline it still takes a chunk stamped before that deadline. The
-//! rules that judge what happened are those of `kyto_bench_core`, which a
-//! reader of the receipt calls again on what it records.
+//! ends a cold boot at its deadline whatever the console reports. The rules
+//! that judge what happened are those of `kyto_bench_core`, which a reader of
+//! the receipt calls again on what it records.
 //!
 //! An interrupt that the bench catches stops the run: before the first
 //! power command, at once, even when staging refused the run; after it,
@@ -38,23 +38,24 @@ use std::rc::Rc;
 use kyto_bench_core::board::Step;
 use kyto_bench_core::digest::Sha256;
 use kyto_bench_core::display::was_locked;
-use kyto_bench_core::instance::{Confirmation, PinnedFile};
+use kyto_bench_core::instance::{Confirmation, Parameters, PinnedFile};
 use kyto_bench_core::names::PayloadName;
-use kyto_bench_core::observe::Matcher;
 use kyto_bench_core::payload::{self, digests};
-use kyto_bench_core::plan::Entry;
 use kyto_bench_core::power::{self, Confirming};
 use kyto_bench_core::receipt::{
-    Command, EndReason, EntryRecord, Event, EventKind, Outcome, Receipt, Refusal, Verdict,
+    Command, EntryRecord, Event, EventKind, Outcome, Receipt, Refusal, Verdict,
 };
+use kyto_bench_core::steps::Keys;
 use kyto_bench_core::verdict;
 
 use crate::assemble;
+use crate::boot::{self, Boot, Wait};
 use crate::device::{Nanos, PowerState};
 use crate::env::{Bench, Env};
 use crate::gate::WriteGate;
 use crate::inputs::Inputs;
-use crate::record::{self, Capture, Got};
+use crate::measure::SamplesFile;
+use crate::record;
 
 /// Why a run gave no receipt.
 #[derive(Debug, PartialEq, Eq)]
@@ -67,22 +68,35 @@ pub enum NoReceipt {
     Interrupted,
 }
 
-/// Runs the plan of `inputs` on the bench that `env` opens and returns its
-/// receipt, refused or judged, or why it gave none.
-pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Receipt, NoReceipt> {
+/// What a run gave: its receipt, refused or judged, and the files of samples
+/// that the receipt names.
+#[derive(Debug)]
+pub struct Ran {
+    pub receipt: Receipt,
+    pub samples: Vec<SamplesFile>,
+}
+
+/// Runs the plan of `inputs` on the bench that `env` opens and returns what
+/// it gave, or why it gave no receipt.
+pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Ran, NoReceipt> {
+    let refused = |receipt, refusal| {
+        let (receipt, samples) = (assemble::refused(receipt, refusal), Vec::new());
+        Ok(Ran { receipt, samples })
+    };
     let nonce = env.nonce().map_err(NoReceipt::Input)?;
     let mut receipt = assemble::start(inputs, nonce, env.tool());
     let mut sources = Vec::new();
     for (index, entry) in inputs.plan.entries.iter().enumerate() {
         let read = inputs.sources(entry);
         if let Err(refusal) = check_sources(inputs, index, &read, &mut receipt.entries[index]) {
-            return Ok(assemble::refused(receipt, refusal));
+            return refused(receipt, refusal);
         }
         sources.push(read);
     }
     let (board, instance) = (&inputs.board, &inputs.instance);
     let open = env.open_bench(board, instance, &inputs.instance_dir);
     let mut bench = open.map_err(NoReceipt::Input)?;
+    check_keys(inputs, &bench).map_err(NoReceipt::Input)?;
     let prepared = sources
         .into_iter()
         .enumerate()
@@ -95,15 +109,17 @@ pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Receipt, NoReceipt> {
         return Err(NoReceipt::Interrupted);
     }
     if let Err(refusal) = prepared {
-        return Ok(assemble::refused(receipt, refusal));
+        return refused(receipt, refusal);
     }
-    let (off_at, locked, interrupted) = (None, false, false);
+    let (off_at, released, locked, interrupted) = (None, false, false, false);
     let mut flow = Flow {
         env,
         inputs,
         bench,
         receipt,
+        samples: Vec::new(),
         off_at,
+        released,
         locked,
         interrupted,
     };
@@ -117,14 +133,40 @@ pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Receipt, NoReceipt> {
             Err(_) => "the run stopped",
             Ok(()) => "the run was interrupted",
         };
-        let confirmation = &instance.parameters().confirmation;
-        abort_off(env, &mut flow.bench, confirmation, &mut Vec::new(), why);
+        let parameters = instance.parameters();
+        abort_off(env, &mut flow.bench, parameters, &mut Vec::new(), why);
     }
     match ran {
         Err(panic) => panic::resume_unwind(panic),
         Ok(()) if flow.interrupted => Err(NoReceipt::Interrupted),
-        Ok(()) => Ok(assemble::finish(flow.receipt)),
+        Ok(()) => Ok(Ran {
+            receipt: assemble::finish(flow.receipt),
+            samples: flow.samples,
+        }),
     }
+}
+
+/// Checks that the injector of `bench` can send every key of the plan.
+fn check_keys(inputs: &Inputs, bench: &Bench) -> Result<(), String> {
+    let Some(input) = &bench.input else {
+        return Ok(());
+    };
+    for entry in &inputs.plan.entries {
+        for step in entry.steps() {
+            let key = match step.inject().map(|inject| inject.keys) {
+                Some(Keys::Press(key) | Keys::Release(key) | Keys::Hold { key, .. }) => key,
+                Some(Keys::ReleaseAll) | None => continue,
+            };
+            if !input.sends(key) {
+                let (name, page, usage) = (&entry.name, key.page, key.usage);
+                return Err(format!(
+                    "entry {name}: the injector cannot send the usage {usage:#04x} of the page \
+                     {page:#04x}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Switches the supply off once more after a run stopped with the board
@@ -133,11 +175,11 @@ pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Receipt, NoReceipt> {
 fn abort_off(
     env: &dyn Env,
     bench: &mut Bench,
-    confirmation: &Confirmation,
+    parameters: &Parameters,
     events: &mut Vec<Event>,
     why: &str,
 ) {
-    let off = power_off_confirmed(bench, confirmation, events, 0);
+    let off = power_off_confirmed(bench, parameters, events, 0);
     let not = if off.is_some() { "" } else { "not " };
     env.say(&format!("{why}; readings did {not}confirm the power off"));
 }
@@ -246,6 +288,23 @@ pub fn switch_confirmed(
     events: &mut Vec<Event>,
     received: u64,
 ) -> Option<Nanos> {
+    switch(bench, confirmation, command, events, received, &mut idle)
+}
+
+/// Waits for `until` and does nothing meanwhile.
+fn idle(bench: &mut Bench, _: &mut Vec<Event>, until: Nanos) -> Nanos {
+    bench.clock.wait_until(until)
+}
+
+/// As [`switch_confirmed`], with `wait` between two readings.
+fn switch(
+    bench: &mut Bench,
+    confirmation: &Confirmation,
+    command: Command,
+    events: &mut Vec<Event>,
+    received: u64,
+    wait: Wait<'_>,
+) -> Option<Nanos> {
     let state = match command {
         Command::On => PowerState::On,
         Command::Off => PowerState::Off,
@@ -259,7 +318,7 @@ pub fn switch_confirmed(
     };
     let relay = bench.relay.clone();
     record::add(events, sent, received, EventKind::Power { command, relay });
-    readings_confirm(bench, confirmation, command, sent, events, received).then_some(sent)
+    confirm(bench, confirmation, command, sent, events, received, wait).then_some(sent)
 }
 
 /// Takes a reading every `poll_ms` of `confirmation` from `since` until
@@ -274,10 +333,31 @@ pub fn readings_confirm(
     events: &mut Vec<Event>,
     received: u64,
 ) -> bool {
+    confirm(
+        bench,
+        confirmation,
+        command,
+        since,
+        events,
+        received,
+        &mut idle,
+    )
+}
+
+/// As [`readings_confirm`], with `wait` between two readings.
+fn confirm(
+    bench: &mut Bench,
+    confirmation: &Confirmation,
+    command: Command,
+    since: Nanos,
+    events: &mut Vec<Event>,
+    received: u64,
+    wait: Wait<'_>,
+) -> bool {
     let mut confirming = Confirming::new(confirmation, command, since.0);
     let (poll, mut next) = (Nanos::from_millis(confirmation.poll_ms), since);
     loop {
-        next = bench.clock.wait_until(next.saturating_add(poll));
+        next = wait(bench, events, next.saturating_add(poll));
         let reading = match bench.confirm.read() {
             Ok(reading) => reading,
             Err(error) => {
@@ -298,13 +378,19 @@ pub fn readings_confirm(
 }
 
 /// Switches the supply off and confirms it: [`switch_confirmed`] with
-/// [`Command::Off`].
+/// [`Command::Off`]. On a bench with an injector, its keyboard is
+/// disconnected first ([`boot::link`]); the supply is switched off whether or
+/// not the injector said that it was.
 pub fn power_off_confirmed(
     bench: &mut Bench,
-    confirmation: &Confirmation,
+    parameters: &Parameters,
     events: &mut Vec<Event>,
     received: u64,
 ) -> Option<Nanos> {
+    if parameters.input.is_some() {
+        boot::link(bench, false, parameters, events, received);
+    }
+    let confirmation = &parameters.confirmation;
     switch_confirmed(bench, confirmation, Command::Off, events, received)
 }
 
@@ -314,9 +400,14 @@ struct Flow<'a> {
     inputs: &'a Inputs,
     bench: Bench,
     receipt: Receipt,
+    /// The files of samples so far.
+    samples: Vec<SamplesFile>,
     /// When readings last confirmed the supply off, if they did after the
     /// last power command.
     off_at: Option<u64>,
+    /// Whether nothing kept the keyboard of the injector connected before the
+    /// first power command.
+    released: bool,
     /// Whether the signal of the display was locked in a cold boot so far.
     locked: bool,
     /// Whether an interrupt stopped the run.
@@ -338,9 +429,12 @@ impl Flow<'_> {
     /// in the events of the entry.
     fn run_entries(&mut self) {
         let (inputs, mut start) = (self.inputs, Vec::new());
-        let confirmation = &inputs.instance.parameters().confirmation;
-        power_off_confirmed(&mut self.bench, confirmation, &mut start, 0);
-        self.off_at = power::off_confirmed_at(confirmation, &start);
+        let parameters = inputs.instance.parameters();
+        power_off_confirmed(&mut self.bench, parameters, &mut start, 0);
+        self.off_at = power::off_confirmed_at(&parameters.confirmation, &start);
+        let detach = power::start_detach(&start);
+        self.released =
+            parameters.input.is_none() || detach.is_some_and(|check| check.result == Outcome::Pass);
         self.receipt.start.events = start;
         for (index, entry) in inputs.plan.entries.iter().enumerate() {
             for number in 0..entry.cold_boots as usize {
@@ -354,7 +448,7 @@ impl Flow<'_> {
             if self.off_at.is_none() {
                 let events = &mut self.receipt.entries[index].events;
                 let why = "the supply was switched off again after a fault";
-                abort_off(self.env, &mut self.bench, confirmation, events, why);
+                abort_off(self.env, &mut self.bench, parameters, events, why);
             }
             let payload = inputs.payload(entry);
             verdict::close_entry(&mut self.receipt, index, payload, entry.cold_boots);
@@ -366,42 +460,42 @@ impl Flow<'_> {
 
     /// Runs cold boot `number` of entry `index` and records it; its verdict,
     /// or `None` when it could not start: the supply was not confirmed off,
-    /// or the payload could not be served or an interrupt came before any
-    /// step of the cold boot was recorded. An interrupt takes no further
-    /// step, and the supply of a cold boot that started is switched off.
+    /// the injector did not say that its keyboard was disconnected before the
+    /// first power command, or the payload could not be served or an
+    /// interrupt came before any step of the cold boot was recorded. An
+    /// interrupt takes no further step, and the supply of a cold boot that
+    /// started is switched off.
     fn cold_boot(&mut self, index: usize, number: usize) -> Option<Verdict> {
-        let (inputs, off_at) = (self.inputs, self.off_at?);
+        let (inputs, off_at) = (self.inputs, self.off_at.filter(|_| self.released)?);
         let (board, entry) = (&inputs.board, &inputs.plan.entries[index]);
-        let (parameters, payload) = (inputs.instance.parameters(), inputs.payload(entry));
-        let confirmation = &parameters.confirmation;
-        let matcher = Matcher::new(board, entry, &parameters.tftp, payload);
+        let parameters = inputs.instance.parameters();
         let clock = Rc::clone(&self.bench.clock);
-        let mut capture = Capture::new(matcher, entry.max_capture_bytes, Rc::clone(&clock));
+        let mut boot = Boot::new(inputs, entry, &self.bench);
         let mut on = None;
         for step in &board.cold_boot.order {
             if self.stop() {
                 break;
             }
+            let bench = &mut self.bench;
             let done = match step {
                 Step::Publish => {
                     let record = &mut self.receipt.entries[index];
-                    number > 0 || publish_entry(&mut self.bench, payload, record)
+                    number > 0 || publish_entry(bench, inputs.payload(entry), record)
                 }
                 Step::WaitOffInterval => {
                     let interval = Nanos::from_millis(board.cold_boot.off_interval_ms);
                     clock.wait_until(Nanos(off_at).saturating_add(interval));
                     true
                 }
-                Step::OpenConsole => {
-                    let ready = Nanos::from_millis(parameters.console.ready_timeout_ms);
-                    capture.open(&mut *self.bench.console, clock.now().saturating_add(ready))
-                }
-                // Only a description of version 2 has this step, and
-                // `Inputs::read` refuses one: a run cannot set a signal yet.
-                Step::SetSignals => false,
+                Step::OpenConsole => boot.open(bench),
+                Step::SetSignals => boot.set_signals(bench),
                 Step::PowerOn => {
-                    let events = &mut capture.events;
-                    on = switch_confirmed(&mut self.bench, confirmation, Command::On, events, 0);
+                    let confirmation = &parameters.confirmation;
+                    if boot.ask_server(bench) {
+                        on = boot.with_waits(bench, |bench, events, wait| {
+                            switch(bench, confirmation, Command::On, events, 0, wait)
+                        });
+                    }
                     on.is_some()
                 }
             };
@@ -409,84 +503,26 @@ impl Flow<'_> {
                 break;
             }
         }
-        if capture.events.is_empty() {
+        if boot.capture.events.is_empty() {
             return None;
         }
+        let generation = self.receipt.entries[index].payload.generation;
         if let Some(on) = on
-            && let Some(reason) = self.capture(&mut capture, entry, on)
+            && let Some(reason) = boot.run(&mut self.bench, on, generation)
         {
-            capture.event(EventKind::End { reason });
+            boot.capture.event(EventKind::End { reason });
         }
-        let received = capture.received();
-        power_off_confirmed(&mut self.bench, confirmation, &mut capture.events, received);
-        capture.close(&mut *self.bench.console);
-        let record = assemble::cold_boot(inputs, entry, number, capture, off_at, self.locked);
-        self.off_at = power::off_confirmed_at(confirmation, &record.events);
+        let received = boot.capture.received();
+        let events = &mut boot.capture.events;
+        power_off_confirmed(&mut self.bench, parameters, events, received);
+        boot.close(&mut self.bench);
+        let mut recorded = boot.finish(index, number);
+        self.samples.append(&mut recorded.samples);
+        let record = assemble::cold_boot(inputs, entry, number, recorded, off_at, self.locked);
+        self.off_at = power::off_confirmed_at(&parameters.confirmation, &record.events);
         self.locked |= was_locked(&record.events);
         let verdict = record.verdict;
         self.receipt.entries[index].cold_boots.push(record);
         Some(verdict)
-    }
-
-    /// Reads the console of a cold boot of `entry`, switched on at `on`,
-    /// sending each step once it is armed, until the cold boot ends; the
-    /// reason it ended, or `None` when an interrupt stopped the run. Before
-    /// it sends a step, it takes every chunk that the console stamped before
-    /// now, which can end the cold boot first, at its capture limit or once
-    /// its boot timeout has passed. A deadline ends it once the bench clock
-    /// has reached it, whatever the console reports, after a chunk that the
-    /// console stamped before the deadline is taken.
-    fn capture(
-        &mut self,
-        capture: &mut Capture<'_>,
-        entry: &Entry,
-        on: Nanos,
-    ) -> Option<EndReason> {
-        let boot = on.saturating_add(Nanos::from_millis(entry.boot_timeout_ms));
-        // The step that waits to start or to be done.
-        let mut step = 0;
-        while !self.stop() {
-            let (clock, console) = (&self.bench.clock, &mut *self.bench.console);
-            let now = clock.now();
-            let progress = capture.progress();
-            // Without a response, a step that was sent has failed by the end
-            // of its timeout.
-            let outcome = progress.outcome(step, u64::MAX);
-            if outcome.is_some_and(|outcome| !outcome.failed) {
-                step += 1;
-                continue;
-            }
-            if step == entry.steps().len() && capture.matcher.end_seen() {
-                return Some(EndReason::EndCondition);
-            }
-            let deadline = outcome.map_or(boot, |outcome| boot.min(Nanos(outcome.at_ns)));
-            let starts = progress.starts(step, now.0).filter(|at| *at <= now.0);
-            let armed = starts.filter(|_| outcome.is_none()).map(|_| step);
-            let got = match armed {
-                Some(step) if now <= boot => match capture.receive_held(console, now) {
-                    Ok(Got::Deadline) => {
-                        // `Inputs::read` refuses a plan with other steps.
-                        let send = entry.steps()[step].send();
-                        let bytes = send.map_or(&[][..], |send| send.send.as_bytes());
-                        capture.send(console, step, bytes).map(|()| Got::Bytes)
-                    }
-                    got => got,
-                },
-                _ if now >= deadline => capture.receive_held(console, deadline),
-                _ => capture.receive(console, deadline),
-            };
-            match got {
-                Ok(Got::Bytes) => {}
-                Ok(Got::Deadline) if clock.now() < deadline => {}
-                Ok(Got::Deadline) if deadline == boot => return Some(EndReason::BootTimeout),
-                Ok(Got::Deadline) => return Some(EndReason::StepTimeout),
-                Ok(Got::Limit(reason)) => return Some(reason),
-                Err(error) => {
-                    capture.failed(&error);
-                    return Some(EndReason::DeviceError);
-                }
-            }
-        }
-        None
     }
 }

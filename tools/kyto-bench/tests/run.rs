@@ -1603,7 +1603,7 @@ fn an_output_file_that_is_already_there_is_kept_as_it_was() {
         fs::write(out.join(file), b"kept").unwrap();
         // A receipt that is there fails the write; a public version that is
         // there is one that was not written.
-        match output::write(&out, &receipt, &hidden) {
+        match output::write(&out, &receipt, &[], &hidden) {
             Ok(why) => assert_eq!((file, why.len()), (output::PUBLIC, 1)),
             Err(_) => assert_eq!(file, output::RECEIPT),
         }

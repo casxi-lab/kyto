@@ -2,159 +2,251 @@
 
 use std::ops::Range;
 
+use kyto_bench_core::instance::CaptureParameters;
+
 use crate::device::{
-    CaptureCapabilities, CaptureError, Captured, Clock, DisplayCapture, Frame, Nanos, PixelFormat,
-    Signal,
+    CaptureCapabilities, Captured, Clock, DeviceError, DisplayCapture, Frame, Nanos, PixelFormat,
+    Role, SignalSeen,
 };
 
-use super::world::SimWorld;
+use super::world::{SimWorld, World};
 
-/// What the simulated board shows on its display.
+/// How many frames the device holds while nobody asks for one.
+const HELD: u64 = 8;
+
+/// Gives the pixels of a frame from its number and the time at which it
+/// arrives, as [`PixelFormat::Rgb24`]. It can ask the world which keys the
+/// board took by that time.
+pub type Picture = Box<dyn FnMut(u64, Nanos) -> Vec<u8>>;
+
+/// What the simulated board shows on its display, and how the device gives
+/// it.
 pub struct SimDisplay {
-    /// The width in pixels, an even number.
+    /// What the device states; the width is even in a format that holds pixels
+    /// in twos.
+    pub format: PixelFormat,
     pub width: u32,
-    /// The height in pixels.
     pub height: u32,
+    pub lossless: bool,
     /// The time from one frame to the next. Frame `n`, counted from 0, is due
     /// when `n` of them have passed since time 0.
     pub frame_period: Nanos,
-    /// Gives the pixels of a frame from its number, as
-    /// [`PixelFormat::Rgb24`].
-    pub picture: Box<dyn FnMut(u64) -> Vec<u8>>,
+    pub picture: Picture,
 }
 
-/// A capture device that delivers each frame of a [`SimDisplay`] when it
-/// arrives, as RGB and bit for bit, unless a knob changes that.
+impl SimDisplay {
+    /// The display of a board that shows `picture`, captured by a device that
+    /// delivers what `parameters` say.
+    pub fn of(parameters: &CaptureParameters, picture: Picture) -> Self {
+        Self {
+            format: parameters.format,
+            width: parameters.width,
+            height: parameters.height,
+            lossless: parameters.is_lossless(),
+            frame_period: Nanos(parameters.frame_period_ns),
+            picture,
+        }
+    }
+
+    /// The number of bytes of a frame in [`PixelFormat::Rgb24`].
+    fn size(&self) -> usize {
+        self.width as usize * self.height as usize * 3
+    }
+}
+
+/// A capture device that delivers each frame of a [`SimDisplay`] while the
+/// supply of the board is on, unless a knob changes that. It looks at the
+/// signal at the time of each frame.
 pub struct SimCapture {
     world: SimWorld,
     display: SimDisplay,
-    /// The number of the last frame returned.
-    last: Option<u64>,
+    /// While it is open: the number of the frame that it looks at next, and
+    /// the state of the signal that it gave last.
+    open: Option<(u64, SignalSeen)>,
 }
 
 /// Faults of the capture device and of the display.
 #[derive(Clone, Debug, Default)]
 pub struct CaptureKnobs {
-    /// The device delivers [`PixelFormat::Yuy2`], which is lossy.
+    /// Opening the device fails at once.
+    pub open_fails: bool,
+    /// How long the device takes to be ready.
+    pub ready_after: Nanos,
+    /// The device states this format and gives its frames in it.
+    pub delivers: Option<PixelFormat>,
+    /// The device states that it is lossy.
     pub lossy: bool,
-    /// While the display stalls: a frame that is due in this range of time
-    /// never comes, and the signal stays. Set the range before it begins, and
-    /// keep it until a frame that is due after it was returned.
+    /// The device cannot tell whether it has a signal. Without one, it gives
+    /// a picture of its own, [`SimCapture::OWN_PICTURE`] in every byte of its
+    /// pixels.
+    pub cannot_tell: bool,
+    /// How long after the power on the board sends a signal.
+    pub signal_after: Nanos,
+    /// While frames are lost: one that is due in this range of time never
+    /// comes, and the signal stays.
     pub stalled: Range<Nanos>,
-    /// While the device has no signal: a frame that is due in this range of
-    /// time never comes either. Set and keep the range like the one above.
+    /// While the board sends no signal though its supply is on.
     pub no_signal: Range<Nanos>,
-    /// Every call fails, as when the device is unplugged.
-    pub fails: bool,
+    /// Every call fails from this time on, as when the device is unplugged.
+    pub fails_from: Option<Nanos>,
 }
 
-impl CaptureKnobs {
-    /// The range that keeps a frame due at `at` from coming, if one does.
-    fn gap(&self, at: Nanos) -> Option<&Range<Nanos>> {
-        let mut gaps = [&self.stalled, &self.no_signal].into_iter();
-        gaps.find(|gap| gap.contains(&at))
-    }
+fn capture_error(detail: &str) -> DeviceError {
+    DeviceError::new(Role::Capture, detail)
+}
 
-    /// The number of the newest frame that came by `now`, if one did.
-    fn newest(&self, now: Nanos, period: Nanos) -> Option<u64> {
-        let mut number = now.0 / period.0;
-        while let Some(gap) = self.gap(Nanos(number * period.0)) {
-            number = gap.start.0.checked_sub(1)? / period.0;
-        }
-        Some(number)
-    }
-
-    /// The number of the first frame that comes after `now`, if one does.
-    fn next(&self, now: Nanos, period: Nanos) -> Option<u64> {
-        let mut number = (now.0 / period.0).checked_add(1)?;
-        while let Some(gap) = self.gap(Nanos(number.checked_mul(period.0)?)) {
-            number = gap.end.0.div_ceil(period.0);
-        }
-        Some(number)
-    }
-
-    fn signal(&self, now: Nanos) -> Signal {
-        if self.no_signal.contains(&now) {
-            Signal::Lost
-        } else {
-            Signal::Locked
-        }
-    }
+/// Whether the board sends a signal at the time `at`.
+fn has_signal(world: &World, at: Nanos) -> bool {
+    let knobs = &world.knobs.capture;
+    let since = world.on_since(at);
+    since.is_some_and(|since| since.saturating_add(knobs.signal_after) <= at)
+        && !knobs.no_signal.contains(&at)
 }
 
 impl SimCapture {
+    /// The byte of the picture that the device makes itself.
+    pub const OWN_PICTURE: u8 = 0x80;
+
     /// The device that captures `display`, by the clock of `world`.
     ///
     /// # Panics
     ///
-    /// When the width is odd, or the frame period is 0.
+    /// When the format does not fit the width, or the frame period is 0.
     pub fn new(world: &SimWorld, display: SimDisplay) -> Self {
-        assert!(display.width.is_multiple_of(2), "the width is even");
+        let fits = display.format.is_rgb() || display.width.is_multiple_of(2);
+        assert!(fits, "the format holds pixels in twos");
         assert!(display.frame_period > Nanos(0), "frames take time");
+        let (world, open) = (world.clone(), None);
         Self {
-            world: world.clone(),
+            world,
             display,
-            last: None,
+            open,
         }
     }
 
-    /// The knobs, unless one makes every call fail.
-    fn knobs(&self) -> Result<CaptureKnobs, CaptureError> {
-        let knobs = self.world.borrow().knobs.capture.clone();
-        if knobs.fails {
-            return Err(CaptureError {
-                detail: "the simulated capture device is unplugged".to_owned(),
-            });
+    /// The knobs, unless one makes every call fail by now.
+    fn knobs(&self) -> Result<CaptureKnobs, DeviceError> {
+        let world = self.world.borrow();
+        let knobs = world.knobs.capture.clone();
+        if knobs.fails_from.is_some_and(|from| from <= world.now) {
+            return Err(capture_error("the simulated capture device is unplugged"));
         }
         Ok(knobs)
+    }
+
+    /// The state of the signal at the time `at`, as the device gives it.
+    fn signal(&self, at: Nanos) -> SignalSeen {
+        let world = self.world.borrow();
+        match has_signal(&world, at) {
+            _ if world.knobs.capture.cannot_tell => SignalSeen::Unknown,
+            true => SignalSeen::Locked,
+            false => SignalSeen::Lost,
+        }
+    }
+
+    fn format(&self, knobs: &CaptureKnobs) -> PixelFormat {
+        knobs.delivers.unwrap_or(self.display.format)
     }
 }
 
 impl DisplayCapture for SimCapture {
-    fn capabilities(&mut self) -> Result<CaptureCapabilities, CaptureError> {
+    fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError> {
         let knobs = self.knobs()?;
+        if knobs.open_fails || self.open.is_some() {
+            return Err(capture_error(
+                "the simulated capture device could not be opened",
+            ));
+        }
+        let ready = self.world.now().saturating_add(knobs.ready_after);
+        if ready > deadline {
+            self.world.wait_until(deadline);
+            return Err(capture_error(
+                "the simulated capture device was not ready by the deadline",
+            ));
+        }
+        self.world.wait_until(ready);
+        let next = ready.0 / self.display.frame_period.0 + 1;
+        self.open = Some((next, self.signal(ready)));
+        Ok(ready)
+    }
+
+    fn capabilities(&mut self) -> Result<CaptureCapabilities, DeviceError> {
+        let knobs = self.knobs()?;
+        let (_, signal) = self.open.ok_or_else(|| capture_error("it is not open"))?;
         Ok(CaptureCapabilities {
-            lossless: !knobs.lossy,
-            format: if knobs.lossy {
-                PixelFormat::Yuy2
-            } else {
-                PixelFormat::Rgb24
-            },
+            lossless: self.display.lossless && !knobs.lossy,
+            format: self.format(&knobs),
             width: self.display.width,
             height: self.display.height,
             frame_period: self.display.frame_period,
-            signal: knobs.signal(self.world.now()),
+            signal,
         })
     }
 
-    fn next_frame(&mut self, deadline: Nanos) -> Result<Captured, CaptureError> {
-        let knobs = self.knobs()?;
-        let period = self.display.frame_period;
+    fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError> {
+        let period = self.display.frame_period.0;
         let now = self.world.now();
-        let held = knobs.newest(now, period);
-        let coming = knobs.next(now, period);
-        let Some(sequence) = held
-            .filter(|held| Some(*held) > self.last)
-            .or(coming.filter(|next| Nanos(next * period.0) <= deadline))
-        else {
-            let at = self.world.wait_until(deadline);
-            let last = self.last;
-            return Ok(match knobs.signal(at) {
-                Signal::Lost => Captured::SignalLost { at, last },
-                Signal::Locked | Signal::Unknown => Captured::NoNewFrame { at, last },
-            });
-        };
-        let at = Nanos(sequence * period.0);
-        self.world.wait_until(at);
-        self.last = Some(sequence);
-        let pixels = (self.display.picture)(sequence);
-        let size = u64::from(self.display.width) * u64::from(self.display.height) * 3;
-        assert_eq!(pixels.len() as u64, size, "the picture fills the display");
-        Ok(Captured::Frame(Frame {
-            sequence,
-            at,
-            bytes: if knobs.lossy { yuy2(&pixels) } else { pixels },
-        }))
+        loop {
+            let knobs = self.knobs()?;
+            let (sequence, last) = self.open.ok_or_else(|| capture_error("it is not open"))?;
+            let at = Nanos(sequence.saturating_mul(period));
+            if at > now.max(deadline) {
+                let at = self.world.wait_until(deadline);
+                return Ok(Captured::Deadline { at });
+            }
+            self.world.wait_until(at);
+            let state = self.signal(at);
+            if state != last {
+                self.open = Some((sequence, state));
+                return Ok(Captured::Signal { at, state });
+            }
+            self.open = Some((sequence + 1, state));
+            let signal = has_signal(&self.world.borrow(), at);
+            // A frame that newer ones replaced before anybody asked.
+            let replaced = sequence.saturating_add(HELD) <= now.0 / period;
+            if replaced || knobs.stalled.contains(&at) || !(signal || knobs.cannot_tell) {
+                continue;
+            }
+            let size = self.display.size();
+            let pixels = match signal {
+                true => (self.display.picture)(sequence, at),
+                false => vec![Self::OWN_PICTURE; size],
+            };
+            assert_eq!(pixels.len(), size, "the picture fills the display");
+            let bytes = encoded(pixels, self.format(&knobs));
+            return Ok(Captured::Frame(Frame {
+                sequence,
+                at,
+                bytes,
+            }));
+        }
+    }
+
+    fn close(&mut self) -> Result<(), DeviceError> {
+        self.knobs()?;
+        self.open = None;
+        Ok(())
+    }
+}
+
+/// The pixels `rgb` in `format`.
+fn encoded(rgb: Vec<u8>, format: PixelFormat) -> Vec<u8> {
+    match format {
+        PixelFormat::Rgb24 => rgb,
+        PixelFormat::Rgb32 => {
+            let (pixels, _) = rgb.as_chunks::<3>();
+            pixels
+                .iter()
+                .flat_map(|[r, g, b]| [*r, *g, *b, 0])
+                .collect()
+        }
+        PixelFormat::Yuy2 => yuy2(&rgb),
+        PixelFormat::Uyvy => {
+            let bytes = yuy2(&rgb);
+            let (pairs, _) = bytes.as_chunks::<4>();
+            let swapped = pairs.iter().flat_map(|[y0, u, y1, v]| [*u, *y0, *v, *y1]);
+            swapped.collect()
+        }
     }
 }
 
@@ -183,6 +275,8 @@ fn yuy2(rgb: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::{PowerState, PowerSwitch};
+    use crate::sim::SimRelay;
 
     const fn ms(ms: u64) -> Nanos {
         Nanos::from_millis(ms)
@@ -193,20 +287,26 @@ mod tests {
         vec![sequence as u8; 4 * 2 * 3]
     }
 
-    /// A display of 4 by 2 pixels with a frame every 10 ms.
+    /// A display of 4 by 2 pixels with a frame every 10 ms, captured by a
+    /// device that was opened at 0 ms, on a board that is on from 5 ms.
     fn bench() -> (SimWorld, SimCapture) {
         let world = SimWorld::new();
         let display = SimDisplay {
+            format: PixelFormat::Rgb24,
             width: 4,
             height: 2,
+            lossless: true,
             frame_period: ms(10),
-            picture: Box::new(picture),
+            picture: Box::new(|sequence, _| picture(sequence)),
         };
-        let capture = SimCapture::new(&world, display);
+        let mut capture = SimCapture::new(&world, display);
+        assert_eq!(capture.open(ms(0)), Ok(ms(0)));
+        world.wait_until(ms(5));
+        SimRelay::new(&world).command(PowerState::On).unwrap();
         (world, capture)
     }
 
-    fn frame(sequence: u64) -> Result<Captured, CaptureError> {
+    fn frame(sequence: u64) -> Result<Captured, DeviceError> {
         Ok(Captured::Frame(Frame {
             sequence,
             at: ms(sequence * 10),
@@ -214,115 +314,144 @@ mod tests {
         }))
     }
 
+    fn signal(at: u64, state: SignalSeen) -> Result<Captured, DeviceError> {
+        Ok(Captured::Signal { at: ms(at), state })
+    }
+
+    fn nothing(at: u64) -> Result<Captured, DeviceError> {
+        Ok(Captured::Deadline { at: ms(at) })
+    }
+
     #[test]
-    fn frames_come_in_order_with_their_numbers_and_times() {
+    fn frames_come_in_order_while_the_supply_is_on() {
         let (world, mut capture) = bench();
-        assert_eq!(
-            capture.capabilities(),
-            Ok(CaptureCapabilities {
-                lossless: true,
-                format: PixelFormat::Rgb24,
-                width: 4,
-                height: 2,
-                frame_period: ms(10),
-                signal: Signal::Locked,
-            })
-        );
-        for sequence in 0..3 {
-            assert_eq!(capture.next_frame(ms(100)), frame(sequence));
+        let capabilities = CaptureCapabilities {
+            lossless: true,
+            format: PixelFormat::Rgb24,
+            width: 4,
+            height: 2,
+            frame_period: ms(10),
+            signal: SignalSeen::Lost,
+        };
+        assert_eq!(capture.capabilities(), Ok(capabilities));
+        assert_eq!(capture.next(ms(100)), signal(10, SignalSeen::Locked));
+        for sequence in 1..4 {
+            assert_eq!(capture.next(ms(100)), frame(sequence));
             assert_eq!(world.now(), ms(sequence * 10));
         }
-        // The device keeps its newest frame: the ones that it replaced while
-        // nobody asked are missing from the numbers.
-        world.wait_until(ms(57));
-        assert_eq!(capture.next_frame(ms(100)), frame(5));
-        assert_eq!(world.now(), ms(57), "the frame had arrived");
-        // A frame due at the deadline comes, and a deadline that has passed
-        // gives a frame only when one is there.
-        assert_eq!(capture.next_frame(ms(60)), frame(6));
-        let none = |at, last| Ok(Captured::NoNewFrame { at, last });
-        assert_eq!(capture.next_frame(ms(5)), none(ms(60), Some(6)));
-        world.wait_until(ms(70));
-        assert_eq!(capture.next_frame(ms(5)), frame(7));
+        // A frame due at the deadline comes; after that, nothing by it.
+        assert_eq!(capture.next(ms(40)), frame(4));
+        assert_eq!(capture.next(ms(45)), nothing(45));
+        // Those that came meanwhile are held, also past the deadline.
+        world.wait_until(ms(75));
+        for sequence in 5..8 {
+            assert_eq!(capture.next(ms(60)), frame(sequence));
+        }
+        assert_eq!(capture.next(ms(60)), nothing(75));
+        // It holds the newest eight, and the numbers show the others.
+        world.wait_until(ms(205));
+        assert_eq!(capture.next(ms(205)), frame(13));
+        SimRelay::new(&world).command(PowerState::Off).unwrap();
+        for sequence in 14..21 {
+            assert_eq!(capture.next(ms(205)), frame(sequence));
+        }
+        assert_eq!(capture.next(ms(300)), signal(210, SignalSeen::Lost));
+        assert_eq!(capture.next(ms(300)), nothing(300));
+        assert_eq!(capture.close(), Ok(()));
+        assert!(capture.next(ms(300)).is_err());
     }
 
     #[test]
-    fn no_new_frame_by_the_deadline_keeps_the_last_number() {
+    fn a_lost_signal_is_told_from_missing_frames() {
         let (world, mut capture) = bench();
-        world.knobs().capture.stalled = ms(20)..ms(250);
-        assert_eq!(capture.next_frame(ms(5)), frame(0));
-        // The next frame is due after this deadline.
-        let none = |at, last| Ok(Captured::NoNewFrame { at, last });
-        assert_eq!(capture.next_frame(ms(5)), none(ms(5), Some(0)));
-        assert_eq!(capture.next_frame(ms(100)), frame(1));
-        // The display then stalls: the wait ends at the deadline, each time
-        // with the same last number, and the signal is still there.
-        assert_eq!(capture.next_frame(ms(100)), none(ms(100), Some(1)));
-        assert_eq!(capture.next_frame(ms(200)), none(ms(200), Some(1)));
-        assert_eq!(capture.capabilities().unwrap().signal, Signal::Locked);
-        // A frame that comes again before the deadline ends the wait.
-        assert_eq!(capture.next_frame(ms(400)), frame(25));
-        assert_eq!(world.now(), ms(250));
-        // A display that never showed anything has no last number.
-        let (world, mut capture) = bench();
-        world.knobs().capture.stalled = ms(0)..Nanos(u64::MAX);
-        assert_eq!(capture.next_frame(ms(30)), none(ms(30), None));
-    }
-
-    #[test]
-    fn a_lost_signal_is_told_from_a_missing_frame() {
-        let (world, mut capture) = bench();
-        world.knobs().capture.no_signal = ms(15)..ms(125);
-        assert_eq!(capture.next_frame(ms(100)), frame(0));
-        assert_eq!(capture.next_frame(ms(100)), frame(1));
-        assert_eq!(capture.capabilities().unwrap().signal, Signal::Locked);
-        // The signal is still there at this deadline, and gone at the next.
-        let none = Captured::NoNewFrame {
-            at: ms(14),
-            last: Some(1),
-        };
-        assert_eq!(capture.next_frame(ms(14)), Ok(none));
-        let lost = |at, last| Ok(Captured::SignalLost { at, last });
-        assert_eq!(capture.next_frame(ms(100)), lost(ms(100), Some(1)));
-        assert_eq!(capture.capabilities().unwrap().signal, Signal::Lost);
-        // Without a signal from the start, a wait still lasts until its
-        // deadline, unless the signal comes back with a frame before that.
-        assert_eq!(capture.next_frame(ms(110)), lost(ms(110), Some(1)));
-        assert_eq!(capture.next_frame(ms(200)), frame(13));
-        assert_eq!(world.now(), ms(130));
-        assert_eq!(capture.capabilities().unwrap().signal, Signal::Locked);
-        // A signal that is lost at the deadline is lost.
-        world.knobs().capture.no_signal = ms(135)..ms(150);
-        assert_eq!(capture.next_frame(ms(135)), lost(ms(135), Some(13)));
-        assert_eq!(capture.next_frame(ms(200)), frame(15));
-        // A frame that came before the signal was lost is still there.
-        world.knobs().capture.no_signal = ms(165)..ms(200);
-        world.wait_until(ms(170));
-        assert_eq!(capture.next_frame(ms(170)), frame(16));
+        {
+            let mut knobs = world.knobs();
+            knobs.capture.signal_after = ms(20);
+            knobs.capture.stalled = ms(40)..ms(60);
+            knobs.capture.no_signal = ms(75)..ms(90);
+        }
+        let mut seen = Vec::new();
+        loop {
+            match capture.next(ms(95)).unwrap() {
+                Captured::Frame(frame) => seen.push((frame.at, None)),
+                Captured::Signal { at, state } => seen.push((at, Some(state))),
+                Captured::Deadline { .. } => break,
+            }
+        }
+        let (locked, lost) = (Some(SignalSeen::Locked), Some(SignalSeen::Lost));
+        let expected = [
+            (30, locked),
+            (30, None),
+            (60, None),
+            (70, None),
+            (80, lost),
+            (90, locked),
+            (90, None),
+        ];
+        assert_eq!(seen, expected.map(|(at, state)| (ms(at), state)));
         // An unplugged device is an error, not a lost signal.
-        world.knobs().capture.fails = true;
-        let error = capture.next_frame(ms(200)).unwrap_err();
-        assert_eq!(capture.capabilities(), Err(error));
+        world.knobs().capture.fails_from = Some(ms(95));
+        assert_eq!(capture.next(ms(200)).unwrap_err().role, Role::Capture);
+        assert!(capture.capabilities().is_err() && capture.close().is_err());
     }
 
     #[test]
-    fn a_lossy_output_says_that_it_is_lossy() {
+    fn a_device_that_cannot_tell_gives_a_picture_of_its_own() {
         let (world, mut capture) = bench();
+        world.knobs().capture.cannot_tell = true;
+        world.knobs().capture.signal_after = ms(10);
+        assert_eq!(capture.next(ms(100)), signal(10, SignalSeen::Unknown));
+        let own = Frame {
+            sequence: 1,
+            at: ms(10),
+            bytes: vec![SimCapture::OWN_PICTURE; 4 * 2 * 3],
+        };
+        assert_eq!(capture.next(ms(100)), Ok(Captured::Frame(own)));
+        assert_eq!(capture.next(ms(100)), frame(2));
+    }
+
+    #[test]
+    fn a_device_can_be_late_and_state_other_things_than_its_parameters() {
+        let (world, mut capture) = bench();
+        assert!(capture.open(ms(100)).is_err(), "it is open");
+        capture.close().unwrap();
+        world.knobs().capture.ready_after = ms(10);
+        assert!(capture.open(ms(14)).is_err());
+        assert_eq!(world.now(), ms(14));
+        assert_eq!(capture.open(ms(30)), Ok(ms(24)));
         world.knobs().capture.lossy = true;
+        world.knobs().capture.delivers = Some(PixelFormat::Yuy2);
         let capabilities = capture.capabilities().unwrap();
-        assert!(!capabilities.lossless);
-        assert_eq!(capabilities.format, PixelFormat::Yuy2);
-        let Ok(Captured::Frame(frame)) = capture.next_frame(ms(0)) else {
+        assert_eq!(
+            (
+                capabilities.lossless,
+                capabilities.format,
+                capabilities.signal
+            ),
+            (false, PixelFormat::Yuy2, SignalSeen::Locked)
+        );
+        let Ok(Captured::Frame(frame)) = capture.next(ms(30)) else {
             panic!("a frame has arrived");
         };
-        assert_eq!(frame.bytes, [0, 128].repeat(4 * 2));
+        assert_eq!((frame.sequence, frame.bytes), (3, [3, 128].repeat(4 * 2)));
+        capture.close().unwrap();
+        world.knobs().capture.open_fails = true;
+        assert!(capture.open(ms(100)).is_err());
+    }
+
+    #[test]
+    fn each_format_has_its_own_bytes() {
+        let red = vec![255, 0, 0, 0, 0, 0];
+        assert_eq!(encoded(red.clone(), PixelFormat::Rgb24), red);
+        let rgb32 = encoded(red.clone(), PixelFormat::Rgb32);
+        assert_eq!(rgb32, [255, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(encoded(red.clone(), PixelFormat::Yuy2), [53, 114, 0, 192]);
+        assert_eq!(encoded(red, PixelFormat::Uyvy), [114, 53, 192, 0]);
         // Two pixels share one colour, so different pictures can give the
         // same bytes.
-        let grey = [100; 6];
-        let coloured = [102, 100, 100, 100, 100, 100];
+        let (grey, coloured) = ([100; 6], [102, 100, 100, 100, 100, 100]);
         assert_eq!(yuy2(&grey), [100, 128, 100, 128]);
         assert_eq!(yuy2(&coloured), yuy2(&grey));
-        assert_eq!(yuy2(&[255, 0, 0, 0, 0, 0]), [53, 114, 0, 192]);
         assert_eq!(yuy2(&[255, 0, 0, 255, 0, 0]), [53, 100, 53, 255]);
     }
 }

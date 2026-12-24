@@ -1,0 +1,659 @@
+//! One cold boot of an entry, from the devices that it makes ready before the
+//! power on to the end of its steps. The run reads the console and takes each
+//! turn once it is due: the steps of the entry in order and, after some of
+//! them, the request for the record that the system under test keeps of
+//! itself. Between these it takes the frames of the display and the samples
+//! of the supply, so that neither waits for a step.
+//!
+//! Before it does anything for a step, the run takes every chunk that the
+//! console stamped before now and every frame that arrived by now; past a
+//! deadline it still takes a chunk stamped before that deadline and a frame
+//! that arrived by it. The rules that say when a step can start and what
+//! became of it are those of `kyto_bench_core`, over the same record as in
+//! the receipt.
+
+use std::rc::Rc;
+
+use kyto_bench_core::board::{DeliveryMethod, Level};
+use kyto_bench_core::display::Display;
+use kyto_bench_core::instance::Parameters;
+use kyto_bench_core::names::GenerationName;
+use kyto_bench_core::observe::Matcher;
+use kyto_bench_core::plan::{AfterFailedStep, Entry};
+use kyto_bench_core::power::Needs;
+use kyto_bench_core::progress::{Progress, requests};
+use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, KeyAction, Taken, UsbLoad};
+use kyto_bench_core::records::Measurement;
+use kyto_bench_core::steps::{Action, InjectStep, Keys, RegionStep};
+
+use crate::device::{DeviceError, Loading, Nanos, Report, Role};
+use crate::env::Bench;
+use crate::inputs::Inputs;
+use crate::measure::{Measuring, SamplesFile};
+use crate::record::{self, Capture, Got};
+use crate::screen::Screen;
+
+/// The longest that the run leaves the frames of the display, or a loader,
+/// alone: much less than the time in which a capture device fills up.
+const SLICE: Nanos = Nanos::from_millis(4);
+
+/// The shortest time from one try to take a sample to the next.
+const RETRY: Nanos = Nanos::from_millis(1);
+
+/// The device of `role` in `slot`.
+fn device<T: ?Sized>(slot: &mut Option<Box<T>>, role: Role) -> Result<&mut T, DeviceError> {
+    let missing = || DeviceError::new(role, "the bench has no such device");
+    slot.as_deref_mut().ok_or_else(missing)
+}
+
+/// Tells the injector of `bench` to connect its keyboard to the board, or to
+/// disconnect it, and records in `events`, after `received` bytes, what it
+/// said within the time of `parameters`; whether it said that it did.
+pub fn link(
+    bench: &mut Bench,
+    connect: bool,
+    parameters: &Parameters,
+    events: &mut Vec<Event>,
+    received: u64,
+) -> bool {
+    let timeout = parameters
+        .input
+        .as_ref()
+        .map_or(0, |input| input.link_timeout_ms);
+    let deadline = bench
+        .clock
+        .now()
+        .saturating_add(Nanos::from_millis(timeout));
+    let told = device(&mut bench.input, Role::Input).and_then(|input| match connect {
+        true => input.attach(deadline),
+        false => input.detach(deadline),
+    });
+    let link = match told {
+        Ok(link) => link,
+        Err(error) => {
+            record::failed(events, bench.clock.now(), received, &error);
+            return false;
+        }
+    };
+    let confirmed = link.said.is_some();
+    let starts = link.said.map(|said| said.starts);
+    let injector_ns = link.said.map(|said| said.injector_ns);
+    let event = match connect {
+        true => EventKind::Attach {
+            confirmed,
+            starts,
+            injector_ns,
+        },
+        false => EventKind::Detach {
+            confirmed,
+            starts,
+            injector_ns,
+        },
+    };
+    record::add(events, link.sent_at, received, event);
+    confirmed
+}
+
+/// What a cold boot does beside reading its console: it looks at the display
+/// and measures the supply.
+struct Beside<'a> {
+    screen: Option<Screen<'a>>,
+    measuring: Measuring<'a>,
+    /// Whether the capture device failed; its failure is recorded.
+    failed: bool,
+}
+
+impl Beside<'_> {
+    /// Takes the frames that arrived by `now` and the samples that are due by
+    /// then, for the console output that `matcher` read; what happened is
+    /// recorded in `events`.
+    fn tend(
+        &mut self,
+        bench: &mut Bench,
+        matcher: &Matcher<'_>,
+        events: &mut Vec<Event>,
+        now: Nanos,
+    ) {
+        let received = matcher.received();
+        if let Some(screen) = self.screen.as_mut().filter(|_| !self.failed) {
+            let taken = device(&mut bench.capture, Role::Capture)
+                .and_then(|capture| screen.take(capture, now, events, received));
+            if let Err(error) = taken {
+                record::failed(events, now, received, &error);
+                self.failed = true;
+            }
+        }
+        if !self.measuring.is_empty() {
+            self.measuring
+                .bound(&matcher.progress(events, &|_, _| None));
+            self.measuring.sample(bench, now);
+        }
+    }
+
+    /// When the run comes back to them after `now`, if there is anything.
+    fn wake(&self, now: Nanos) -> Option<Nanos> {
+        let frames = self.screen.is_some() && !self.failed;
+        let frames = frames.then(|| now.saturating_add(SLICE));
+        let sample = self.measuring.due();
+        let sample = sample.map(|due| due.max(now.saturating_add(RETRY)));
+        frames.into_iter().chain(sample).min()
+    }
+}
+
+/// What the run does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    /// The step of this index or, after the last one, nothing.
+    Step(usize),
+    /// Asks for the record of the system under test after this step.
+    Ask(usize),
+    /// Waits for the last line of the record that it asked for after it.
+    Answer(usize),
+}
+
+/// A cold boot of an entry.
+pub struct Boot<'a> {
+    entry: &'a Entry,
+    parameters: &'a Parameters,
+    delivery: DeliveryMethod,
+    needs: Needs,
+    pub capture: Capture<'a>,
+    beside: Beside<'a>,
+    /// When the release of a key held by the step under way is due.
+    release_at: Option<Nanos>,
+    /// Until when the step under way waits for its region.
+    looks_until: Nanos,
+}
+
+/// What a cold boot recorded.
+pub struct Recorded {
+    pub events: Vec<Event>,
+    pub bytes: Vec<u8>,
+    pub index: Vec<[u64; 2]>,
+    /// `None` for an entry that looks at no region.
+    pub display: Option<Display>,
+    pub measurements: Vec<Measurement>,
+    pub samples: Vec<SamplesFile>,
+}
+
+impl<'a> Boot<'a> {
+    /// A cold boot of `entry` of `inputs` before anything happened, on
+    /// `bench`.
+    pub fn new(inputs: &'a Inputs, entry: &'a Entry, bench: &Bench) -> Self {
+        let (board, parameters) = (&inputs.board, inputs.instance.parameters());
+        let matcher = Matcher::new(board, entry, &parameters.tftp, inputs.payload(entry));
+        let clock = Rc::clone(&bench.clock);
+        let needs = Needs::of(board, entry, parameters);
+        let shown = parameters.capture.as_ref().filter(|_| needs.capture);
+        let method = board.boot_method(&entry.boot_method);
+        Self {
+            entry,
+            parameters,
+            delivery: method.map_or(DeliveryMethod::Tftp, |method| method.delivery),
+            needs,
+            capture: Capture::new(matcher, entry.max_capture_bytes, clock),
+            beside: Beside {
+                screen: shown.map(|capture| Screen::new(inputs, entry, capture)),
+                measuring: Measuring::new(entry, &parameters.meters),
+                failed: false,
+            },
+            release_at: None,
+            looks_until: Nanos(0),
+        }
+    }
+
+    /// Records the failure of a device in `result`; what it gave otherwise.
+    fn passed<T>(&mut self, result: Result<T, DeviceError>) -> Option<T> {
+        result.map_err(|error| self.capture.failed(&error)).ok()
+    }
+
+    /// Opens the capture device for an entry that looks at the display, then
+    /// the console; whether both are ready in time.
+    pub fn open(&mut self, bench: &mut Bench) -> bool {
+        if let Some(screen) = &mut self.beside.screen {
+            let ready = self.parameters.capture.as_ref();
+            let ready = Nanos::from_millis(ready.map_or(0, |capture| capture.ready_timeout_ms));
+            let deadline = bench.clock.now().saturating_add(ready);
+            let events = &mut self.capture.events;
+            let opened = device(&mut bench.capture, Role::Capture)
+                .and_then(|capture| screen.open(capture, deadline, events));
+            if self.passed(opened).is_none() {
+                return false;
+            }
+        }
+        let ready = Nanos::from_millis(self.parameters.console.ready_timeout_ms);
+        let deadline = bench.clock.now().saturating_add(ready);
+        self.capture.open(&mut *bench.console, deadline)
+    }
+
+    /// Sets each signal that the tool sets to the level that the entry needs;
+    /// whether every command was sent.
+    pub fn set_signals(&mut self, bench: &mut Bench) -> bool {
+        // The plan was checked: the entry gives each a level.
+        let levels = self.needs.signals.iter();
+        let levels = levels.filter_map(|(signal, level)| Some((signal.clone(), (*level)?)));
+        self.set(bench, levels.collect())
+    }
+
+    fn set(&mut self, bench: &mut Bench, levels: Vec<(String, Level)>) -> bool {
+        levels.into_iter().all(|(signal, level)| {
+            let sent = device(&mut bench.signals, Role::BootControl)
+                .and_then(|signals| signals.set(&signal, level));
+            let sent = self.passed(sent);
+            sent.is_some_and(|at| {
+                let received = self.capture.received();
+                let event = EventKind::SetSignal { signal, level };
+                record::add(&mut self.capture.events, at, received, event);
+                true
+            })
+        })
+    }
+
+    /// Asks whether the TFTP server answers before a boot over the network;
+    /// whether nothing says that it does not.
+    pub fn ask_server(&mut self, bench: &mut Bench) -> bool {
+        if self.delivery != DeliveryMethod::Tftp {
+            return true;
+        }
+        let answered = self.passed(bench.delivery.answers());
+        if let Some(Some(at)) = answered {
+            let received = self.capture.received();
+            let event = EventKind::DeliveryReady {};
+            record::add(&mut self.capture.events, at, received, event);
+        }
+        answered.is_some()
+    }
+
+    /// Gives `act` the events of the cold boot and a way to wait in which the
+    /// frames and the samples are taken that come meanwhile, for the time
+    /// before the console is read.
+    pub fn with_waits<T>(
+        &mut self,
+        bench: &mut Bench,
+        act: impl FnOnce(&mut Bench, &mut Vec<Event>, Wait<'_>) -> T,
+    ) -> T {
+        let (capture, beside) = (&mut self.capture, &mut self.beside);
+        let matcher = &capture.matcher;
+        act(
+            bench,
+            &mut capture.events,
+            &mut |bench, events, until| loop {
+                let now = bench.clock.now();
+                beside.tend(bench, matcher, events, now);
+                let wake = beside.wake(now).map_or(until, |wake| wake.min(until));
+                let now = bench.clock.wait_until(wake);
+                if now >= until {
+                    return now;
+                }
+            },
+        )
+    }
+
+    /// Runs the cold boot, whose supply was switched on at `on`, to its end:
+    /// connects the injector for an entry that presses keys, hands the served
+    /// `generation` over for a boot over USB, then takes the steps. The
+    /// reason it ended, or `None` when an interrupt stopped the run.
+    pub fn run(
+        &mut self,
+        bench: &mut Bench,
+        on: Nanos,
+        generation: Option<GenerationName>,
+    ) -> Option<EndReason> {
+        let timeout = Nanos::from_millis(self.entry.boot_timeout_ms);
+        let boot = on.saturating_add(timeout);
+        let steps = self.entry.steps();
+        if steps.iter().any(|step| step.inject().is_some()) {
+            let received = self.capture.received();
+            let events = &mut self.capture.events;
+            if !link(bench, true, self.parameters, events, received) {
+                return Some(EndReason::DeviceError);
+            }
+        }
+        if self.delivery == DeliveryMethod::Usb
+            && let Err(ended) = self.load(bench, boot, generation)
+        {
+            return ended;
+        }
+        self.take_steps(bench, boot)
+    }
+
+    /// Takes the frames and the samples of `now`; the reason to end the cold
+    /// boot when the capture device failed or a look did not fit.
+    fn tend(&mut self, bench: &mut Bench, now: Nanos) -> Option<EndReason> {
+        let Capture {
+            matcher, events, ..
+        } = &mut self.capture;
+        self.beside.tend(bench, matcher, events, now);
+        let full = |screen: &Screen<'_>| screen.watcher.is_full();
+        match self.beside.failed {
+            true => Some(EndReason::DeviceError),
+            false if self.beside.screen.as_ref().is_some_and(full) => Some(EndReason::LookLimit),
+            false => None,
+        }
+    }
+
+    /// Hands `generation` over to a board that waits for it until `boot`,
+    /// while it reads the console, and then releases the signals that only
+    /// this way of booting needs. The error is why the cold boot ended.
+    fn load(
+        &mut self,
+        bench: &mut Bench,
+        boot: Nanos,
+        generation: Option<GenerationName>,
+    ) -> Result<(), Option<EndReason>> {
+        let failed = Err(Some(EndReason::DeviceError));
+        // Publishing the payload gave the generation.
+        let Some(generation) = generation else {
+            return failed;
+        };
+        let mut waited = false;
+        let ended = loop {
+            if bench.interrupt.caught() {
+                break None;
+            }
+            let now = bench.clock.now();
+            if let Some(reason) = self.tend(bench, now) {
+                break Some(reason);
+            }
+            match self.capture.receive_held(&mut *bench.console, now) {
+                Ok(Got::Bytes) => continue,
+                Ok(Got::Deadline) => {}
+                Ok(Got::End(reason)) => break Some(reason),
+                Err(error) => {
+                    self.capture.failed(&error);
+                    break Some(EndReason::DeviceError);
+                }
+            }
+            if now >= boot {
+                if !waited {
+                    let result = UsbLoad::NoBoard;
+                    self.capture.event(EventKind::UsbLoad { result });
+                }
+                break Some(EndReason::BootTimeout);
+            }
+            let until = boot.min(now.saturating_add(SLICE));
+            let loaded = device(&mut bench.loader, Role::UsbLoader)
+                .and_then(|loader| loader.load(&generation, until));
+            match self.passed(loaded) {
+                Some(Loading::Complete) => {
+                    let result = UsbLoad::Complete;
+                    self.capture.event(EventKind::UsbLoad { result });
+                    let released = self.needs.released.clone();
+                    return match self.set(bench, released) {
+                        true => Ok(()),
+                        false => failed,
+                    };
+                }
+                Some(Loading::NoBoard) => {}
+                Some(Loading::Underway) => waited = true,
+                None => break Some(EndReason::DeviceError),
+            }
+        };
+        if let Some(loader) = &mut bench.loader {
+            let stopped = loader.stop();
+            self.passed(stopped);
+        }
+        Err(ended)
+    }
+
+    /// What `read` makes of how far the steps are.
+    fn progress<T>(&self, read: impl FnOnce(Progress<'_>) -> T) -> T {
+        let events = &self.capture.events;
+        let region = |step, now| {
+            let screen = self.beside.screen.as_ref()?;
+            screen.outcome(step, now, events)
+        };
+        read(self.capture.matcher.progress(events, &region))
+    }
+
+    /// Takes the steps until the cold boot ends, at `boot` at the latest; the
+    /// reason, or `None` when an interrupt stopped the run.
+    fn take_steps(&mut self, bench: &mut Bench, boot: Nanos) -> Option<EndReason> {
+        let entry = self.entry;
+        let (count, asks) = (entry.steps().len(), requests(entry));
+        let clock = Rc::clone(&bench.clock);
+        let mut turn = Turn::Step(0);
+        while !bench.interrupt.caught() {
+            let now = clock.now();
+            if let Some(reason) = self.tend(bench, now) {
+                return Some(reason);
+            }
+            // Without an answer, a step that did all of its part, and a
+            // request, have failed by the end of their time.
+            let outcome = match turn {
+                Turn::Step(step) => self.progress(|steps| steps.outcome(step, u64::MAX)),
+                Turn::Ask(_) => None,
+                Turn::Answer(_) => self.progress(|steps| steps.answered(u64::MAX)),
+            };
+            if outcome.is_some_and(|outcome| !outcome.failed) {
+                turn = self.done(turn, |step| asks.contains(&step));
+                continue;
+            }
+            if turn == Turn::Step(count) && self.capture.matcher.end_seen() {
+                return Some(EndReason::EndCondition);
+            }
+            let deadline = outcome.map_or(boot, |outcome| boot.min(Nanos(outcome.at_ns)));
+            let starts = match turn {
+                _ if outcome.is_some() => None,
+                Turn::Step(_) if self.release_at.is_some() => self.release_at,
+                Turn::Step(step) => self.progress(|steps| steps.starts(step, now.0)).map(Nanos),
+                Turn::Ask(_) => Some(now),
+                Turn::Answer(_) => None,
+            };
+            let console = &mut *bench.console;
+            let got = match starts {
+                Some(at) if at <= now && now <= boot => {
+                    match self.capture.receive_held(console, now) {
+                        Ok(Got::Deadline) => self.act(bench, &mut turn, now),
+                        got => got,
+                    }
+                }
+                _ if now >= deadline => self.capture.receive_held(console, deadline),
+                _ => {
+                    let wakes = starts.into_iter().chain(self.beside.wake(now));
+                    let wake = wakes.min().map_or(deadline, |wake| wake.min(deadline));
+                    self.capture.receive(console, wake)
+                }
+            };
+            match got {
+                Ok(Got::Bytes) => {}
+                // What came by the deadline is taken once it has passed.
+                Ok(Got::Deadline) if now < deadline => {}
+                Ok(Got::Deadline) if deadline == boot => return Some(EndReason::BootTimeout),
+                Ok(Got::Deadline) => {
+                    let steps = matches!(turn, Turn::Step(_));
+                    if !steps || entry.after_failed_step == AfterFailedStep::End {
+                        let early = deadline < self.looks_until;
+                        return Some(match early {
+                            true => EndReason::StepFailed,
+                            false => EndReason::StepTimeout,
+                        });
+                    }
+                    turn = self.done(turn, |step| asks.contains(&step));
+                }
+                Ok(Got::End(reason)) => return Some(reason),
+                Err(error) => {
+                    self.capture.failed(&error);
+                    return Some(EndReason::DeviceError);
+                }
+            }
+        }
+        None
+    }
+
+    /// What follows `turn`, which is done: after a step that `asks` names,
+    /// the request for the record.
+    fn done(&mut self, turn: Turn, asks: impl Fn(usize) -> bool) -> Turn {
+        match turn {
+            Turn::Step(step) => {
+                (self.release_at, self.looks_until) = (None, Nanos(0));
+                if let Some(screen) = &mut self.beside.screen {
+                    screen.settle(step, &self.capture.events);
+                }
+                match asks(step) {
+                    true => Turn::Ask(step),
+                    false => Turn::Step(step + 1),
+                }
+            }
+            Turn::Ask(step) => Turn::Answer(step),
+            Turn::Answer(step) => Turn::Step(step + 1),
+        }
+    }
+
+    /// Takes `turn`, which is due at `now`.
+    fn act(&mut self, bench: &mut Bench, turn: &mut Turn, now: Nanos) -> Result<Got, DeviceError> {
+        let received = self.capture.received();
+        match *turn {
+            Turn::Step(step) => {
+                let Some(planned) = self.entry.steps().get(step) else {
+                    return Ok(Got::Bytes);
+                };
+                match &planned.action {
+                    Action::Send(send) => {
+                        let console = &mut *bench.console;
+                        self.capture.send(console, step, send.send.as_bytes())?;
+                    }
+                    Action::Inject(inject) => return self.inject(bench, step, inject),
+                    Action::ExpectRegion(expect) => self.await_region(step, expect, now),
+                }
+            }
+            Turn::Ask(step) => {
+                let log = self.entry.system_log.as_ref();
+                let bytes = log.map_or(&[][..], |log| log.send.as_bytes());
+                let at = bench.console.send(bytes)?;
+                let event = EventKind::LogRequest {
+                    after_step: step,
+                    bytes_base64: Base64(bytes.to_vec()),
+                };
+                record::add(&mut self.capture.events, at, received, event);
+                *turn = Turn::Answer(step);
+            }
+            Turn::Answer(_) => {}
+        }
+        Ok(Got::Bytes)
+    }
+
+    /// Starts to wait for the region of `step` at `now`: every frame that
+    /// arrived by then was taken.
+    fn await_region(&mut self, step: usize, expect: &RegionStep, now: Nanos) {
+        let received = self.capture.received();
+        let event = EventKind::AwaitRegion { step };
+        record::add(&mut self.capture.events, now, received, event);
+        self.looks_until = now.saturating_add(Nanos::from_millis(expect.timeout_ms));
+        if let Some(screen) = &mut self.beside.screen {
+            screen.watcher.start(step, now.0);
+        }
+    }
+
+    /// Sends the next report of `step` and waits for the board to take it,
+    /// while it takes the frames that arrive. The end of the cold boot when
+    /// the press of a hold was not taken, which leaves its release unsent.
+    fn inject(
+        &mut self,
+        bench: &mut Bench,
+        step: usize,
+        inject: &InjectStep,
+    ) -> Result<Got, DeviceError> {
+        let releases = self.release_at.take().is_some();
+        let press = |key| (Report::Press(key), KeyAction::Press, Some(key));
+        let release = |key| (Report::Release(key), KeyAction::Release, Some(key));
+        let (report, action, key) = match inject.keys {
+            Keys::Press(key) => press(key),
+            Keys::Hold { key, .. } if !releases => press(key),
+            Keys::Hold { key, .. } | Keys::Release(key) => release(key),
+            Keys::ReleaseAll => (Report::ReleaseAll, KeyAction::ReleaseAll, None),
+        };
+        let received = self.capture.received();
+        let sent_at = device(&mut bench.input, Role::Input)?.send(report)?;
+        // The last frame before the key is the baseline of its picture.
+        self.tend(bench, sent_at);
+        let event = EventKind::Inject {
+            step,
+            action,
+            page: key.map(|key| key.page),
+            usage: key.map(|key| key.usage),
+            taken: Taken::Unknown,
+            taken_at_ns: None,
+            usb: None,
+            injector_ns: None,
+        };
+        let index = record::add(&mut self.capture.events, sent_at, received, event);
+        if let Some(screen) = &mut self.beside.screen
+            && action == KeyAction::Press
+        {
+            screen.watcher.key_sent(step);
+        }
+        let limit = sent_at.saturating_add(Nanos::from_millis(inject.taken_within_ms));
+        let answer = loop {
+            let wake = self.beside.wake(bench.clock.now());
+            let until = wake.map_or(limit, |wake| wake.min(limit));
+            let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
+            let now = bench.clock.now();
+            if answer.taken_at.is_some() || now >= limit {
+                break answer;
+            }
+            self.tend(bench, now);
+        };
+        let at = answer.taken_at.filter(|at| *at <= limit);
+        if let EventKind::Inject {
+            taken,
+            taken_at_ns,
+            usb,
+            injector_ns,
+            ..
+        } = &mut self.capture.events[index].event
+        {
+            *taken = match at {
+                Some(_) => Taken::Yes,
+                None => Taken::No,
+            };
+            *taken_at_ns = at.map(|at| at.0);
+            *usb = answer.usb;
+            *injector_ns = answer.injector_ns.filter(|_| at.is_some());
+        }
+        if let (Keys::Hold { ms, .. }, KeyAction::Press) = (inject.keys, action) {
+            if at.is_none() && self.entry.after_failed_step == AfterFailedStep::End {
+                return Ok(Got::End(EndReason::StepTimeout));
+            }
+            self.release_at = Some(sent_at.saturating_add(Nanos::from_millis(ms)));
+        }
+        Ok(Got::Bytes)
+    }
+
+    /// Closes the console and the capture device, if they are open.
+    pub fn close(&mut self, bench: &mut Bench) {
+        self.capture.close(&mut *bench.console);
+        let screen = self.beside.screen.as_mut();
+        if screen.is_some_and(|screen| std::mem::take(&mut screen.is_open)) {
+            let closed =
+                device(&mut bench.capture, Role::Capture).and_then(|capture| capture.close());
+            self.passed(closed);
+        }
+    }
+
+    /// What the cold boot, number `number` of entry `index`, recorded.
+    pub fn finish(self, index: usize, number: usize) -> Recorded {
+        let Capture {
+            events,
+            bytes,
+            index: chunks,
+            matcher,
+            ..
+        } = self.capture;
+        let progress = matcher.progress(&events, &|_, _| None);
+        let measuring = self.beside.measuring;
+        let (measurements, samples) = measuring.finish(&progress, &events, index, number);
+        let display = self.beside.screen.map(|screen| screen.finish(&events));
+        Recorded {
+            events,
+            bytes,
+            index: chunks,
+            display,
+            measurements,
+            samples,
+        }
+    }
+}
+
+/// How the run waits for a time between two readings of the supply.
+pub type Wait<'w> = &'w mut dyn FnMut(&mut Bench, &mut Vec<Event>, Nanos) -> Nanos;

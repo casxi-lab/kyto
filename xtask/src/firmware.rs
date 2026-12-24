@@ -1,0 +1,665 @@
+//! The firmware step: builds every image of `firmware/` twice, in two
+//! directories, and shows that both builds are the same, byte for byte.
+//!
+//! # Rules
+//!
+//! 1. One build takes the files in place, the other a copy of the tracked files
+//!    in a directory with a longer name, each with its own target directory.
+//!    The ELF files, the flat images and the UF2 files are equal.
+//! 2. No file holds the path of a directory of the machine: of the repository,
+//!    of the copy, of Cargo, of the toolchain or of the user.
+//! 3. The flat image runs from the start of the flash to the symbol [`END`] of
+//!    the linker script, with zeros between the segments ([`crate::elf`]). Its
+//!    first 4 KiB hold the header that the boot ROM of the chip looks for, and
+//!    no other header follows, so that the image is what the boot ROM starts.
+//! 4. Taken apart again, the UF2 file gives the flat image.
+//!
+//! The files of a run stay in [`RESULTS`], with a manifest of their digests and
+//! the texts of the licenses. The step shows that a build can be repeated on
+//! this machine. It does not run the image, and it says nothing about another
+//! kind of machine.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
+
+use crate::check::{Cmd, Facts, cargo};
+use crate::crates;
+use crate::elf::Elf;
+use crate::receipt::{GitState, Tools};
+use crate::repo::{Entry, Tree};
+use crate::uf2;
+
+/// The directory of the workspace.
+pub const WORKSPACE: &str = "firmware";
+
+/// The directory of the images and their manifest, which CI uploads.
+pub const RESULTS: &str = "artifacts/firmware";
+
+/// The directory of the copy and of the target directories.
+const WORK: &str = "xtask/target/firmware";
+
+/// The version of the format of the manifest.
+const FORMAT: u32 = 1;
+
+/// The symbol at the end of an image.
+const END: &str = "__flash_binary_end";
+
+/// Why no image may be written to a board yet, for the manifest.
+const NOT_FOR_BOARDS: &str =
+    "the check for code that writes the one-time programmable memory does not read the image yet";
+
+/// What distinguishes the chips.
+pub struct Chip {
+    pub name: &'static str,
+    /// The flash of the board, at the address where the program runs.
+    flash: Range<u32>,
+    /// The family in a UF2 file.
+    family: u32,
+    /// The words of the header that the boot ROM looks for.
+    header: [u32; 5],
+}
+
+/// The RP2350 on its Arm cores, with the 4 MiB of flash of a Raspberry Pi
+/// Pico 2. The header says that the image is a program for the secure state of
+/// these cores, and holds nothing else: no version for the protection against
+/// older images, which the boot ROM would write to one-time programmable memory
+/// (sections 5.9.1 and 5.9.5 of the datasheet).
+static RP2350: Chip = Chip {
+    name: "RP2350",
+    flash: 0x1000_0000..0x1040_0000,
+    family: 0xe48b_ff59,
+    header: [0xffff_ded3, 0x1021_0142, 0x0000_01ff, 0, 0xab12_3579],
+};
+
+/// An image: a program of the workspace for one chip.
+pub struct Image {
+    /// The name of its package and of the program.
+    pub name: &'static str,
+    pub target: &'static str,
+    pub chip: &'static Chip,
+}
+
+/// Every image.
+pub static IMAGES: [Image; 1] = [Image {
+    name: "injector",
+    target: "thumbv8m.main-none-eabihf",
+    chip: &RP2350,
+}];
+
+/// Clippy on the code of each image that is compiled only for its chip.
+pub fn clippy() -> Vec<Cmd> {
+    IMAGES
+        .iter()
+        .map(|image| Cmd {
+            program: cargo(),
+            args: [
+                "clippy",
+                "--locked",
+                "--manifest-path",
+                "firmware/Cargo.toml",
+                "--package",
+                image.name,
+                "--target",
+                image.target,
+                "--",
+                "-D",
+                "warnings",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        })
+        .collect()
+}
+
+/// The files of one image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Product {
+    elf: Vec<u8>,
+    image: Vec<u8>,
+    uf2: Vec<u8>,
+}
+
+/// The directories whose paths a build could write into its files.
+struct Machine {
+    root: PathBuf,
+    cargo_home: PathBuf,
+    sysroot: PathBuf,
+    home: Option<PathBuf>,
+}
+
+/// The firmware step. The digests become facts.
+pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
+    let results = root.join(RESULTS);
+    remove(&results)?;
+    let machine = Machine::read(root)?;
+    let work = root.join(WORK);
+    let copy = work
+        .join("a-copy-in-a-directory-with-a-longer-name")
+        .join(WORKSPACE);
+    copy_workspace(&Tree::load(root)?, &copy)?;
+    let mut products = Vec::new();
+    for image in &IMAGES {
+        let product = |source: &Path, target: &str| {
+            let elf = build(image, source, &work.join(target), &machine)?;
+            Product::of(elf, image.chip)
+        };
+        let named = |problem: String| format!("{}: {problem}", image.name);
+        let first = product(&root.join(WORKSPACE), "first").map_err(named)?;
+        let second = product(&copy, "second").map_err(named)?;
+        same(&first, &second).map_err(named)?;
+        machine.no_paths(&first, &copy).map_err(named)?;
+        for (kind, bytes) in first.files() {
+            facts.push((format!("{} {kind} sha256", image.name), digest(bytes)));
+        }
+        facts.push((
+            format!("{} bytes", image.name),
+            first.image.len().to_string(),
+        ));
+        products.push((image, first));
+    }
+    fs::create_dir_all(&results).map_err(|error| format!("cannot create {RESULTS}: {error}"))?;
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(results.join(name), bytes)
+            .map_err(|error| format!("cannot write {RESULTS}/{name}: {error}"))
+    };
+    for (image, product) in &products {
+        write(&format!("{}.elf", image.name), &product.elf)?;
+        write(&format!("{}.uf2", image.name), &product.uf2)?;
+    }
+    let manifest = manifest(&GitState::read(root), &Tools::read(root), &products);
+    write("manifest.json", manifest.as_bytes())?;
+    for (name, bytes) in licenses(root, &machine.sysroot)? {
+        write(name, &bytes)?;
+    }
+    println!("images written to {RESULTS}");
+    Ok(())
+}
+
+impl Product {
+    /// The files of the program `elf` for `chip`, checked by rules 3 and 4.
+    fn of(elf: Vec<u8>, chip: &Chip) -> Result<Product, String> {
+        let program = Elf::parse(&elf)?;
+        let image = program.flat(chip.flash.clone(), program.symbol(END)?, 4)?;
+        check_header(&image, &chip.header)?;
+        let uf2 = uf2::write(&image, chip.flash.start, chip.family);
+        let (address, mut bytes) = uf2::read(&uf2, chip.family)?;
+        let rest = bytes.split_off(image.len().min(bytes.len()));
+        if address != chip.flash.start || bytes != image || rest.iter().any(|&byte| byte != 0) {
+            return Err("the UF2 file does not give the flat image".to_string());
+        }
+        Ok(Product { elf, image, uf2 })
+    }
+
+    fn files(&self) -> [(&'static str, &[u8]); 3] {
+        [
+            ("image", &self.image),
+            ("uf2", &self.uf2),
+            ("elf", &self.elf),
+        ]
+    }
+}
+
+/// Rule 3 for the header: it is in the first 4 KiB, at a multiple of four
+/// bytes, and its first word is nowhere else in the image.
+fn check_header(image: &[u8], header: &[u32; 5]) -> Result<(), String> {
+    let header: Vec<u8> = header.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let starts: Vec<usize> = (0..image.len())
+        .step_by(4)
+        .filter(|&at| image[at..].starts_with(&header[..4]))
+        .collect();
+    match starts[..] {
+        [] => Err("has no header for the boot ROM".to_string()),
+        [at] if at + header.len() > 4096 => Err(format!(
+            "has its header for the boot ROM at byte {at}, after the first 4 KiB"
+        )),
+        [at] if !image[at..].starts_with(&header) => Err(format!(
+            "has another header for the boot ROM than a plain program, at byte {at}"
+        )),
+        [_] => Ok(()),
+        _ => Err(format!(
+            "has several headers for the boot ROM, at the bytes {starts:?}"
+        )),
+    }
+}
+
+/// Rule 1: whether two builds gave the same files.
+fn same(first: &Product, second: &Product) -> Result<(), String> {
+    for ((kind, one), (_, other)) in first.files().into_iter().zip(second.files()) {
+        if one != other {
+            let at = one.iter().zip(other).position(|(a, b)| a != b);
+            return Err(format!(
+                "two builds gave different {kind} files: {} and {} bytes, first different at byte {}",
+                one.len(),
+                other.len(),
+                at.unwrap_or(one.len().min(other.len()))
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Machine {
+    fn read(root: &Path) -> Result<Machine, String> {
+        let home = std::env::home_dir().filter(|home| home.parent().is_some());
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(".cargo")))
+            .ok_or("cannot find the directory of Cargo")?;
+        let output = Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .current_dir(root)
+            .output()
+            .map_err(|error| format!("cannot run rustc: {error}"))?;
+        let sysroot = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if sysroot.is_empty() {
+            return Err("rustc names no directory of the toolchain".to_string());
+        }
+        Ok(Machine {
+            root: root.to_path_buf(),
+            cargo_home,
+            sysroot: sysroot.into(),
+            home,
+        })
+    }
+
+    /// The flags that put fixed names in the place of the paths that the
+    /// compiler writes, for a build of `source` in `target`. Of several that
+    /// fit, the compiler takes the last one.
+    fn flags(&self, source: &Path, target: &Path) -> OsString {
+        let names = [
+            (self.cargo_home.as_path(), "/cargo"),
+            (self.sysroot.as_path(), "/rust"),
+            (target, "/kyto/target"),
+            (source, "/kyto/firmware"),
+        ];
+        let mut flags = OsString::new();
+        for (path, name) in names {
+            if !flags.is_empty() {
+                // What Cargo takes between two flags.
+                flags.push("\u{1f}");
+            }
+            flags.push("--remap-path-prefix=");
+            flags.push(path);
+            flags.push("=");
+            flags.push(name);
+        }
+        flags
+    }
+
+    /// Rule 2 on the files of a build.
+    fn no_paths(&self, product: &Product, copy: &Path) -> Result<(), String> {
+        let paths = [&self.root, &self.cargo_home, &self.sysroot]
+            .into_iter()
+            .chain(&self.home)
+            .map(PathBuf::as_path)
+            .chain([copy]);
+        for path in paths {
+            for (kind, bytes) in [("elf", &product.elf), ("image", &product.image)] {
+                if holds(bytes, path.as_os_str()) {
+                    return Err(format!(
+                        "the {kind} file names the directory {} of this machine",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn holds(bytes: &[u8], path: &OsStr) -> bool {
+    let path = path.as_encoded_bytes();
+    bytes.windows(path.len()).any(|window| window == path)
+}
+
+/// Whether a variable of the environment changes how Cargo builds. The build
+/// starts without these.
+fn changes_builds(name: &str) -> bool {
+    const NAMES: [&str; 6] = [
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_INCREMENTAL",
+        "RUSTC_BOOTSTRAP",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC_WRAPPER",
+        "RUSTFLAGS",
+    ];
+    const STARTS: [&str; 4] = [
+        "CARGO_BUILD_",
+        "CARGO_PROFILE_",
+        "CARGO_TARGET_",
+        "CARGO_UNSTABLE_",
+    ];
+    NAMES.contains(&name) || STARTS.iter().any(|start| name.starts_with(start))
+}
+
+/// Builds `image` from the workspace at `source` in the new directory `target`
+/// and gives the linked program.
+fn build(
+    image: &Image,
+    source: &Path,
+    target: &Path,
+    machine: &Machine,
+) -> Result<Vec<u8>, String> {
+    // What an earlier run left could hide a difference.
+    remove(target)?;
+    let mut command = Command::new(cargo());
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(changes_builds) {
+            command.env_remove(name);
+        }
+    }
+    command
+        .args(["build", "--locked", "--release", "--target", image.target])
+        .args(["--package", image.name, "--manifest-path"])
+        .arg(source.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(target)
+        .env("CARGO_ENCODED_RUSTFLAGS", machine.flags(source, target))
+        .current_dir(&machine.root);
+    println!("building {} in {}", image.name, source.display());
+    let status = command
+        .status()
+        .map_err(|error| format!("cannot run cargo build: {error}"))?;
+    if !status.success() {
+        return Err(format!("cargo build exited with {status}"));
+    }
+    let program = target.join(image.target).join("release").join(image.name);
+    fs::read(&program).map_err(|error| format!("cannot read {}: {error}", program.display()))
+}
+
+/// Writes the tracked files of the workspace to the new directory `copy`, so
+/// that a build that needs an untracked file fails there.
+fn copy_workspace(tree: &Tree, copy: &Path) -> Result<(), String> {
+    remove(copy)?;
+    let prefix = format!("{WORKSPACE}/");
+    for (path, entry) in tree.entries() {
+        let (Some(path), Entry::File(bytes)) = (path.strip_prefix(&prefix), entry) else {
+            continue;
+        };
+        let to = copy.join(path);
+        to.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&to, bytes))
+            .map_err(|error| format!("cannot write {}: {error}", to.display()))?;
+    }
+    Ok(())
+}
+
+fn remove(directory: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {error}", directory.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The manifest of the images: which commit and toolchain gave them, whether
+/// they may be written to a board, and their sizes and digests.
+fn manifest(git: &GitState, tools: &Tools, products: &[(&Image, Product)]) -> String {
+    let images: Vec<Json> = products
+        .iter()
+        .map(|(image, product)| {
+            json!({
+                "name": image.name,
+                "chip": image.chip.name,
+                "target": image.target,
+                "address": format!("{:#010x}", image.chip.flash.start),
+                "image": { "bytes": product.image.len(), "sha256": digest(&product.image) },
+                "uf2": file(image, "uf2", &product.uf2),
+                "elf": file(image, "elf", &product.elf),
+            })
+        })
+        .collect();
+    let manifest = json!({
+        "format": FORMAT,
+        "commit": git.commit,
+        "clean": git.clean,
+        "rustc": tools.rustc,
+        "for_boards": false,
+        "why_not": NOT_FOR_BOARDS,
+        "images": images,
+    });
+    format!("{manifest:#}\n")
+}
+
+fn file(image: &Image, extension: &str, bytes: &[u8]) -> Json {
+    json!({
+        "file": format!("{}.{extension}", image.name),
+        "bytes": bytes.len(),
+        "sha256": digest(bytes),
+    })
+}
+
+/// The files with the licenses of what an image holds: the packages, and the
+/// parts of Rust's own library that every program has.
+fn licenses(root: &Path, sysroot: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let mut packages = String::from(
+        "The packages from crates.io whose code an image of kyto's firmware can hold,\n\
+         with the license that kyto takes each one under. An image also holds parts of\n\
+         Rust's own library, whose licenses are in rust-library.html and rust-*.txt, and\n\
+         the code of kyto, which is under the MIT License.\n",
+    );
+    for package in crates::licensed(root)? {
+        packages.push_str(&format!(
+            "\n{}\n{} {}: {}\n\n{}\n",
+            "=".repeat(72),
+            package.name,
+            package.version,
+            package.license,
+            package.text.trim_end()
+        ));
+    }
+    let mut files = vec![("licenses.txt", packages.into_bytes())];
+    let documents = sysroot.join("share/doc/rust");
+    for (name, from) in [
+        ("rust-library.html", "COPYRIGHT-library.html"),
+        ("rust-MIT.txt", "licenses/MIT.txt"),
+        ("rust-Apache-2.0.txt", "licenses/Apache-2.0.txt"),
+        ("rust-LLVM-exception.txt", "licenses/LLVM-exception.txt"),
+        ("rust-Unicode-3.0.txt", "licenses/Unicode-3.0.txt"),
+    ] {
+        let bytes = fs::read(documents.join(from))
+            .map_err(|error| format!("the toolchain has no file {from}: {error}"))?;
+        files.push((name, bytes));
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::tests::write as write_elf;
+
+    /// A program for the RP2350 with a vector table of 16 bytes, then `after`,
+    /// then a header, and `end` bytes of code.
+    fn program(after: usize, header: &[u32], end: usize) -> Vec<u8> {
+        let mut bytes = vec![0x11; 16 + after];
+        bytes.extend(header.iter().flat_map(|word| word.to_le_bytes()));
+        bytes.extend(vec![0x22; end]);
+        let length = bytes.len() as u32;
+        write_elf(
+            &[(RP2350.flash.start, &bytes[..])],
+            &[(END, RP2350.flash.start + length)],
+        )
+    }
+
+    fn problem(elf: Vec<u8>) -> String {
+        Product::of(elf, &RP2350).expect_err("the program is wrong")
+    }
+
+    #[test]
+    fn a_program_gives_its_image_and_its_uf2_file() {
+        let product = Product::of(program(0, &RP2350.header, 300), &RP2350).unwrap();
+        assert_eq!(product.image.len(), 16 + 20 + 300);
+        assert_eq!(product.uf2.len(), 2 * 512);
+        assert_eq!(product.uf2[32..288], product.image[..256]);
+    }
+
+    #[test]
+    fn a_program_without_the_one_header_is_refused() {
+        let header = RP2350.header;
+        assert!(problem(program(0, &[], 300)).contains("no header"));
+        assert!(problem(program(4096 - 32, &header, 0)).contains("after the first 4 KiB"));
+        let twice = [header, header].concat();
+        assert!(problem(program(0, &twice, 0)).contains("several headers"));
+        // With a version for the protection against older images.
+        let versioned = [
+            0xffff_ded3,
+            0x1021_0142,
+            0x0001_0248,
+            0,
+            0x0000_03ff,
+            0,
+            0xab12_3579,
+        ];
+        assert!(problem(program(0, &versioned, 0)).contains("another header"));
+    }
+
+    #[test]
+    fn a_program_without_the_symbol_at_its_end_is_refused() {
+        let start = RP2350.flash.start;
+        let elf = write_elf(&[(start, &[0; 64])], &[]);
+        assert!(problem(elf).contains(END));
+        let elf = write_elf(&[(start, &[0; 64])], &[(END, start + 32)]);
+        assert!(problem(elf).contains("puts the end at"));
+    }
+
+    #[test]
+    fn builds_that_differ_in_one_byte_are_found() {
+        let first = Product::of(program(0, &RP2350.header, 300), &RP2350).unwrap();
+        assert_eq!(same(&first, &first.clone()), Ok(()));
+        let mut elf = first.clone();
+        *elf.elf.last_mut().unwrap() ^= 1;
+        assert!(same(&first, &elf).unwrap_err().contains("different elf"));
+        let mut image = first.clone();
+        image.image[40] ^= 1;
+        let problem = same(&first, &image).unwrap_err();
+        assert!(problem.contains("different image"), "{problem}");
+        assert!(problem.contains("at byte 40"), "{problem}");
+        let mut uf2 = first.clone();
+        uf2.uf2.truncate(512);
+        assert!(same(&first, &uf2).unwrap_err().contains("different uf2"));
+    }
+
+    fn machine() -> Machine {
+        Machine {
+            root: "/work/kyto".into(),
+            cargo_home: "/home/user/.cargo".into(),
+            sysroot: "/opt/rust".into(),
+            home: Some("/home/user".into()),
+        }
+    }
+
+    #[test]
+    fn a_path_of_the_machine_in_a_file_is_found() {
+        let copy = Path::new("/elsewhere/firmware");
+        let product = |text: &str, in_image: bool| {
+            let bytes = format!("code {text}/src/main.rs code").into_bytes();
+            Product {
+                elf: if in_image { Vec::new() } else { bytes.clone() },
+                image: if in_image { bytes } else { Vec::new() },
+                uf2: Vec::new(),
+            }
+        };
+        for in_image in [false, true] {
+            for path in [
+                "/work/kyto",
+                "/home/user/.cargo",
+                "/opt/rust",
+                "/home/user/documents",
+                "/elsewhere/firmware",
+            ] {
+                let found = machine().no_paths(&product(path, in_image), copy);
+                assert!(found.is_err(), "{path}");
+            }
+            for path in ["/kyto/firmware", "/cargo/registry", "/rustc/0123"] {
+                let found = machine().no_paths(&product(path, in_image), copy);
+                assert_eq!(found, Ok(()), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_build_gets_fixed_names_for_its_paths() {
+        let flags = machine().flags(Path::new("/work/kyto/firmware"), Path::new("/t/first"));
+        assert_eq!(
+            flags.to_str().unwrap().split('\u{1f}').collect::<Vec<_>>(),
+            [
+                "--remap-path-prefix=/home/user/.cargo=/cargo",
+                "--remap-path-prefix=/opt/rust=/rust",
+                "--remap-path-prefix=/t/first=/kyto/target",
+                "--remap-path-prefix=/work/kyto/firmware=/kyto/firmware",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_build_does_not_see_settings_of_the_environment() {
+        for name in [
+            "RUSTFLAGS",
+            "RUSTC_WRAPPER",
+            "CARGO_INCREMENTAL",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_PROFILE_RELEASE_LTO",
+            "CARGO_TARGET_DIR",
+            "CARGO_TARGET_THUMBV8M_MAIN_NONE_EABIHF_RUSTFLAGS",
+        ] {
+            assert!(changes_builds(name), "{name}");
+        }
+        for name in ["PATH", "HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"] {
+            assert!(!changes_builds(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_manifest_names_the_digests_and_forbids_the_boards() {
+        let git = GitState {
+            commit: Some("0123".to_string()),
+            clean: Some(true),
+        };
+        let tools = Tools {
+            rustc: Some("rustc 1.99.0".to_string()),
+        };
+        let product = Product {
+            elf: b"abc".to_vec(),
+            image: Vec::new(),
+            uf2: b"abc".to_vec(),
+        };
+        let text = manifest(&git, &tools, &[(&IMAGES[0], product)]);
+        assert!(text.ends_with("}\n"));
+        let manifest: Json = serde_json::from_str(&text).unwrap();
+        assert_eq!(manifest["commit"], "0123");
+        assert_eq!(manifest["for_boards"], false);
+        let image = &manifest["images"][0];
+        assert_eq!(image["name"], "injector");
+        assert_eq!(image["chip"], "RP2350");
+        assert_eq!(image["address"], "0x10000000");
+        assert_eq!(image["image"]["bytes"], 0);
+        assert_eq!(
+            image["image"]["sha256"],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        for file in ["uf2", "elf"] {
+            assert_eq!(image[file]["file"], format!("injector.{file}"));
+            assert_eq!(
+                image[file]["sha256"],
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+        }
+    }
+}

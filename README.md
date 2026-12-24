@@ -150,12 +150,14 @@ cargo xtask check
 ```
 
 The checks are a Rust program in `xtask/`, which checks the bench tool in
-`tools/` too. `cargo xtask design` runs the checks that need KiCad and
-build123d, on every KiCad project of the repository; the only one so far is a
-small board that belongs to these checks. rustup installs the toolchain pinned
-in `rust-toolchain.toml` on first use. [Contributing](CONTRIBUTING.md)
-describes the steps of the check, how to wire a bench and run the bench tool
-on it and on its example, how files will be organized and the commit rules.
+`tools/` and builds and checks the firmware in `firmware/` too.
+`cargo xtask design` runs the checks that need KiCad and build123d, on every
+KiCad project of the repository; the only one so far is a small board that
+belongs to these checks. rustup installs the toolchain pinned in
+`rust-toolchain.toml`, with the targets of the firmware, on first use.
+[Contributing](CONTRIBUTING.md) describes the steps of the check, how to wire a
+bench and run the bench tool on it and on its example, the firmware, how files
+will be organized and the commit rules.
 
 ## How the files will be organized
 
@@ -164,7 +166,10 @@ made with KiCad 10.0.9 and mechanical models with build123d 0.13.0, a Python
 library for models in code. The bench tool, written in Rust, is under `tools/`,
 with the [formats](docs/bench/formats.md) of the files it reads and writes, the
 [requirements](docs/bench/requirements.md) of its rules and their
-[contract](docs/bench/contract.md) under `docs/bench/`. When work on the design
+[contract](docs/bench/contract.md) under `docs/bench/`. The firmware of the
+microcontrollers, also in Rust, is under `firmware/`; its first image only
+starts the chip of the bench's key injector and must not be written to a board
+yet. When work on the design
 starts, the repository will keep:
 
 - the editable design sources of each electrical module (KiCad schematics and
@@ -213,9 +218,10 @@ states the rules in full.
 ## License
 
 kyto uses two licenses, chosen by path. Every file under `tools/`, `xtask/`,
-`.githooks/`, `.github/` and `.cargo/`, and `rust-toolchain.toml`, is
-released under the [MIT License](LICENSE-MIT); the bench tool is under
-`tools/`. Every other file, including the design files, models, bills of
+`firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
+`rust-toolchain.toml`, is released under the [MIT License](LICENSE-MIT); the
+bench tool is under `tools/`. The license texts of other projects in
+`firmware/licenses/` are theirs. Every other file, including the design files, models, bills of
 materials, manufacturing outputs, exports, print models, the bench hardware
 under `bench/`, the measurement, mockup and fit-test records, the README and
 the other documentation, is released under the CERN Open Hardware Licence

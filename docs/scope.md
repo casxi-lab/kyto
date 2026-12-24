@@ -234,8 +234,9 @@ Other parts of casξ work with kyto's hardware:
   panel chosen for both forms operates within those display interfaces (native
   4-lane RP1 MIPI DSI primary, with a BCM2712 HDMI0 fallback bay in the
   landscape handheld and in one of the two clamshell layouts under comparison).
-  The landscape keyboard and the clamshell keyboard remain to be matched as
-  they are chosen.
+  The keyboards chosen for both forms stay within the input path of the
+  Keyboard row: USB HID on the RP1 xHCI ports, at a root port or behind a
+  single-tier hub.
 - **Thermal design.** The cooling parts, fan and air path have not been chosen; they
   follow measurements of the device under sustained load.
 - **Measurement data and binary files.** Raw files of measurements taken by

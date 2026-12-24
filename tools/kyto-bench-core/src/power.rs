@@ -219,12 +219,12 @@ pub fn input_checks(events: &[Event], injects: bool) -> Vec<Check> {
                 injector_ns,
             } => {
                 let at_ns = event.at_ns;
-                attach = attach.or(Some(Link {
+                attach = Some(Link {
                     at_ns,
                     confirmed,
                     starts,
                     injector_ns,
-                }));
+                });
             }
             EventKind::Detach {
                 confirmed,

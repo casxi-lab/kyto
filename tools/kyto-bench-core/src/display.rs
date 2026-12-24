@@ -377,17 +377,18 @@ impl<'a> Shown<'a> {
     }
 
     /// Whether the signal was lost between the match and the frame before it.
-    /// A frame comes with a signal, so of the states at the time of the one
-    /// before, the last came after it when it is a loss, and a loss at the time
-    /// of the match came after the match.
+    /// Of the states at the time of the one before, only the last can have come
+    /// after it, and a loss at the time of the match came after the match. A
+    /// loss before both is none between them, also while no state after it says
+    /// that the signal is back: the frames came all the same.
     fn lost_before_match(&self, seen: &RegionSeen) -> bool {
         let Some((before, matched)) = seen.before.zip(seen.matched) else {
             return false;
         };
-        let between = |at: u64| before.at_ns < at && at < matched.at_ns;
-        let mut signals = self.signals();
-        self.state(before.at_ns) == Some(SignalSeen::Lost)
-            || signals.any(|(at, state)| state == SignalSeen::Lost && between(at))
+        let lost = |(_, state): (u64, SignalSeen)| state == SignalSeen::Lost;
+        let with_before = self.signals().filter(|(at, _)| *at == before.at_ns);
+        let between = |(at, _): &(u64, SignalSeen)| before.at_ns < *at && *at < matched.at_ns;
+        with_before.last().is_some_and(lost) || self.signals().filter(between).any(lost)
     }
 
     /// Why no frame of the board came for a step that waited for one, the

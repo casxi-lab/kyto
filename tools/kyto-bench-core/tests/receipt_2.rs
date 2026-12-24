@@ -12,7 +12,7 @@ use kyto_bench_core::display::{Display, Watcher};
 use kyto_bench_core::evidence;
 use kyto_bench_core::instance::{Instance, InstanceValue, Quantity, Role};
 use kyto_bench_core::names::{GenerationName, PayloadName};
-use kyto_bench_core::observe::Observations;
+use kyto_bench_core::observe::{Matcher, Observations};
 use kyto_bench_core::plan::RunPlan;
 use kyto_bench_core::progress;
 use kyto_bench_core::public::{self, PublicReceipt, public_version};
@@ -643,6 +643,7 @@ fn the_bench_must_be_ready_and_stay_connected() {
     before.swap(at - 1, at);
     (before[at - 1].0, before[at].0) = (2550, 2560);
     breaks(&before, "power.order", "events", fault);
+    breaks(&before, rule.0, rule.1, fault);
     // One that is set less than the off interval after the off.
     let mut early = passing();
     early[0].0 = 2200;
@@ -690,13 +691,16 @@ fn the_bench_must_be_ready_and_stay_connected() {
     (late[at].0, late[at + 1].0) = (3311, 3312);
     breaks(&late, "power.order", "events", fault);
 
-    // The first power off comes after a disconnection too.
-    let mut start = receipt(&passing());
-    start.start.events.remove(0);
-    let again = rejudge(&start).unwrap();
-    let check = &again.entries[0].checks[1];
-    assert_eq!((&check.rule[..], check.result), ("input.link", fault));
-    assert_eq!(again.verdict, Some(Verdict::BenchFault));
+    // The first power off comes after a disconnection too, not before one.
+    let edits: [fn(&mut Vec<Event>); 2] = [|e| drop(e.remove(0)), |e| e.swap(0, 1)];
+    for edit in edits {
+        let mut start = receipt(&passing());
+        edit(&mut start.start.events);
+        let again = rejudge(&start).unwrap();
+        let check = &again.entries[0].checks[1];
+        assert_eq!((&check.rule[..], check.result), ("input.link", fault));
+        assert_eq!(again.verdict, Some(Verdict::BenchFault));
+    }
 }
 
 #[test]
@@ -709,6 +713,8 @@ fn a_payload_handed_over_usb_shows_in_its_events_and_its_marker() {
     };
     let script = edited(is(loaded), |_| Some(Act::Event(nobody.clone())));
     breaks(&script, rule.0, rule.1, Outcome::Fault);
+    // Then the run sets no signal back.
+    breaks(&script, "power.order", "events", Outcome::Fault);
     let waits = |act: &Act| matches!(act, Act::Line("syn waits for usb"));
     breaks(
         &edited(waits, |_| None),
@@ -804,6 +810,19 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
     );
     assert_eq!(failures(&planned(&passing(), &ends)), []);
     assert_eq!(names(&planned(&short, &ends)), both);
+    // So has one of whose two reports the board took only the release.
+    let mut half = passing();
+    let press = half.iter_mut().find(|(_, act)| of_step(5)(act)).unwrap();
+    if let Act::Event(EventKind::Inject {
+        taken,
+        taken_at_ns,
+        injector_ns,
+        ..
+    }) = &mut press.1
+    {
+        (*taken, *taken_at_ns, *injector_ns) = (Taken::No, None, None);
+    }
+    assert_eq!(names(&planned(&half, &ends)), both);
 }
 
 /// The line that says under which number the system under test traced a key
@@ -965,12 +984,23 @@ fn a_region_shows_what_its_key_did_and_in_time() {
     breaks(&shown(&after), "step.region", "3", fail);
     let before = [
         (2751, gone.clone()),
-        (2751, back),
+        (2751, back.clone()),
         (2751, old.clone()),
         (2768, new.clone()),
-        (2768, gone),
+        (2768, gone.clone()),
     ];
     assert_eq!(failures(&receipt(&shown(&before))), []);
+    // One before both frames is none between them, though the device said only
+    // after the first of them, or never, that the signal was back.
+    let mut sooner = vec![
+        (2747, gone),
+        (2751, old.clone()),
+        (2752, back.clone()),
+        (2768, new.clone()),
+    ];
+    assert_eq!(failures(&receipt(&shown(&sooner))), []);
+    sooner.remove(2);
+    assert_eq!(failures(&receipt(&shown(&sooner))), []);
     // A stretch of the old picture ends where the signal was lost.
     let looks = |script: &Script| {
         let display = receipt(script).entries[0].cold_boots[0].display.clone();
@@ -1244,6 +1274,14 @@ fn frames_that_the_capture_device_lost_are_no_failure_of_the_board() {
     ];
     breaks(&shown(&lost), "step.latency", "3", Outcome::Fail);
     assert_eq!(count(&shown(&lost)), Some(0));
+    // They are not when it lost the signal before both frames.
+    let sooner = [
+        (2789, display(SignalSeen::Lost)),
+        (2790, Act::Frame(OLD)),
+        (2801, Act::Missed),
+        (2864, Act::Frame(NEW)),
+    ];
+    breaks(&shown(&sooner), "step.latency", "3", Outcome::Fault);
     // A key that the board did not take is no fault of the bench.
     let mut untaken = missed(2782, 2816);
     for (_, act) in &mut untaken {
@@ -1324,8 +1362,8 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
     }
 }
 
-/// `script` with everything from `from` ms on `by` ms later, and with it
-/// when the board took a report that was sent then.
+/// `script` with everything from `from` ms on `by` ms later, and with it when
+/// the board took a report that was sent then and the clock of the injector.
 fn delayed(mut script: Script, from: u64, by: u64) -> Script {
     for (at, act) in script.iter_mut().filter(|(at, _)| *at >= from) {
         *at += by;
@@ -1338,6 +1376,9 @@ fn delayed(mut script: Script, from: u64, by: u64) -> Script {
             for time in [taken_at_ns, injector_ns].into_iter().flatten() {
                 *time += by * MS;
             }
+        }
+        if let Act::Event(EventKind::Detach { injector_ns, .. }) = act {
+            *injector_ns = injector_ns.map(|time| time + by * MS);
         }
     }
     script
@@ -1457,6 +1498,10 @@ fn the_record_of_the_system_under_test_is_whole_and_covers_every_key() {
     breaks(&edited(last, |_| None), rule.0, rule.1, rule.2);
     let asked = |event: &EventKind| matches!(event, EventKind::LogRequest { .. });
     breaks(&edited(is(asked), |_| None), rule.0, rule.1, rule.2);
+    // The last line has 2 s from the request on.
+    let last = |at: u64| delayed(passing(), 3300, at - 3300);
+    assert_eq!(failures(&receipt(&last(5284))), []);
+    breaks(&last(5285), rule.0, rule.1, rule.2);
     // A key pressed after the only request, in a cold boot that ended before
     // the next one.
     let mut early = passing();
@@ -1475,6 +1520,25 @@ fn the_record_of_the_system_under_test_is_whole_and_covers_every_key() {
         found.contains(&(rule.0.into(), rule.1.into(), rule.2)),
         "{found:?}"
     );
+    // A run waits for the last line until its time is over, 2 s after it asked.
+    let (board, plan) = (Board::parse(BOARD).unwrap(), RunPlan::parse(PLAN).unwrap());
+    let instance = Instance::parse(INSTANCE).unwrap();
+    let answered = |last: u64, now: u64| {
+        let tftp = &instance.parameters().tftp;
+        let mut matcher = Matcher::new(&board, &plan.entries[0], tftp, &[]);
+        matcher.push(3290 * MS, b"record begins\r\n");
+        matcher.push(last * MS, b"record ends\r\n");
+        let request = EventKind::LogRequest {
+            after_step: 7,
+            bytes_base64: Base64(b"record\r".to_vec()),
+        };
+        let events = events(&[(3284, Act::Event(request))]);
+        let outcome = matcher.progress(&events, &|_, _| None).answered(now * MS);
+        outcome.map(|outcome| (outcome.at_ns / MS, outcome.failed))
+    };
+    assert_eq!(answered(5284, 5283), None);
+    assert_eq!(answered(5284, 5284), Some((5284, false)));
+    assert_eq!(answered(5285, 5285), Some((5284, true)));
     // A run asks after so many presses, once no key is held, and at the end.
     let ask = |every: u32| {
         let to = format!("every_presses = {every}");
@@ -1705,8 +1769,17 @@ fn reading_checks_what_ties_the_new_keys_together() {
             boot(r).observations.system_logs = Some(Vec::new());
             boot(r).events.remove(REQUEST);
         }),
-        // A second hand-over of the payload, a signal that a hand sets, and a
+        // A second one of each event that comes once, a signal that a hand sets, and a
         // report that the board took after the end.
+        (at("events/1"), |r| {
+            boot(r).events[0].event = EventKind::CaptureReady {}
+        }),
+        (at("events/7"), |r| {
+            boot(r).events[6].event = boot(r).events[7].event.clone()
+        }),
+        (at("events/24"), |r| {
+            boot(r).events[24].event = boot(r).events[22].event.clone()
+        }),
         (at("events/9"), |r| {
             let result = UsbLoad::NoBoard;
             boot(r).events[9].event = EventKind::UsbLoad { result }

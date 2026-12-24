@@ -616,8 +616,8 @@ impl<'a> Boot<'a> {
             *usb = answer.usb;
             *injector_ns = answer.injector_ns.filter(|_| at.is_some());
         }
-        if let Word::Unknown(detail) = answer.word {
-            return Err(DeviceError::new(Role::Input, detail));
+        if let Word::Unknown(doubt) = answer.word {
+            return Err(DeviceError::new(Role::Input, doubt.detail()));
         }
         if let (Keys::Hold { ms, .. }, KeyAction::Press) = (inject.keys, action) {
             if at.is_none() && self.entry.after_failed_step == AfterFailedStep::End {

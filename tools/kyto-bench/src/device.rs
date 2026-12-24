@@ -263,9 +263,28 @@ pub enum Word {
     None,
     /// The board took it; when that word reached the bench.
     Taken(Nanos),
-    /// It cannot tell whether the board took it, for this reason. It will not
-    /// tell later.
-    Unknown(String),
+    /// It cannot tell whether the board took it, and will not tell later.
+    Unknown(Doubt),
+}
+
+/// Why an injector cannot tell whether the board took a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    /// The board reset the bus meanwhile. How far it has got with the keyboard
+    /// since is known.
+    BusReset,
+    /// Another reason, which it gives.
+    Other(String),
+}
+
+impl Doubt {
+    /// The reason, for the receipt.
+    pub fn detail(self) -> String {
+        match self {
+            Self::BusReset => "a bus reset came before the injector saw the report taken".into(),
+            Self::Other(detail) => detail,
+        }
+    }
 }
 
 /// What an injector knows of the last report by the end of a wait.

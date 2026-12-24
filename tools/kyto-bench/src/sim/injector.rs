@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use kyto_bench_core::steps::{KEYBOARD_PAGE, MAX_HELD};
 
 use crate::device::{
-    Answer, DeviceError, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState, Word,
+    Answer, DeviceError, Doubt, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState,
+    Word,
 };
 
 use super::world::{SimWorld, World};
@@ -34,6 +35,9 @@ pub struct InjectorKnobs {
     /// The injector cannot tell whether the board took a report that it did
     /// take.
     pub unsure: bool,
+    /// The board resets the bus just before it takes a report, so that the
+    /// injector cannot tell; how far it has got with the keyboard since.
+    pub bus_reset: Option<UsbState>,
     /// The injector does not say that it connected or disconnected its
     /// keyboard, though it does.
     pub silent: bool,
@@ -199,22 +203,30 @@ impl KeyInjector for SimInjector {
             return Err(error);
         }
         world.now = end;
+        let knobs = &world.knobs.injector;
+        let reset = knobs.bus_reset.filter(|_| taken_at.is_some());
         let usb = match (attached(world), world.supply_on()) {
             (false, _) => UsbState::Detached,
             (true, false) => UsbState::Attached,
-            (true, true) => UsbState::Configured,
+            (true, true) => reset.unwrap_or(UsbState::Configured),
         };
         let word = match taken_at {
-            Some(_) if world.knobs.injector.unsure => {
-                Word::Unknown("the simulated injector cannot tell what the board took".into())
+            Some(_) if reset.is_some() => Word::Unknown(Doubt::BusReset),
+            Some(_) if knobs.unsure => {
+                let detail = "the simulated injector cannot tell what the board took";
+                Word::Unknown(Doubt::Other(detail.into()))
             }
             Some(at) => Word::Taken(at),
             None => Word::None,
         };
+        let injector_ns = match word {
+            Word::Taken(at) => Some(injector_ns(world, at)),
+            Word::None | Word::Unknown(_) => None,
+        };
         Ok(Answer {
             word,
             usb: Some(usb),
-            injector_ns: taken_at.map(|at| injector_ns(world, at)),
+            injector_ns,
         })
     }
 }
@@ -353,12 +365,22 @@ mod tests {
         injector.send(Report::Press(key(0x04))).unwrap();
         assert_eq!(injector.taken(ms(10)), untaken(UsbState::Configured));
         let answer = injector.taken(ms(100)).unwrap();
-        assert!(matches!(answer.word, Word::Unknown(_)));
+        assert!(matches!(answer.word, Word::Unknown(Doubt::Other(_))));
         assert_eq!((world.now(), world.key_reports().len()), (ms(20), 1));
-        // The next report is told again.
         world.knobs().injector.unsure = false;
+        world.knobs().injector.bus_reset = Some(UsbState::Reset);
         injector.send(Report::ReleaseAll).unwrap();
-        assert_eq!(injector.taken(ms(100)), taken(40));
+        assert_eq!(injector.taken(ms(30)), untaken(UsbState::Configured));
+        let reset = Answer {
+            word: Word::Unknown(Doubt::BusReset),
+            usb: Some(UsbState::Reset),
+            injector_ns: None,
+        };
+        assert_eq!(injector.taken(ms(100)), Ok(reset));
+        // The next report is told again.
+        world.knobs().injector.bus_reset = None;
+        injector.send(Report::ReleaseAll).unwrap();
+        assert_eq!(injector.taken(ms(100)), taken(60));
     }
 
     #[test]

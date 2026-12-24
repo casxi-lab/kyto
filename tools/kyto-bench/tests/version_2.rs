@@ -937,27 +937,51 @@ fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_s
 
 #[test]
 fn a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench() {
-    let unsure = |knobs: &mut Knobs| knobs.injector.unsure = true;
-    let (cold_boot, _, status) = boot("unsure", &pressing(), &instance(), unsure);
-    assert_eq!(
-        (status, end(&cold_boot)),
-        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
-    );
-    let unknown = (Taken::Unknown, Some(UsbState::Configured));
-    assert_eq!(reports(&cold_boot), [unknown]);
-    let said = cold_boot
-        .events
-        .iter()
-        .find_map(|event| match &event.event {
+    type Set = fn(&mut Knobs);
+    // After a bus reset the receipt says how far the board has got since, and
+    // that there was one: the state alone does not show it once the board
+    // recognized the keyboard again.
+    let reset = "a bus reset came before the injector saw the report taken";
+    let other = "the simulated injector cannot tell what the board took";
+    let cases: [(&str, Set, UsbState, &str); 3] = [
+        (
+            "bus-reset",
+            |knobs| knobs.injector.bus_reset = Some(UsbState::Reset),
+            UsbState::Reset,
+            reset,
+        ),
+        (
+            "bus-reset-over",
+            |knobs| knobs.injector.bus_reset = Some(UsbState::Configured),
+            UsbState::Configured,
+            reset,
+        ),
+        (
+            "unsure",
+            |knobs| knobs.injector.unsure = true,
+            UsbState::Configured,
+            other,
+        ),
+    ];
+    for (dir, set, usb, detail) in cases {
+        let (cold_boot, _, status) = boot(dir, &pressing(), &instance(), set);
+        assert_eq!(
+            (status, end(&cold_boot)),
+            (cli::BENCH_FAULT, Some(EndReason::DeviceError)),
+            "{dir}"
+        );
+        assert_eq!(reports(&cold_boot), [(Taken::Unknown, Some(usb))], "{dir}");
+        let mut events = cold_boot.events.iter();
+        let said = events.find_map(|event| match &event.event {
             EventKind::DeviceError { role, detail } => Some((*role, &detail[..])),
             _ => None,
         });
-    let detail = "the simulated injector cannot tell what the board took";
-    assert_eq!(said, Some((Role::Input, detail)));
-    let failed = failures(&cold_boot);
-    for fault in [("step.taken", "0"), ("device.error", "input")] {
-        let expected = (fault.0, fault.1, Outcome::Fault);
-        assert!(failed.contains(&expected), "{expected:?} is in {failed:?}");
+        assert_eq!(said, Some((Role::Input, detail)), "{dir}");
+        let failed = failures(&cold_boot);
+        for (rule, subject) in [("step.taken", "0"), ("device.error", "input")] {
+            let expected = (rule, subject, Outcome::Fault);
+            assert!(failed.contains(&expected), "{expected:?} is in {failed:?}");
+        }
     }
 }
 

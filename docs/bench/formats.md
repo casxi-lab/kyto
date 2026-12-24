@@ -2450,7 +2450,7 @@ it handled each key, and print it on the console when it is asked to.
 | `send` | The text that asks for it, as in a `send` step |
 | `from`, `to` | The markers of its first and its last line |
 | `timeout_ms` | The longest wait for the last line |
-| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks once the steps so far leave no key held, whether or not their reports were taken, and before the next step starts. After a `"hold"`, the run therefore asks before the `expect_region` step that looks for what the key shows |
+| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks once the steps so far leave no key held, whether or not their reports were taken, and before the next step starts. After a `"hold"`, the run therefore asks before the `expect_region` step that looks for what the key shows, and the board may print while it draws. A plan that measures latencies presses, waits for the picture and only then releases |
 
 A run asks once more after the last step when keys were pressed since, whether
 or not one is still held. The first line is the first one of `from` that

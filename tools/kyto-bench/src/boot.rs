@@ -33,8 +33,9 @@ use crate::measure::{Measuring, SamplesFile};
 use crate::record::{self, Capture, Got};
 use crate::screen::Screen;
 
-/// The longest that the run leaves the frames of the display, or a loader,
-/// alone: much less than the time in which a capture device fills up.
+/// The longest that the run leaves the frames of the display alone, or waits
+/// for a loader or an injector without looking for an interrupt: much less
+/// than the time in which a capture device fills up.
 const SLICE: Nanos = Nanos::from_millis(4);
 
 /// The shortest time from one try to take a sample to the next.
@@ -585,11 +586,10 @@ impl<'a> Boot<'a> {
         }
         let limit = sent_at.saturating_add(Nanos::from_millis(inject.taken_within_ms));
         let answer = loop {
-            let wake = self.beside.wake(bench.clock.now());
-            let until = wake.map_or(limit, |wake| wake.min(limit));
+            let until = limit.min(bench.clock.now().saturating_add(SLICE));
             let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
             let now = bench.clock.now();
-            if answer.taken_at.is_some() || now >= limit {
+            if answer.taken_at.is_some() || now >= limit || bench.interrupt.caught() {
                 break answer;
             }
             self.tend(bench, now);

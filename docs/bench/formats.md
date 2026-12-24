@@ -1964,10 +1964,10 @@ of none.
   powered. A device that fails after that is a `device_error`.
 
 Unless a key says otherwise, a new key that ends in `_ms` is 1 ms to one hour,
-and one that ends in `_ns` or `_error_micro` is 0 or more; `x` and `y` are 0
-or more, and a width, a height or a number of columns or rows is 1 to 65535;
-and the names of signals, boot methods, meters, pictures, regions and labels
-are [names](#common-rules), distinct in their list.
+and one that ends in `_ns`, `_error_micro` or `_error_ppm` is 0 or more; `x`
+and `y` are 0 or more, and a width, a height or a number of columns or rows is
+1 to 65535; and the names of signals, boot methods, meters, pictures, regions
+and labels are [names](#common-rules), distinct in their list.
 
 ### Capability names
 
@@ -2258,7 +2258,7 @@ A plan can have `[[pictures]]`, and an entry these keys:
 | `boot_method` | `"network"` | A [boot method](#boot-methods) of the board description |
 | `board_state` | No statement | The levels that the entry needs of [signals](#signals-of-the-board), such as `{ wl_ndisable = "high" }` |
 | `regions` | None | Parts of the display, each `{ name, x, y, width, height }` in pixels of the captured frame, from its top left corner. Only an entry with an `expect_region` step has them. One that is not wholly inside the frame of the instance configuration is an input error |
-| `steps` | As in version 1 | [Three kinds of steps](#steps-of-version-2), up to 1000 of them. Every other list keeps its limit |
+| `steps` | As in version 1 | [Three kinds of steps](#steps-of-version-2), up to 1000 of them. `sends = false` still stands for an entry without any step, of whichever kind. Every other list keeps its limit |
 | `after_failed_step` | `"end"` | `"end"`, a step that failed ends the cold boot, or `"continue"`, the next step follows. The cold boot does not pass either way and is the last of its entry, as in version 1, so a plan that wants its samples from several cold boots gives each an entry of its own |
 | `system_log` | None | How the system under test [prints the record](#the-record-of-the-system-under-test) that it keeps of itself |
 | `measure` | None | [Stretches of the supply](#measuring-the-supply) to measure |
@@ -2296,11 +2296,12 @@ counts from that line. The line is the first one of the marker
 
 - as in version 1, on the first step and on one that follows a `send` step
   with a response;
-- on any other, that starts after the last byte received before the step
-  before it sent its bytes or its first report or, for an `expect_region`
-  step, before it began to wait, or before the report of its key was sent when
-  all the steps from that key to it are `inject` steps. So a line that the
-  board prints before the word that it took the key reaches the host counts.
+- on any other, that starts after the last byte received before the previous
+  step sent its bytes or its first report. When the previous step is an
+  `expect_region` step, that is the last byte received before the previous step
+  began to wait or, when all the steps from the one that pressed its key up to
+  it are `inject` steps, before the report of that key was sent. So a line that
+  the board prints before the word that it took the key reaches the host counts.
 
 A step is done at a time that the receipt holds: a `send` step at the time of
 its response line, an `inject` step when its last report was taken, and an
@@ -2437,7 +2438,7 @@ it handled each key, and print it on the console when it is asked to.
 | `send` | The text that asks for it, as in a `send` step |
 | `from`, `to` | The markers of its first and its last line |
 | `timeout_ms` | The longest wait for the last line |
-| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks before the next one, once the steps so far leave no key held, whether or not their reports were taken |
+| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks once the steps so far leave no key held, whether or not their reports were taken, and before the next step starts. After a `"hold"` that is before an `expect_region` step that looks for what it shows |
 
 A run asks once more after the last step when keys were pressed since, whether
 or not one is still held. The first line is the first one of `from` that
@@ -2493,7 +2494,8 @@ of the receipt of the part before, `null` exactly for part 0; and
 before this one, since a run that was stopped leaves nothing that a later one
 could find. No document holds these values: they come from the options of
 `run`, which reads the receipt of the part before and takes its digest, its
-`id` and its `count` from it. A part whose verdict is `"BENCH FAULT"` is a
+`id` and its `count` from it, and as `index` the one after its own. A part
+whose verdict is `"BENCH FAULT"`, or that a check of its payload refused, is a
 part like any other.
 
 #### Devices in a receipt
@@ -2713,7 +2715,7 @@ role `input` and without a signal that the tool sets:
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
 | `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
 | `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` at the `end` event, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault when the state was still `"unknown"` at the `end` event: until then the device gave no picture at all, not even one of its own |
+| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` when the step's wait ended, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait, and the state when its key was sent counts for it. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault when the state was still `"unknown"` at the end of such a wait, whatever came later: until then the device gave no picture at all, not even one of its own |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |

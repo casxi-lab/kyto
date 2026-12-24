@@ -222,12 +222,12 @@ Other parts of casξ work with kyto's hardware:
   of the design that is chosen and the battery capacity are open too.
   Development uses a stable external supply.
 - **Design tools.** Chosen: KiCad 10.0.9 for electronic design and build123d
-  0.13.0 for mechanical models, with the rules in
+  0.13.0 for mechanical models, with the directory layout and the rules in
   [Contributing](../CONTRIBUTING.md#design-files). Still open, and fixed with
-  the first design file: the directory layout, the Python version, the locked
-  Python dependencies, how the symbol, footprint and 3D model libraries are
-  pinned, the name of the design tool job and whether it is required, and how
-  the checks judge KiCad's board STEP and the 3MF print models.
+  the first design file: the Python version, the locked Python dependencies,
+  how the symbol, footprint and 3D model libraries are pinned, the name of the
+  design tool job and whether it is required, and how the checks judge KiCad's
+  board STEP and the 3MF print models.
 - **Display, input and rendering stack.** krepi's display stack covers RP1 MIPI
   DSI (with RP1 I2C and GPIO control side-channels) and BCM2712 HDMI over the
   HVS, with CPU software rendering and software rotation in kosmo; the screen

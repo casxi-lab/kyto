@@ -32,13 +32,17 @@ first one that fails:
 1. `fmt`, then `clippy` with warnings as errors, then `test`, each first in
    the `xtask` workspace and then in the `tools` workspace;
 2. `docs`: relative links and anchors in the Markdown files;
-3. `design-tools`: a workflow obtains a design tool, and the documentation
+3. `files`: every file lies in a directory that the repository uses, is of a
+   kind that belongs there and holds at most 10 MiB; the paths in KiCad files
+   and the third-party models keep to the rules of the
+   [design files](#design-files);
+4. `design-tools`: a workflow obtains a design tool, and the documentation
    states its version, only as `xtask/design-tools.toml` registers it;
-4. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
+5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
    is the merge base of `origin/main` and `HEAD`;
-5. `workflows`: `.github/workflows/` holds only regular files, and every
+6. `workflows`: `.github/workflows/` holds only regular files, and every
    `.yml` or `.yaml` file there, in any subdirectory, is UTF-8 and one YAML
    document with scalar keys, without anchors, aliases, merge keys, repeated
    keys or characters that YAML parsers read differently. No workflow
@@ -49,9 +53,9 @@ first one that fails:
    `secrets` in an expression, an `if` condition or a key, even inside a
    string literal.
 
-The `docs`, `design-tools` and `workflows` steps read only files that Git
-tracks, so build output and ignored files do not change the result; add a new
-file to the index with `git add` before running the check. The `docs` step
+The `docs`, `files`, `design-tools` and `workflows` steps read only files that
+Git tracks, so build output and ignored files do not change the result; add a
+new file to the index with `git add` before running the check. The `docs` step
 reads Markdown files only; design files and models are not part of it.
 
 `cargo xtask check --receipt <path>` also writes a JSON receipt of the run to
@@ -144,8 +148,24 @@ of that job and whether it is required are set by the same change.
 
 The electronic design tool is KiCad 10.0.9. The mechanical design tool is
 build123d 0.13.0, a Python library that builds parametric solid models in
-code on Open CASCADE. No design file or model exists yet; the rules below
-apply from the first one, and the directory layout is fixed with it.
+code on Open CASCADE. No design file or model exists yet; the directory layout
+and the rules below apply from the first one.
+
+| Directory | What it holds |
+| --- | --- |
+| `electrical/<module>/` | The KiCad project of one electrical module and its bill of materials |
+| `electrical/lib/` | The symbol and footprint libraries that the modules share |
+| `mechanical/dimensions/` | The nominal dimensions that board designs and models share, with their sources |
+| `mechanical/shared/<part>/` | The model of a part that both forms use |
+| `mechanical/landscape/<part>/`, `mechanical/clamshell/<part>/` | The model of a part of one form |
+| `mockups/<form>/<layout>/` | The drawings and records of the mockups of one layout; a layout under comparison is marked as a candidate, and the ones that are not chosen are removed |
+| `bench/<item>/` | The design files of one piece of bench hardware |
+
+The `files` step of the check accepts only these kinds of file there: KiCad's
+sources and library tables, Python programs, Markdown, SVG, CSV and TOML. It
+refuses images other than SVG, PDF files, archives and exports in the whole
+repository. A new directory at the root of the repository, or a new kind of
+design file, is added to `xtask/src/files.rs` by the change that needs it.
 
 - **Tool versions.** Each tool is pinned to one exact version, and
   [`xtask/design-tools.toml`](xtask/design-tools.toml) registers that version
@@ -169,7 +189,11 @@ apply from the first one, and the directory layout is fixed with it.
   as KiCad files: `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`,
   `.kicad_pro` and `.kicad_dru`, and `.kicad_jobset` when output jobs are
   used. `.kicad_prl`, `fp-info-cache` and the `.history` directory are local
-  files, not sources.
+  files, not sources, and are not tracked. A library or a 3D model is named
+  relative to the project, as `${KIPRJMOD}/../lib/...`, or through the variable
+  of one of KiCad's own libraries, such as
+  `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. No KiCad file names a path on
+  one machine or has another file embedded in it.
 - **Models.** Each part (for example the enclosure, the keycaps or a bracket)
   is a build123d model: a Python program (`.py`) that builds the part and its
   assembly. Sources and models are the only design files that are edited by
@@ -204,13 +228,17 @@ apply from the first one, and the directory layout is fixed with it.
   and placement files) are committed. STEP exports, print models and photos
   are attached to the release, and the repository keeps a list of them with
   their file names, sizes, SHA-256 digests and the commit and tool versions
-  they were generated with. No large-file extension is used. Design sources
-  and models are always committed. Creating a release, and ordering boards,
-  parts or prints, are separate authorized actions.
+  they were generated with. No large-file extension is used. Until the first
+  revision is released, the `files` step refuses every such output; the change
+  that releases it fixes where they are kept. Design sources and models are
+  always committed. Creating a release, and ordering boards, parts or prints,
+  are separate authorized actions.
 - **Third-party models.** Reference models from other makers, such as the
-  STEP model of the compute module, are not committed before their licenses
-  are checked; the repository records where they were downloaded from and
-  their SHA-256.
+  STEP model of the compute module, are listed in
+  [`mechanical/third-party-models.toml`](mechanical/third-party-models.toml)
+  with the address they were downloaded from, their SHA-256 and their license.
+  Until a license is checked it is listed as `unchecked`, and the model is not
+  committed.
 - **Shared dimensions.** Board outlines, mounting holes, connector, button
   and port positions, the screen window and the key interface appear in both
   the board design and the models. Both are kept here and are checked against

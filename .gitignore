@@ -1,3 +1,13 @@
 target/
 /artifacts/
 .DS_Store
+
+# Files that the design tools keep for themselves.
+*-backups/
+*.kicad_prl
+*.lck
+*.pyc
+.history/
+.venv/
+__pycache__/
+fp-info-cache

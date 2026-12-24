@@ -17,9 +17,14 @@ rust-version = "1.99"
 # back from one, so the standard-library support of the default feature is
 # left out.
 serde_json = { version = "=1.0.154", default-features = false, features = ["preserve_order"] }
-# The table of the design tools is TOML, parsed from a string into a table,
-# which needs the parser and the serde support; none is written, so the writer
-# and the standard-library support of the default features are left out.
+# A 3D model from another maker is compared with its registered digest.
+# SHA-256 is computed over bytes held in memory, so the allocation and
+# object-identifier support of the default features is left out.
+sha2 = { version = "=0.11.1", default-features = false }
+# The table of the design tools and the register of the third-party models are
+# TOML, parsed from strings into tables, which needs the parser and the serde
+# support; none is written, so the writer and the standard-library support of
+# the default features are left out.
 toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde"] }
 # The workflows step uses the event parser on text that is already UTF-8,
 # so the input-decoding support of the default feature is left out.

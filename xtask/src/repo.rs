@@ -1,8 +1,8 @@
 //! The repository as Git tracks it.
 //!
-//! The docs, design-tools and workflows steps read tracked files only, so a
-//! fresh clone and a working copy with build output or ignored files give the
-//! same result.
+//! The docs, files, design-tools and workflows steps read tracked files only,
+//! so a fresh clone and a working copy with build output or ignored files give
+//! the same result.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -108,6 +108,18 @@ impl Tree {
                 .insert(path.to_string(), Entry::File(content.as_bytes().to_vec()));
         }
         tree
+    }
+
+    /// Adds `entry` at `path`, for tests.
+    #[cfg(test)]
+    pub fn with(mut self, path: &str, entry: Entry) -> Tree {
+        self.entries.insert(path.to_string(), entry);
+        self
+    }
+
+    /// The entry at `path`.
+    pub fn get(&self, path: &str) -> Option<&Entry> {
+        self.entries.get(path)
     }
 
     /// All entries in path order.

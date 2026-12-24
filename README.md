@@ -166,16 +166,17 @@ models in code. The bench tool, written in Rust, is under `tools/`, with the
 design starts, the repository will keep:
 
 - the editable design sources of each electrical module (KiCad schematics and
-  board layouts) and the parametric models and assemblies of each part
-  (build123d programs in Python);
+  board layouts) under `electrical/`, and the parametric models and assemblies
+  of each part (build123d programs in Python) under `mechanical/`;
 - the bill of materials of each design revision, next to its design sources;
 - the text manufacturing outputs of each released revision (Gerber, drill,
   bill of materials and placement files), generated from a committed revision
   and never edited by hand, with its STEP exports and print models attached to
   the release and listed in the repository;
-- measurement, mockup, print and fit-test records, each stating the revision
-  and the board or part it was taken on, with nominal and measured values
-  kept apart;
+- the drawings and records of the paper and size mockups under `mockups/`;
+- measurement, print and fit-test records, each stating the revision and the
+  board or part it was taken on, with nominal and measured values kept apart,
+  as the mockup records do;
 - the design files of the bench hardware under `bench/`.
 
 Electrical results, design rule checks, power-flow results, dimension checks,

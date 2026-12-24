@@ -122,7 +122,8 @@
   only when the log does not show the cause. Before committing, run
   `git diff --check` and `git diff --cached --check` and review the staged
   diff. CI also runs `cargo xtask design`, the checks that run the design
-  tools, KiCad 10.0.9 and build123d 0.13.0, on every KiCad project, as the job
-  `design files` on the hosted `ubuntu-24.04` runner; read its result too, and
-  do not run it locally first. The rules for design files, and what a KiCad
-  project needs to pass, are in `CONTRIBUTING.md`.
+  tools, KiCad 10.0.9 and build123d 0.13.0, on every KiCad project and try the
+  export of a model, as the job `design files` on the hosted `ubuntu-24.04`
+  runner; read its result too, and do not run it locally first. The rules for
+  design files, and what a KiCad project needs to pass, are in
+  `CONTRIBUTING.md`.

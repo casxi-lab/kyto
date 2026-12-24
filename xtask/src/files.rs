@@ -21,12 +21,15 @@
 //!    through the variable of its container image. A footprint names its 3D
 //!    model in the same two ways. A file of a sheet or of a simulation model is
 //!    named relative to the file that names it. No string of a KiCad file is a
-//!    path on one machine, and no KiCad file has another file or an image
-//!    embedded in it.
+//!    path on one machine, except where it is the name of a net or a sheet, and
+//!    no KiCad file has another file or an image embedded in it.
 //! 5. **Third-party models.** A model from another maker is tracked only when
 //!    [`REGISTER`] lists it with its digest and a license that was checked.
 //!    While the license is [`UNCHECKED`], the register holds only where the
 //!    model was downloaded from and the digest of the download.
+//!
+//! The step finds mistakes. It does not find a file whose content is not what
+//! its name says, or an image inside an SVG file.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -79,27 +82,32 @@ const SOURCES: [&str; 12] = [
     "toml",
 ];
 
+/// The lists of a KiCad file whose strings name nets and sheets, which start
+/// with `/` as a path does.
+const NAMES: [&str; 4] = ["add_net", "net", "net_name", "sheetname"];
+
 /// The names of KiCad's library tables.
 const LIBRARY_TABLES: [&str; 2] = ["fp-lib-table", "sym-lib-table"];
 
 /// The kinds of 3D model, tracked only as rule 5 allows.
-const MODELS: [&str; 14] = [
-    "3mf", "amf", "brep", "glb", "gltf", "iges", "igs", "obj", "ply", "step", "stl", "stp", "stpz",
-    "wrl",
+const MODELS: [&str; 17] = [
+    "3mf", "amf", "brep", "dae", "fbx", "glb", "gltf", "iges", "igs", "obj", "ply", "step", "stl",
+    "stp", "stpz", "vrml", "wrl",
 ];
 
 /// The kinds of manufacturing output that nothing else in the repository uses.
 /// KiCad gives Gerber files the extension of their layer unless it is told
 /// otherwise; [`is_inner_layer`] knows those of the inner layers.
-const OUTPUTS: [&str; 18] = [
-    "d356", "drl", "dxf", "gba", "gbl", "gbo", "gbp", "gbr", "gbrjob", "gbs", "gcode", "gko",
-    "gm1", "gta", "gtl", "gto", "gtp", "gts",
+const OUTPUTS: [&str; 19] = [
+    "cvg", "d356", "drl", "dxf", "gba", "gbl", "gbo", "gbp", "gbr", "gbrjob", "gbs", "gcode",
+    "gko", "gm1", "gta", "gtl", "gto", "gtp", "gts",
 ];
 
 /// The kinds of file whose content a text search cannot read.
-const OPAQUE: [&str; 25] = [
-    "7z", "avif", "bmp", "bz2", "dng", "gif", "gz", "heic", "heif", "ico", "jpeg", "jpg", "pdf",
-    "png", "psd", "rar", "svgz", "tar", "tgz", "tif", "tiff", "webp", "xz", "zip", "zst",
+const OPAQUE: [&str; 29] = [
+    "7z", "avif", "bmp", "bz2", "dmg", "dng", "gif", "gz", "heic", "heif", "ico", "jpeg", "jpg",
+    "jxl", "pdf", "png", "psd", "rar", "svgz", "tar", "tbz2", "tgz", "tif", "tiff", "txz", "webp",
+    "xz", "zip", "zst",
 ];
 
 /// The largest tracked file, in bytes.
@@ -188,10 +196,11 @@ fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
-/// The extension of `path` in lower case.
+/// The extension of `path` in lower case. A name that starts with its only dot
+/// has one too, so `.kicad_pcb` is a board.
 fn kind(path: &str) -> Option<String> {
-    let (stem, extension) = file_name(path).rsplit_once('.')?;
-    (!stem.is_empty()).then(|| extension.to_ascii_lowercase())
+    let (_, extension) = file_name(path).rsplit_once('.')?;
+    Some(extension.to_ascii_lowercase())
 }
 
 /// Whether `path` names a file of KiCad.
@@ -251,7 +260,12 @@ fn kind_problem(path: &str, models: &BTreeSet<String>) -> Option<String> {
     let local_directory = path.split('/').any(|part| {
         matches!(part, ".history" | ".venv" | "__pycache__") || part.ends_with("-backups")
     });
-    if local_directory || is(&["kicad_prl", "lck", "pyc"]) || file_name(path) == "fp-info-cache" {
+    let backup = kind.as_deref().is_some_and(|kind| kind.ends_with("-bak"));
+    if local_directory
+        || backup
+        || is(&["kicad_prl", "lck", "pyc"])
+        || file_name(path) == "fp-info-cache"
+    {
         return Some("is a file that a design tool keeps for itself, not a source".to_string());
     }
     if is(&MODELS) {
@@ -264,7 +278,7 @@ fn kind_problem(path: &str, models: &BTreeSet<String>) -> Option<String> {
     }
     if is(&OPAQUE) {
         return Some(
-            "is an image, a PDF file or an archive, which a text search cannot read; draw in SVG"
+            "is an image other than SVG, a PDF file or an archive, which a text search cannot read"
                 .to_string(),
         );
     }
@@ -273,7 +287,12 @@ fn kind_problem(path: &str, models: &BTreeSet<String>) -> Option<String> {
         .iter()
         .any(|source| path.ends_with(&format!(".{source}")))
         || LIBRARY_TABLES.contains(&file_name(path));
-    (in_design(path) && !source).then(|| "is not a kind of design file".to_string())
+    (in_design(path) && !source).then(|| {
+        format!(
+            "is not a kind of design file; a design directory holds library tables and .{} files",
+            SOURCES.join(", .")
+        )
+    })
 }
 
 /// Whether `kind` is the extension that KiCad gives the Gerber file of an inner
@@ -327,7 +346,7 @@ fn check_kicad_file(tree: &Tree, path: &str, text: &str, problems: &mut Vec<Stri
     }
 }
 
-/// Every path on one machine among the strings of a project file.
+/// Every path that leaves the repository among the strings of a project file.
 fn check_json(path: &str, json: &Json, problems: &mut Vec<String>) {
     // The names of nets and sheets, which start with `/`, are only in these
     // two settings.
@@ -335,8 +354,15 @@ fn check_json(path: &str, json: &Json, problems: &mut Vec<String>) {
     let mut open = vec![(json, false)];
     while let Some((value, in_names)) = open.pop() {
         match value {
-            Json::String(text) if is_local(text) || (!in_names && is_absolute(text)) => {
+            Json::String(_) if in_names => {}
+            Json::String(text) if is_absolute(text) => {
                 problems.push(format!("{path}: names a path on one machine: `{text}`"));
+            }
+            // KiCad keeps the places of the last exports.
+            Json::String(text) if text.starts_with("../") && leaves(path, text) => {
+                problems.push(format!(
+                    "{path}: names a path outside the repository: `{text}`"
+                ));
             }
             Json::Array(items) => open.extend(items.iter().map(|item| (item, in_names))),
             Json::Object(entries) => open.extend(
@@ -349,42 +375,46 @@ fn check_json(path: &str, json: &Json, problems: &mut Vec<String>) {
     }
 }
 
-/// What is wrong with one element of a KiCad file, apart from the elements
-/// inside it.
+/// What is wrong with one list of a KiCad file, apart from the lists inside it.
 fn node_problem(tree: &Tree, path: &str, node: &Node) -> Option<String> {
-    if let Some(text) = node.text() {
-        return is_local(text).then(|| format!("names a path on one machine: `{text}`"));
-    }
+    let name = node.name().unwrap_or_default();
     let argument = node.argument();
-    match node.name()? {
+    let holds = |name: &str| node.items().iter().any(|item| item.name() == Some(name));
+    let problem = match name {
         "uri" if LIBRARY_TABLES.contains(&file_name(path)) => {
             library_problem(tree, path, argument.unwrap_or_default())
         }
         "model" if matches!(kind(path).as_deref(), Some("kicad_pcb" | "kicad_mod")) => {
-            model_problem(path, argument.unwrap_or_default())
+            model_problem(tree, path, argument.unwrap_or_default())
         }
-        "embedded_files" if node.items().iter().any(|item| item.name() == Some("file")) => {
-            Some("has another file embedded in it".to_string())
-        }
-        "image" if node.items().iter().any(|item| item.name() == Some("data")) => {
-            Some("has an image embedded in it".to_string())
-        }
+        "embedded_files" if holds("file") => Some("has another file embedded in it".to_string()),
+        "image" if holds("data") => Some("has an image embedded in it".to_string()),
         "outputdirectory" | "sheetfile" => relative_problem(path, argument?),
         "property" if matches!(argument, Some("Sheetfile" | "Sim.Library")) => {
             relative_problem(path, node.items().get(2)?.text()?)
         }
+        "property" if argument == Some("Sheetname") => return None,
+        name if NAMES.contains(&name) => return None,
         _ => None,
-    }
+    };
+    problem.or_else(|| {
+        node.items()
+            .iter()
+            .filter_map(Node::text)
+            .find(|text| is_local(text))
+            .map(|text| format!("names a path on one machine: `{text}`"))
+    })
 }
 
 /// Whether `text` starts like a path on one machine.
 fn is_local(text: &str) -> bool {
     let drive =
         matches!(text.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
-    let below_root = text
-        .strip_prefix('/')
-        .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(first, _)| LOCAL_ROOTS.contains(&first));
+    let below_root = text.starts_with('/')
+        && text
+            .trim_start_matches('/')
+            .split_once('/')
+            .is_some_and(|(first, _)| LOCAL_ROOTS.contains(&first));
     drive || below_root || LOCAL_STARTS.iter().any(|start| text.starts_with(start))
 }
 
@@ -393,14 +423,36 @@ fn is_absolute(text: &str) -> bool {
     is_local(text) || text.starts_with(['/', '\\'])
 }
 
+/// Whether `target`, relative to the file at `path`, lies outside the
+/// repository.
+fn leaves(path: &str, target: &str) -> bool {
+    repo::join(repo::parent(path), target).is_none()
+}
+
 /// What is wrong with the path `target`, relative to the file at `path`.
 fn relative_problem(path: &str, target: &str) -> Option<String> {
-    if is_absolute(target) {
-        return Some(format!("names a path that is not relative: `{target}`"));
+    if below_variable(target, "KICAD10_SYMBOL_DIR").is_some() {
+        return None;
     }
-    repo::join(repo::parent(path), target)
-        .is_none()
-        .then(|| format!("names a path outside the repository: `{target}`"))
+    let relative = below_project(target).unwrap_or(target);
+    let problem = if is_absolute(target) {
+        "a path that is not relative"
+    } else if relative.contains('$') {
+        "a path through a variable"
+    } else if leaves(path, relative) {
+        "a path outside the repository"
+    } else {
+        return None;
+    };
+    Some(format!("names {problem}: `{target}`"))
+}
+
+/// The rest of `target` after `${KIPRJMOD}/`, when it holds neither another
+/// variable nor a backslash.
+fn below_project(target: &str) -> Option<&str> {
+    target
+        .strip_prefix("${KIPRJMOD}/")
+        .filter(|rest| !rest.is_empty() && !rest.contains(['$', '\\']))
 }
 
 /// The rest of `target` after the variable `name`, when it stays below the
@@ -408,8 +460,10 @@ fn relative_problem(path: &str, target: &str) -> Option<String> {
 fn below_variable<'a>(target: &'a str, name: &str) -> Option<&'a str> {
     let rest = target.strip_prefix(&format!("${{{name}}}/"))?;
     let stays = rest
-        .split(['/', '\\'])
-        .all(|part| !matches!(part, "" | "." | ".."));
+        .strip_suffix('/')
+        .unwrap_or(rest)
+        .split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['$', '\\']));
     stays.then_some(rest)
 }
 
@@ -423,34 +477,40 @@ fn library_problem(tree: &Tree, path: &str, uri: &str) -> Option<String> {
     if below_variable(uri, variable).is_some() {
         return None;
     }
-    let Some(rest) = uri.strip_prefix("${KIPRJMOD}/") else {
+    let Some(rest) = below_project(uri) else {
         return Some(format!(
-            "names the library `{uri}`; a library starts with `${{KIPRJMOD}}/` or `${{{variable}}}/`"
+            "names the library `{uri}`; a library lies at a plain path below `${{KIPRJMOD}}/` or `${{{variable}}}/`"
         ));
     };
-    match repo::join(repo::parent(path), rest) {
-        None => Some(format!("the library `{uri}` lies outside the repository")),
-        Some(target) if tree.exists(&target) => None,
-        Some(target) => Some(format!(
-            "the library `{uri}` is {target}, which is not tracked"
-        )),
-    }
+    tracked_problem(tree, path, rest).map(|problem| format!("the library `{uri}` {problem}"))
 }
 
 /// What is wrong with the 3D model `target` that a footprint in the file at
 /// `path` names. The variable of the project stands for the directory of the
 /// board that uses the footprint, so only a board tells where the model lies.
-fn model_problem(path: &str, target: &str) -> Option<String> {
+fn model_problem(tree: &Tree, path: &str, target: &str) -> Option<String> {
     if below_variable(target, "KICAD10_3DMODEL_DIR").is_some() {
         return None;
     }
-    let Some(rest) = target.strip_prefix("${KIPRJMOD}/") else {
+    let Some(rest) = below_project(target) else {
         return Some(format!(
-            "names the 3D model `{target}`; a model starts with `${{KIPRJMOD}}/` or `${{KICAD10_3DMODEL_DIR}}/`"
+            "names the 3D model `{target}`; a model lies at a plain path below `${{KIPRJMOD}}/` or `${{KICAD10_3DMODEL_DIR}}/`"
         ));
     };
-    let outside = path.ends_with(".kicad_pcb") && repo::join(repo::parent(path), rest).is_none();
-    outside.then(|| format!("the 3D model `{target}` lies outside the repository"))
+    if kind(path).as_deref() != Some("kicad_pcb") {
+        return None;
+    }
+    tracked_problem(tree, path, rest).map(|problem| format!("the 3D model `{target}` {problem}"))
+}
+
+/// Why the repository does not hold `target`, relative to the file at `path`,
+/// if it does not.
+fn tracked_problem(tree: &Tree, path: &str, target: &str) -> Option<String> {
+    match repo::join(repo::parent(path), target) {
+        None => Some("lies outside the repository".to_string()),
+        Some(target) if tree.exists(&target) => None,
+        Some(target) => Some(format!("is {target}, which is not tracked")),
+    }
 }
 
 /// The third-party models that are tracked as rule 5 allows, and every problem
@@ -514,13 +574,17 @@ fn register_file(tree: &Tree, entry: &Table) -> Result<Option<String>, String> {
     for key in ["name", "maker", "revision"] {
         fields.required(key)?;
     }
-    if !fields.required("url")?.starts_with("https://") {
+    if !is_https(&fields.required("url")?) {
         return Err("`url` is not an https address".to_string());
     }
     if !is_sha256(&fields.required("sha256")?) {
         return Err("`sha256` is not a SHA-256 digest".to_string());
     }
-    if fields.required("license")?.eq_ignore_ascii_case(UNCHECKED) {
+    if fields
+        .required("license")?
+        .trim()
+        .eq_ignore_ascii_case(UNCHECKED)
+    {
         return match fields.finish() {
             Ok(()) => Ok(None),
             Err(problem) => Err(format!(
@@ -528,7 +592,7 @@ fn register_file(tree: &Tree, entry: &Table) -> Result<Option<String>, String> {
             )),
         };
     }
-    if !fields.required("license-source")?.starts_with("https://") {
+    if !is_https(&fields.required("license-source")?) {
         return Err("`license-source` is not an https address".to_string());
     }
     let Some(file) = fields.optional("file") else {
@@ -536,6 +600,10 @@ fn register_file(tree: &Tree, entry: &Table) -> Result<Option<String>, String> {
     };
     let digest = fields.required("file-sha256")?;
     fields.finish()?;
+    let model = kind(&file).is_some_and(|kind| MODELS.contains(&kind.as_str()));
+    if !in_design(&file) || !model {
+        return Err(format!("`{file}` is not a 3D model in a design directory"));
+    }
     let Some(Entry::File(bytes)) = tree.get(&file) else {
         return Err(format!("`{file}` is not a tracked regular file"));
     };
@@ -543,6 +611,13 @@ fn register_file(tree: &Tree, entry: &Table) -> Result<Option<String>, String> {
         return Err(format!("`file-sha256` is not the digest of `{file}`"));
     }
     Ok(Some(file))
+}
+
+/// Whether `address` is an https address with a host.
+fn is_https(address: &str) -> bool {
+    address
+        .strip_prefix("https://")
+        .is_some_and(|rest| !rest.starts_with('/') && !rest.is_empty())
 }
 
 /// The SHA-256 digest of `bytes` in lower-case hexadecimal.
@@ -575,9 +650,11 @@ mod tests {
     #[test]
     fn a_design_with_its_library_passes() {
         let symbols = "(sym_lib_table\n  (version 7)\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.kicad_sym\") (options \"\") (descr \"\"))\n  (lib (name \"Device\") (type \"KiCad\") (uri \"${KICAD10_SYMBOL_DIR}/Device.kicad_sym\") (options \"\") (descr \"\"))\n)\n";
-        let footprints = "(fp_lib_table\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.pretty\") (options \"\") (descr \"\"))\n  (lib (name \"Resistor_SMD\") (type \"KiCad\") (uri \"${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty\") (options \"\") (descr \"\"))\n)\n";
-        let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"\")))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/KEY_ROW\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part.step\"))\n)\n";
-        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/USB_*\"}]}}";
+        let footprints = "(fp_lib_table\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.pretty\") (options \"\") (descr \"\"))\n  (lib (name \"Resistor_SMD\") (type \"KiCad\") (uri \"${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty/\") (options \"\") (descr \"\"))\n)\n";
+        let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"\")))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetname \"/home/keys/\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/home/KEY_ROW\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part/part.step\"))\n)\n";
+        let part = "electrical/lib/part/part.step";
+        let models = register("MIT", &format!("{SOURCE}{}", copy_at(part, "solid")));
+        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
         assert_eq!(
             problems(&[
                 ("README.md", ""),
@@ -593,6 +670,8 @@ mod tests {
                 ("electrical/board/fp-lib-table", footprints),
                 ("electrical/board/sym-lib-table", symbols),
                 ("electrical/lib/own.kicad_sym", "(kicad_symbol_lib)"),
+                (part, "solid"),
+                (REGISTER, &models),
                 (
                     "electrical/lib/own.pretty/part.kicad_mod",
                     "(footprint \"part\" (model \"${KIPRJMOD}/../lib/part.step\"))"
@@ -645,6 +724,7 @@ mod tests {
         for path in [
             "board.kicad_pcb",
             "docs/board.kicad_pcb",
+            "docs/.kicad_pcb",
             "tools/sym-lib-table",
         ] {
             assert_one(path, "", "is a KiCad file outside the design directories");
@@ -694,6 +774,7 @@ mod tests {
             "electrical/board/.history/a.md",
             "electrical/board/board-backups/a.md",
             "electrical/board/~board.kicad_pcb.lck",
+            "electrical/board/board.kicad_pcb-bak",
             "mechanical/shared/__pycache__/a.md",
         ] {
             assert_one(path, "", "is a file that a design tool keeps for itself");
@@ -721,6 +802,7 @@ mod tests {
             "mockups/landscape/a/a.png",
             "docs/a.pdf",
             "docs/photo.avif",
+            "docs/.png",
             "tools/a.zip",
             "tools/a.tgz",
         ] {
@@ -784,6 +866,12 @@ mod tests {
                 "names the library",
             ),
             (
+                "${KICAD10_SYMBOL_DIR}/${OWN}/own.kicad_sym",
+                "names the library",
+            ),
+            ("${KIPRJMOD}/${OWN}/own.kicad_sym", "names the library"),
+            ("${KIPRJMOD}/", "names the library"),
+            (
                 "${KIPRJMOD}/../../../own.kicad_sym",
                 "lies outside the repository",
             ),
@@ -812,14 +900,27 @@ mod tests {
             "kicad-embed://part.step",
             "${KICAD9_3DMODEL_DIR}/part.step",
             "${KICAD10_3DMODEL_DIR}/../part.step",
+            "${KIPRJMOD}/..\\\\part.step",
+            "${KIPRJMOD}/${HOME}/part.step",
         ] {
             assert_one(footprint, &part(model), ":2: names the 3D model");
         }
-        assert_one(
-            "electrical/board/board.kicad_pcb",
-            &part("${KIPRJMOD}/../../../part.step"),
-            ":2: the 3D model `${KIPRJMOD}/../../../part.step` lies outside the repository",
-        );
+        for (model, problem) in [
+            (
+                "${KIPRJMOD}/../../../part.step",
+                "lies outside the repository",
+            ),
+            (
+                "${KIPRJMOD}/../lib/part.step",
+                "is electrical/lib/part.step, which is not tracked",
+            ),
+        ] {
+            assert_one(
+                "electrical/board/board.kicad_pcb",
+                &part(model),
+                &format!(":2: the 3D model `{model}` {problem}"),
+            );
+        }
     }
 
     #[test]
@@ -901,8 +1002,18 @@ mod tests {
             ),
             (
                 "electrical/board/board.kicad_pro",
-                "{\"net_settings\": {\"a\": \"/home/someone\"}}",
-                "names a path on one machine: `/home/someone`",
+                "{\"pcbnew\": {\"last_paths\": {\"step\": \"../../../a/board.step\"}}}",
+                "names a path outside the repository: `../../../a/board.step`",
+            ),
+            (
+                "electrical/board/.kicad_pcb",
+                "(kicad_pcb (gr_text \"//home/someone/board\"))",
+                "names a path on one machine: `//home/someone/board`",
+            ),
+            (
+                "electrical/board/board.kicad_pcb",
+                "(kicad_pcb (setup (pcbplotparams (outputdirectory \"${OUT}/plots\"))))",
+                "names a path through a variable: `${OUT}/plots`",
             ),
             (
                 "electrical/lib/own.pretty/part.kicad_mod",
@@ -941,12 +1052,17 @@ mod tests {
         )
     }
 
-    /// The lines that name [`MODEL`] with the content `content`.
-    fn copy(content: &str) -> String {
+    /// The lines that name the copy at `path` with the content `content`.
+    fn copy_at(path: &str, content: &str) -> String {
         format!(
-            "file = \"{MODEL}\"\nfile-sha256 = \"{}\"\n",
+            "file = \"{path}\"\nfile-sha256 = \"{}\"\n",
             sha256(content.as_bytes())
         )
+    }
+
+    /// The lines that name [`MODEL`] with the content `content`.
+    fn copy(content: &str) -> String {
+        copy_at(MODEL, content)
     }
 
     const SOURCE: &str = "license-source = \"https://example.org/license\"\n";
@@ -962,7 +1078,7 @@ mod tests {
         for text in [
             register("MIT", SOURCE),
             register(UNCHECKED, ""),
-            register("Unchecked", ""),
+            register(" Unchecked ", ""),
         ] {
             assert_eq!(problems(&[(REGISTER, &text)]), Vec::<String>::new());
         }
@@ -1010,6 +1126,14 @@ mod tests {
             (
                 register(UNCHECKED, "").replace("https://", "http://"),
                 "`url` is not an https address",
+            ),
+            (
+                register("MIT", "license-source = \"https://\"\n"),
+                "`license-source` is not an https address",
+            ),
+            (
+                valid.replace(MODEL, "tools/module.step"),
+                "`tools/module.step` is not a 3D model in a design directory",
             ),
             (
                 register(UNCHECKED, "").replace(&digest, "0"),

@@ -1,11 +1,12 @@
 # Contributing
 
 kyto is newly initialized. It has no design files or models of the device
-yet. Its Cargo workspaces are the repository tasks in `xtask/` and the bench
+yet. Its Cargo workspaces are the repository tasks in `xtask/`, the bench
 tool in `tools/`, which runs [run plans](docs/bench/formats.md#run-plans) on a
 bench of the devices that it has drivers for and on simulated devices, and
-writes their receipts. Before proposing a change, enable the commit message
-hook once and run these commands from the repository root:
+writes their receipts, and the [firmware](#firmware) of the microcontrollers
+in `firmware/`. Before proposing a change, enable the commit message hook once
+and run these commands from the repository root:
 
 ```sh
 git config --local core.hooksPath .githooks
@@ -23,29 +24,38 @@ after a `$`, and `cargo xtask check` runs all the steps.
 
 ## Building and checking
 
-The Rust toolchain is pinned in `rust-toolchain.toml`, and rustup installs it
-on first use. The repository tasks in `xtask/`, run as `cargo xtask`, and the
-bench tool in `tools/` are Cargo workspaces of their own, each with its own
-`Cargo.lock`. `cargo xtask check` runs these steps in order and stops at the
-first one that fails:
+The Rust toolchain is pinned in `rust-toolchain.toml`, with the two targets
+of the firmware, and rustup installs it on first use. The repository tasks in
+`xtask/`, run as `cargo xtask`, the bench tool in `tools/` and the firmware in
+`firmware/` are Cargo workspaces of their own, each with its own `Cargo.lock`.
+`cargo xtask check` runs these steps in order and stops at the first one that
+fails:
 
-1. `fmt`, then `clippy` with warnings as errors, then `test`, each first in
-   the `xtask` workspace and then in the `tools` workspace;
-2. `docs`: relative links and anchors in the Markdown files;
-3. `files`: every file lies in a directory that the repository uses, is of a
+1. `fmt`, in the `xtask`, `tools` and `firmware` workspaces in this order;
+2. `crates`: the packages that Cargo resolves for the firmware are those of
+   `firmware/allowed-crates.toml`, which also lists the parts of Rust's own
+   library; the texts of their licenses are there; and no text file of the
+   firmware that the compiler could read as code holds a word that leads to the
+   one-time programmable memory of the RP2350, as [Firmware](#firmware)
+   describes;
+3. `clippy` with warnings as errors in the three workspaces and once more on
+   each image for its chip, because on the host its program is empty; then
+   `test` in the three workspaces;
+4. `docs`: relative links and anchors in the Markdown files;
+5. `files`: every file lies in a directory that the repository uses, is of a
    kind that belongs there and holds at most 10 MiB; the paths in KiCad files
    and the third-party models keep to the rules of the
    [design files](#design-files);
-4. `design-tools`: a workflow obtains a design tool, and `README.md`,
+6. `design-tools`: a workflow obtains a design tool, and `README.md`,
    `AGENTS.md`, `docs/scope.md` and this page state its version, only as
    `xtask/design-tools.toml` registers it; they name another release by its
    series, such as `KiCad 9`. The locked Python packages in
    `xtask/design/requirements.txt` hold the same version of build123d;
-5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
+7. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
    is the merge base of `origin/main` and `HEAD`;
-6. `workflows`: `.github/workflows/` holds only regular files, and every
+8. `workflows`: `.github/workflows/` holds only regular files, and every
    `.yml` or `.yaml` file there, in any subdirectory, is UTF-8 and one YAML
    document with scalar keys, without anchors, aliases, merge keys, repeated
    keys or characters that YAML parsers read differently. No workflow
@@ -54,12 +64,18 @@ first one that fails:
    workflow that runs on `pull_request`, no job requests write access and
    nothing outside `on`, neither the workflow `env` nor any job, names
    `secrets` in an expression, an `if` condition or a key, even inside a
-   string literal.
+   string literal;
+9. `firmware`: two builds of every image of the firmware, in two directories,
+   give the same files, byte for byte. The step writes them with a manifest of
+   their digests and the texts of the licenses to `artifacts/firmware/`, which
+   Git ignores.
 
 The `docs`, `files`, `design-tools` and `workflows` steps read only files that
-Git tracks, so build output and ignored files do not change the result; add a
-new file to the index with `git add` before running the check. The `docs` step
-reads Markdown files only; design files and models are not part of it.
+Git tracks, so build output and ignored files do not change the result. So does
+the `crates` step for the list of the packages, the license texts in `firmware/`
+and the words, and the `firmware` step for its second build. Add a new file to
+the index with `git add` before running the check. The `docs` step reads
+Markdown files only; design files and models are not part of it.
 
 `cargo xtask check --receipt <path>` also writes a JSON receipt of the run to
 `<path>`, whether the check passes or fails. It records, in this order, the
@@ -81,7 +97,8 @@ for the head commit of every pull request to `main` and for every push to
 `main`. It sets `CHECK_BASE` to the base commit of the pull request or to the
 commit before the push, installs the toolchain of `rust-toolchain.toml` with
 rustup, and uploads the receipt as the artifact
-`check-receipt-<commit>-<attempt>`.
+`check-receipt-<commit>-<attempt>`. When every step passed, it also uploads
+`artifacts/firmware/` as the artifact `firmware-<commit>-<attempt>`.
 
 In the `tools` workspace, Clippy reads `tools/clippy.toml`, which bans
 sleeping and reading the system clock, since every time and wait of a run
@@ -327,6 +344,120 @@ is added to `xtask/src/files.rs` by the change that needs it.
   timing that krepi's drivers use are stated in the design documentation of
   each module. The thermal design that krepi's temperature thresholds depend
   on is documented with the enclosure.
+
+## Firmware
+
+The firmware of the microcontrollers is a Cargo workspace under `firmware/`,
+written in Rust on the [Embassy](https://embassy.dev) libraries. Each image is
+a member of the workspace:
+
+| Directory | Image |
+| --- | --- |
+| [`firmware/injector/`](firmware/injector) | The key injector of the bench, for the RP2350 of a Raspberry Pi Pico 2. So far it only starts the chip and feeds the watchdog; it has no USB code |
+
+**No image may be written to a board yet.** The check for code that writes the
+one-time programmable memory of the RP2350 reads only our own sources so far,
+not the images. The manifest of the images says so too, in `for_boards` and
+`why_not`.
+
+- **Code for the chip.** On the host, the program of an image is empty and its
+  dependencies are left out, so the format, Clippy and test steps cover the
+  workspace on any machine. Unsafe code is denied. Only the package of an image
+  may lift that, for the modules of its board support that it names, with the
+  reason beside it, and every place has a `SAFETY` comment. Code that writes
+  registers names the section of the datasheet, or the line of the library,
+  that it relies on. An image holds the start of the chip, its watchdog and the
+  access to its peripherals. What the device does with them, in which order,
+  within which time and what it refuses, is decided in a package without unsafe
+  code that is tested on the host.
+- **Packages.** They come only from crates.io, in exact versions.
+  [`firmware/allowed-crates.toml`](firmware/allowed-crates.toml) lists every
+  package that Cargo resolves, with its version, its features, the license
+  that kyto takes it under and whether its code can become part of an image;
+  the `crates` step compares the list with Cargo's. A package in an image is
+  under the MIT License, the Apache License 2.0 or the BSD 3-Clause License, and
+  MIT is taken where it is offered; one that only runs during the build may
+  also be under the Unicode License 3.0. A change of the list is reviewed like
+  code.
+- **Rust's own library.** Every image also links `core` and `compiler_builtins`,
+  which Cargo does not name, so the list has them apart. `core` is under the MIT
+  License, with tables of characters under the Unicode License 3.0;
+  `compiler_builtins` is under the MIT License and the Apache License 2.0 with
+  the LLVM exception. Their texts are in `firmware/licenses/`, for the version
+  of Rust that the list names; a change of `rust-toolchain.toml` takes them
+  again.
+- **Other people's sources.** Before taking a file from another project, to
+  copy or only to read, look up the license that its repository states. Do not
+  read sources under a license of the GPL family, such as the AGPL, or without
+  a stated license, and do not use existing keyboard firmware.
+- **One-time programmable memory.** The firmware, the checks and the bench tool
+  never write that of the RP2350, and no image turns on secure boot. The
+  libraries hold functions and registers that could, so the `crates` step
+  refuses a file of the firmware that holds one of their names, except in its
+  documents, license texts, lock file and package list. The names were taken
+  from the sources of the pinned versions; a change of version takes them again.
+  The `firmware` step refuses an image whose header for the boot ROM says more
+  than the kind of the program, since a version in it can make the boot ROM
+  write this memory. Both find a slip. They cannot show that an image is unable
+  to write it.
+- **Two equal builds.** The `firmware` step builds every image in the working
+  copy and in a copy of the tracked files in another directory. The ELF files,
+  the UF2 files and the flat images, from the start of the flash to the end that
+  the linker script gives, with zeros in the gaps, must be equal and must not
+  name a directory of the machine.
+
+### Images for boards
+
+These rules apply from the first image that may be written to a board.
+
+- **Only images that CI built.** An image from a local build is never written to
+  a board. Whoever writes one needs the authorization for it, which is given
+  outside this repository and names the image by its digest.
+  - What a run on a board is to prove needs the files of a run of the check on
+    `main`.
+  - To look for a fault, the files of a run on the head of a pull request will
+    do, when its branch is one of this repository. What is seen with them is an
+    observation, never evidence.
+  - When the image on `main` after the merge has the same digest, the
+    authorization still holds and the image counts as that of `main`. What was
+    measured before the merge stays an observation, and is measured again when
+    evidence is needed.
+- **Two digests.** `manifest.json` gives several SHA-256 digests for each image.
+  That of the UF2 file, `uf2.sha256`, is compared after the download and before
+  anything is written. That of the flat image, `image.sha256`, is the one that
+  the authorization names. An image that may be written to a board reports it
+  over its serial port when it starts, and the report is compared with it after
+  the writing.
+- **Before writing.** Download the files of a run by its number:
+
+  ```sh
+  gh run download <run> --repo casxi-lab/kyto \
+    --name firmware-<commit>-<attempt> --dir <directory>
+  cd <directory>
+  shasum -a 256 injector.uf2
+  ```
+
+  Then check that `manifest.json` has `for_boards` and `clean` as `true` and the
+  `commit` and `run` that were asked for, that its `image.sha256` is the one in
+  the authorization, and that the digest printed is its `uf2.sha256`. The
+  receipt of the same run, in the artifact `check-receipt-<commit>-<attempt>`,
+  holds both digests too. The log does not: the digest that it shows is that of
+  the archive that was uploaded. Where there is no `shasum`, `sha256sum` prints
+  the same.
+- **The record of a writing** holds the number of the run, the commit, the name
+  of the file and both digests.
+- **A copy of every image that was written.** GitHub deletes the files of a run
+  after 90 days. Before that, copy all of them, with the manifest and the
+  licenses, to a place outside this repository.
+
+The files of a run are:
+
+| File | What it holds |
+| --- | --- |
+| `<image>.uf2` | What is copied to the drive that the boot ROM of the chip shows |
+| `<image>.elf` | The linked program with its symbols |
+| `manifest.json` | The commit, the run, the compiler, whether the images may be written to a board, and for each image its chip, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
+| `licenses.txt` | The license, with its text, of the parts of Rust's own library that every image links and of every package that an image can hold |
 
 ## Measurements and records
 
@@ -678,13 +809,15 @@ documents, comments and tests may use them.
 ## License
 
 kyto uses two licenses, chosen by path. Every file under `tools/`, `xtask/`,
-`.githooks/`, `.github/` and `.cargo/`, and `rust-toolchain.toml`, is
-released under the [MIT License](LICENSE-MIT); the bench tool is under
-`tools/`. Every other file, including the design files, models, bills of
-materials, manufacturing outputs, exports, print models, the bench hardware
-under `bench/`, the measurement, mockup and fit-test records, the README and
-the other documentation, is released under the CERN Open Hardware Licence
-Version 2 – Permissive ([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
+`firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
+`rust-toolchain.toml`, is released under the [MIT License](LICENSE-MIT); the
+bench tool is under `tools/`. The license texts of other projects in
+`firmware/licenses/` are theirs. Every other file, including the design files,
+models, bills of materials, manufacturing outputs, exports, print models, the
+bench hardware under `bench/`, the measurement, mockup and fit-test records,
+the README and the other documentation, is released under the CERN Open
+Hardware Licence Version 2 – Permissive
+([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
 
 The copyright holders are the casξ Authors, listed in [AUTHORS](AUTHORS).
 Contributions are accepted under the license of the path they are made in.

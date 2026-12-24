@@ -46,13 +46,14 @@ use crate::repo::{self, Entry, Tree};
 use crate::sexpr::{self, Node};
 
 /// The directories at the root of the repository.
-pub const DIRECTORIES: [&str; 10] = [
+pub const DIRECTORIES: [&str; 11] = [
     ".cargo",
     ".githooks",
     ".github",
     "bench",
     "docs",
     "electrical",
+    "firmware",
     "mechanical",
     "mockups",
     "tools",

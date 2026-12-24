@@ -338,7 +338,8 @@ pub fn cold_boot_checks(
     let off_missing = off_confirmed_at(confirmation, events).is_none();
     let failure = off_missing.then(|| unconfirmed("off", confirmation.off_timeout_ms));
     checks.push(fault("power.off_unconfirmed", "off", failure));
-    let disorder = disorder(events).map(|index| format!("event {index} is out of order"));
+    let disorder = disorder(events, &needs.released);
+    let disorder = disorder.map(|index| format!("event {index} is out of order"));
     checks.push(fault("power.order", "events", disorder));
     // Output while the supply was off contradicts the off confirmation.
     let on_at = on.map(|on| events[on].at_ns);
@@ -365,12 +366,23 @@ pub fn device_errors(events: &[Event]) -> impl Iterator<Item = Check> + '_ {
 /// comes before an event of an earlier phase. The phases are, in order: the
 /// signals set, the capture ready and the console ready; the power on; the
 /// readings after it; the injector connected; the payload handed over USB; the
-/// signals released; the sends and what the other steps do; the end; the
-/// injector disconnected; the power off and the readings after it; the
-/// console closed. The other events can come in any phase.
-fn disorder(events: &[Event]) -> Option<usize> {
-    let (mut phase, mut last, mut state) = (0, (0, 0), None);
+/// signals of `released` set to their levels; the sends and what the other
+/// steps do; the end; the injector disconnected; the power off and the
+/// readings after it; the console closed. No other signal is set after the
+/// power on. The other events can come in any phase.
+fn disorder(events: &[Event], released: &[(String, Level)]) -> Option<usize> {
+    let (mut phase, mut last, mut state, mut loaded) = (0, (0, 0), None, false);
     events.iter().position(|event| {
+        let misplaced = match &event.event {
+            EventKind::SetSignal { signal, level } => {
+                let mut released = released.iter();
+                let due = loaded && released.any(|(name, other)| (name, other) == (signal, level));
+                state.is_some() && !due
+            }
+            _ => false,
+        };
+        let complete = UsbLoad::Complete;
+        loaded |= event.event == EventKind::UsbLoad { result: complete };
         let next = match (&event.event, command(event).or(state)) {
             (EventKind::ConsoleReady {} | EventKind::CaptureReady {}, _)
             | (EventKind::SetSignal { .. }, None) => 0,
@@ -392,7 +404,8 @@ fn disorder(events: &[Event]) -> Option<usize> {
             _ => phase,
         };
         state = command(event).or(state);
-        let out = next < phase || event.at_ns < last.0 || event.received < last.1;
+        let back = event.at_ns < last.0 || event.received < last.1;
+        let out = misplaced || next < phase || back;
         (phase, last) = (next, (event.at_ns, event.received));
         out
     })

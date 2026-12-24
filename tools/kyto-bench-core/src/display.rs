@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::instance::{CaptureParameters, Parameters};
 use crate::plan::{Entry, MAX_PICTURE_PIXELS, Picture, Region};
 use crate::power::nanos;
-use crate::progress::Outcome;
+use crate::progress::{Outcome, taken_in_time};
 use crate::receipt::{Base64, Event, EventKind, KeyAction, SignalSeen, Unmet};
 use crate::region::{Brightness, Reading, cut};
 use crate::steps::{Comparison, Method, RegionStep, key_of};
@@ -160,15 +160,16 @@ impl<'a> Shown<'a> {
         })
     }
 
-    /// When the key that `step` presses was sent, and when the board took it.
+    /// When the key that `step` presses was sent, and when the board took it,
+    /// if it did in time.
     fn pressed(&self, step: usize) -> Option<(u64, Option<u64>)> {
+        let inject = self.entry.steps().get(step)?.inject()?;
         self.events.iter().find_map(|event| match event.event {
             EventKind::Inject {
                 step: pressing,
                 action: KeyAction::Press,
-                taken_at_ns,
                 ..
-            } if pressing == step => Some((event.at_ns, taken_at_ns)),
+            } if pressing == step => Some((event.at_ns, taken_in_time(event, inject))),
             _ => None,
         })
     }
@@ -206,9 +207,9 @@ impl<'a> Shown<'a> {
     }
 
     /// The looks that `step` can have taken: its baseline, which came by the
-    /// time its key was sent, and, unless it failed at once, those that began
-    /// from then on or, without a key, from its start on, until its time was
-    /// over or the cold boot ended.
+    /// time its key was sent, and, unless it failed at once, those all of
+    /// whose frames came from then on or, without a key, from its start on,
+    /// until its time was over or the cold boot ended.
     fn looks(&self, step: usize) -> (Option<&'a Look>, Vec<&'a Look>) {
         let key = key_of(self.entry.steps(), step);
         let from = match key {
@@ -227,7 +228,8 @@ impl<'a> Shown<'a> {
         let baseline = baseline.filter(|look| look.last.at_ns <= from);
         let looked = !self.fails_at_once(step, baseline);
         let after = after.into_iter();
-        let after = after.filter(|look| looked && (from..=until).contains(&look.first.at_ns));
+        let after =
+            after.filter(|look| looked && from <= look.first.at_ns && look.last.at_ns <= until);
         (baseline, after.collect())
     }
 

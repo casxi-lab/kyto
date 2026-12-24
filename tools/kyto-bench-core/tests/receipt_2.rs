@@ -480,6 +480,14 @@ fn breaks(script: &Script, rule: &str, subject: &str, outcome: Outcome) {
     assert_eq!(rejudge(&read).as_ref(), Ok(&receipt));
 }
 
+/// What does not pass once `receipt`, which was changed after it was judged,
+/// is read and judged again.
+#[track_caller]
+fn failures_again(receipt: &Receipt) -> Vec<(String, String, Outcome)> {
+    let read = Receipt::parse(receipt.render().as_bytes()).unwrap();
+    failures(&rejudge(&read).unwrap())
+}
+
 fn is(kind: fn(&EventKind) -> bool) -> impl Fn(&Act) -> bool {
     move |act| matches!(act, Act::Event(event) if kind(event))
 }
@@ -625,6 +633,16 @@ fn the_bench_must_be_ready_and_stay_connected() {
         )
     };
     breaks(&gone(released), rule.0, rule.1, fault);
+    // After the power on it is set for its release alone, once the payload was
+    // handed over.
+    let mut again = passing();
+    let at = again.iter().position(|(_, act)| is(released)(act)).unwrap();
+    again.insert(at + 1, (2565, signal(Level::Low)));
+    breaks(&again, "power.order", "events", fault);
+    let mut before = passing();
+    before.swap(at - 1, at);
+    (before[at - 1].0, before[at].0) = (2550, 2560);
+    breaks(&before, "power.order", "events", fault);
     // One that is set less than the off interval after the off.
     let mut early = passing();
     early[0].0 = 2200;
@@ -741,6 +759,12 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
     breaks(&with(Taken::No, configured), rule.0, rule.1, Outcome::Fail);
     breaks(&with(Taken::No, None), rule.0, rule.1, Outcome::Fail);
     breaks(&with(Taken::No, detached), rule.0, rule.1, Outcome::Fault);
+    let mut both = passing();
+    let sent = both.iter_mut().find(|(_, act)| of_step(4)(act)).unwrap();
+    if let Act::Event(EventKind::Inject { usb, .. }) = &mut sent.1 {
+        *usb = detached;
+    }
+    breaks(&both, rule.0, rule.1, Outcome::Fault);
     // The injector failed before it said whether the board took it.
     let mut unknown = with(Taken::Unknown, configured);
     let at = unknown.iter().position(|(_, act)| of_step(4)(act)).unwrap();
@@ -757,13 +781,49 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
         assert_eq!(found.contains(&expected), fails, "{taken}: {found:?}");
     }
     breaks(&edited(of_step(4), |_| None), rule.0, rule.1, Outcome::Fail);
-    // A hold has two reports.
+    // A hold has two reports, 500 ms apart or more.
     breaks(
         &edited(of_step(5), |_| None),
         "step.taken",
         "5",
         Outcome::Fail,
     );
+    let mut short = passing();
+    let release = short.iter_mut().rfind(|(_, act)| of_step(5)(act)).unwrap();
+    assert_eq!(release.0, 2771 + 500);
+    release.0 -= 1;
+    breaks(&short, "step.taken", "5", Outcome::Fail);
+}
+
+/// The display goes by the same word as `step.taken`: a key that the board
+/// took too late is one that it did not take.
+#[test]
+fn a_key_that_was_taken_too_late_gives_no_latency() {
+    let old = [(2870, Act::Frame(OLD)), (2904, Act::Frame(NEW))];
+    let mut missing = old.to_vec();
+    missing.insert(1, (2887, Act::Missed));
+    for frames in [&old[..], &missing[..]] {
+        let mut script = shown(frames);
+        for (at, act) in &mut script {
+            if of_step(2)(act) {
+                *act = report(2, KeyAction::Press, Some((0x07, 0x1E)), 2845);
+            } else if matches!(act, Act::Event(EventKind::AwaitRegion { step: 3 })) {
+                *at = 2845;
+            }
+        }
+        script.sort_by_key(|(at, _)| *at);
+        let receipt = receipt(&script);
+        let found = failures(&receipt).into_iter();
+        let found: Vec<_> = found.map(|(rule, subject, _)| (rule, subject)).collect();
+        let expected = [("step.taken", "2"), ("step.latency", "3")];
+        assert_eq!(
+            found,
+            expected.map(|(rule, step)| (rule.to_string(), step.to_string()))
+        );
+        assert_eq!(receipt.verdict, Some(Verdict::Fail));
+        let steps = &receipt.entries[0].cold_boots[0].observations.steps;
+        assert_eq!(steps[3].region.as_ref().unwrap().latency, None);
+    }
 }
 
 /// The script whose frames after the key are `frames`, each at its time, in
@@ -933,6 +993,8 @@ fn a_step_that_started_before_it_could_does_not_pass() {
     assert_eq!(moved(&awaits(1), 2705), early("step.region 1"));
     assert_eq!(moved(&of_step(2), 2733), early("step.taken 2"));
     assert_eq!(moved(&of_step(2), 2734), []);
+    // The key is released while the picture that it gave had not come.
+    assert_eq!(moved(&of_step(4), 2767), early("step.taken 4"));
     // The release of the hold was taken at 3275, and the line came at 3280.
     assert_eq!(moved(&awaits(6), 3274), early("step.region 6"));
     assert_eq!(moved(&of_step(7), 3279), early("step.taken 7"));
@@ -959,6 +1021,45 @@ fn a_step_that_started_before_it_could_does_not_pass() {
     assert_eq!(untaken(95), ["step.taken 2", "step.latency 3"]);
     let expected = ["step.taken 2", "step.region 3", "step.latency 3"];
     assert_eq!(untaken(94), expected);
+
+    // Too early is a failure of the step, also where frames are missing.
+    let frames = [
+        (2751, Act::Frame(OLD)),
+        (2752, Act::Missed),
+        (2768, Act::Frame(NEW)),
+    ];
+    let region = |at: u64| {
+        let mut script = shown(&frames);
+        let step = script.iter_mut().find(|(_, act)| awaits(3)(act)).unwrap();
+        step.0 = at;
+        script.sort_by_key(|(at, _)| *at);
+        let mut found = failures(&receipt(&script)).into_iter();
+        let found = found.find(|(rule, subject, _)| rule == "step.region" && subject == "3");
+        found.unwrap().2
+    };
+    assert_eq!(
+        (region(2744), region(2745)),
+        (Outcome::Fail, Outcome::Fault)
+    );
+
+    // A line was read once its end was: step 7 waits for the second `ready`,
+    // which came in two chunks, and step 1 for the response of step 0.
+    let mut split = receipt(&passing());
+    let record = boot(&mut split);
+    let chunks = &mut record.serial.index;
+    let ready = chunks.iter().position(|[_, at]| *at == 3280 * MS).unwrap();
+    let [start, at] = chunks[ready];
+    chunks.insert(ready + 1, [start + 3, at]);
+    assert_eq!(failures_again(&split), []);
+    let fails = |rule: &str, step: &str| [(rule.to_string(), step.to_string(), Outcome::Fail)];
+    let edit = |receipt: &Receipt, position: usize, received: u64| {
+        let mut receipt = receipt.clone();
+        boot(&mut receipt).events[position].received = received;
+        failures_again(&receipt)
+    };
+    assert_eq!(edit(&split, RELEASE, start + 3), fails("step.taken", "7"));
+    let sent = split.entries[0].cold_boots[0].events[SEND].received;
+    assert_eq!(edit(&split, SEND + 1, sent), fails("step.region", "1"));
 }
 
 /// What the steps look at has its limit: 16 MiB of pixels, for which each
@@ -1239,7 +1340,8 @@ fn the_record_of_the_system_under_test_is_whole_and_covers_every_key() {
     breaks(&edited(last, |_| None), rule.0, rule.1, rule.2);
     let asked = |event: &EventKind| matches!(event, EventKind::LogRequest { .. });
     breaks(&edited(is(asked), |_| None), rule.0, rule.1, rule.2);
-    // A key pressed after the only request.
+    // A key pressed after the only request, in a cold boot that ended before
+    // the next one.
     let mut early = passing();
     let at = early.iter().position(|(_, act)| is(asked)(act)).unwrap();
     let (_, mut request) = early.remove(at);
@@ -1248,7 +1350,14 @@ fn the_record_of_the_system_under_test_is_whole_and_covers_every_key() {
     }
     let hold = early.iter().position(|(_, act)| of_step(5)(act)).unwrap();
     early.insert(hold, (2770, request));
-    breaks(&early, rule.0, rule.1, rule.2);
+    let awaits = |act: &Act| matches!(act, Act::Event(EventKind::AwaitRegion { step: 6 }));
+    early.retain(|(_, act)| !awaits(act) && !of_step(7)(act));
+    let every = plan_text().replace("every_presses = 50", "every_presses = 1");
+    let found = failures_again(&planned(&early, &every));
+    assert!(
+        found.contains(&(rule.0.into(), rule.1.into(), rule.2)),
+        "{found:?}"
+    );
     // A run asks after so many presses, once no key is held, and at the end.
     let ask = |every: u32| {
         let to = format!("every_presses = {every}");
@@ -1280,10 +1389,12 @@ fn shows(receipt: &mut Receipt) -> &mut Display {
     boot(receipt).display.as_mut().unwrap()
 }
 
-/// The places of the send, of the press of the hold, before its release, and
-/// of the request for the record among the events of [`passing`].
+/// The places of the send, of the press of the hold, before its release, of
+/// the last release and, after it, of the request for the record among the
+/// events of [`passing`].
 const SEND: usize = 11;
 const HOLD: usize = 16;
+const RELEASE: usize = 19;
 const REQUEST: usize = 20;
 
 #[test]
@@ -1345,6 +1456,10 @@ fn reading_checks_what_ties_the_new_keys_together() {
         (at("measurements/1/from_ns"), |r| {
             boot(r).measurements[1].from_ns = Some(2701 * MS)
         }),
+        // A marker of a line that the console output does not have is none.
+        (at("measurements/1/from_ns"), |r| {
+            boot(r).observations.markers[1].line = u64::MAX
+        }),
         // A lost sample is more than the plan allows, so there is no mean.
         (at("measurements/0/voltage"), |r| {
             let seen = &mut boot(r).measurements[0];
@@ -1381,6 +1496,15 @@ fn reading_checks_what_ties_the_new_keys_together() {
             shows(r).looks[0].last.sequence += 1
         }),
         (at("display"), |r| shows(r).frames = 3),
+        // Only the last look of a step holds pixels, and a frame comes only
+        // with a signal.
+        (at("display/looks/2"), |r| {
+            shows(r).looks[2].pixels_base64 = Some(Base64(field(OLD)))
+        }),
+        (at("display/frames"), |r| {
+            let state = SignalSeen::Lost;
+            boot(r).events[10].event = EventKind::DisplaySignal { state }
+        }),
         // The tool sets a signal through a device, no instrument has the name
         // of the role that a meter can name, and a kind is a name.
         ("/bench/devices".into(), |r| {
@@ -1403,6 +1527,12 @@ fn reading_checks_what_ties_the_new_keys_together() {
         }),
         (at("observations"), |r| {
             boot(r).observations.steps[2].inject_events = vec![0]
+        }),
+        (at("observations"), |r| {
+            boot(r).observations.steps[2].inject_events = vec![HOLD]
+        }),
+        (at("observations"), |r| {
+            boot(r).observations.steps[7].inject_events = vec![REQUEST]
         }),
         (at("observations"), |r| {
             boot(r).observations.steps[0].step = 8
@@ -1434,12 +1564,56 @@ fn reading_checks_what_ties_the_new_keys_together() {
             boot(r).events[HOLD + 1].event = press
         }),
         (at("events/14"), |r| boot(r).events[14].received = 0),
+        // The texts are those of the plan, and a run asks for the record after
+        // the steps that it says.
+        (at("events/11"), |r| {
+            if let EventKind::Send { bytes_base64, .. } = &mut boot(r).events[SEND].event {
+                bytes_base64.0.pop();
+            }
+        }),
+        (at("events/20"), |r| {
+            if let EventKind::LogRequest { bytes_base64, .. } = &mut boot(r).events[REQUEST].event {
+                bytes_base64.0.pop();
+            }
+        }),
+        (at("events/20"), |r| {
+            let plan = plan_text().replace("every_presses = 50", "every_presses = 1");
+            r.inputs.run_plan = text(&plan)
+        }),
+        (at("events"), |r| {
+            let plan = plan_text().replace("every_presses = 50", "every_presses = 1");
+            r.inputs.run_plan = text(&plan);
+            boot(r).observations.system_logs = Some(Vec::new());
+            boot(r).events.remove(REQUEST);
+        }),
+        // A second hand-over of the payload, a signal that a hand sets, and a
+        // report that the board took after the end.
+        (at("events/9"), |r| {
+            let result = UsbLoad::NoBoard;
+            boot(r).events[9].event = EventKind::UsbLoad { result }
+        }),
+        ("/entries".into(), |r| {
+            let (signal, level) = ("radio".into(), Level::High);
+            boot(r).events[0].event = EventKind::SetSignal { signal, level }
+        }),
+        (at("events/19"), |r| {
+            if let EventKind::Inject { taken_at_ns, .. } = &mut boot(r).events[RELEASE].event {
+                *taken_at_ns = Some(3310 * MS + 1)
+            }
+        }),
         // An injector that confirmed gave its starts and its clock, and a
         // report is unknown only when it failed.
         ("/entries".into(), |r| {
             r.start.events[0].event = EventKind::Detach {
                 confirmed: true,
                 starts: None,
+                injector_ns: Some(5),
+            }
+        }),
+        ("/entries".into(), |r| {
+            r.start.events[0].event = EventKind::Detach {
+                confirmed: true,
+                starts: Some(1),
                 injector_ns: None,
             }
         }),
@@ -1468,9 +1642,23 @@ fn reading_checks_what_ties_the_new_keys_together() {
         r.bench.devices.retain(|device| device.kind != "none");
         boot(r).events[3].event = EventKind::DeviceError { role, detail };
     };
-    let mut receipt = receipt(&passing());
-    failed(&mut receipt);
-    assert!(Receipt::parse(receipt.render().as_bytes()).is_ok());
+    let mut changed = receipt(&passing());
+    failed(&mut changed);
+    assert!(Receipt::parse(changed.render().as_bytes()).is_ok());
+    // A region of more than 262144 pixels holds none.
+    let plan = plan_text();
+    let code = "{ name = \"code\", x = 0, y = 0, width = 64, height = 32 }";
+    assert_eq!(plan.matches(code).count(), 1);
+    let whole = "{ name = \"code\", x = 0, y = 0, width = 640, height = 480 }";
+    let mut large = planned(&passing(), &plan.replace(code, whole));
+    assert!(Receipt::parse(large.render().as_bytes()).is_ok());
+    let look = &mut shows(&mut large).looks[0];
+    assert_eq!(look.pixels_base64, None);
+    look.pixels_base64 = Some(Base64(frame(NEW)));
+    let read = Receipt::parse(large.render().as_bytes());
+    assert!(
+        matches!(read, Err(ReceiptError::Invalid { at: found, .. }) if found == at("display/looks/0"))
+    );
 }
 
 /// Reading takes the looks as they are recorded; a step does not pass by one
@@ -1511,6 +1699,16 @@ fn a_look_that_a_step_never_took_does_not_pass_it() {
             "{at}: {found:?}"
         );
     }
+    // So does a stretch that goes on after the time is over.
+    let lasts = |until: u64| {
+        failed(&|r| {
+            let look = &mut shows(r).looks[3];
+            look.last.sequence += 1;
+            (look.last.at_ns, look.frames) = (until * MS, 2);
+        })
+    };
+    assert_eq!(lasts(3245), []);
+    assert!(lasts(3246).contains(&fails("step.region", 3)));
 }
 
 #[test]

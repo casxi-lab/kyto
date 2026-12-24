@@ -178,13 +178,14 @@ send inside a chunk.
 line that the board began before the send and that is therefore no response,
 and of a send in an entry that declares none; receipts of both versions whose
 send came before its trigger line, or without one, and one with a second send
-of a step, which counts for nothing; a run on simulated devices whose response
-has no LF; a run on a console that holds a line that came after the trigger
-line but before the send, which is no response; a receipt whose send, the
-first of its cold boot or a second one, was moved inside a chunk, which
-reading refuses at that send; a fuzz test in which the steps that the record
-of a run gives are those that the rules give from its lines and sends; and a
-fuzz test that moves the first send of each written receipt inside a chunk.
+of a step, which counts for nothing, and which reading refuses in version 2; a
+run on simulated devices whose response has no LF; a run on a console that
+holds a line that came after the trigger line but before the send, which is no
+response; a receipt whose send, the first of its cold boot or a second one,
+was moved inside a chunk, which reading refuses at that send; a fuzz test in
+which the steps that the record of a run gives are those that the rules give
+from its lines and sends; and a fuzz test that moves the first send of each
+written receipt inside a chunk.
 
 ### VERD-R10
 
@@ -262,19 +263,22 @@ bench fault was given the events or cold boots of that entry fails.
 **Every key is taken in time, and the record that the system under test keeps
 is whole.** `step.taken` does not pass for an `inject` step that did not
 start, or did before it could, or has a report that was not sent, or not taken
-within `taken_within_ms`. It is a failure of the board only when the injector
-was connected and said that the board did not take the report; when the
-injector failed or was not connected, it is a fault of the bench.
+within `taken_within_ms`, or that released a held key before its `hold_ms` had
+passed. It is a failure of the board only when the injector was connected and
+said that the board did not take the report; when the injector failed or was
+not connected, it is a fault of the bench.
 `system_log.incomplete` fails when the last line of a copy of the record did
 not come in time, or when a key was pressed after the last request.
 
 **Evidence.** Receipts of version 2 built in code: reports not taken with the
 keyboard configured, in an unknown state and detached, one of which the
-injector lost track; one taken in the last millisecond of its time, one a
-millisecond later and one before it was sent; a step without its report and a
-hold with one of its two; a key that was sent before the step before it was
-done, before its wait was over or before its line; and a record without its
-last line, without a request, and with a key pressed after the only request.
+injector lost track, and one taken while it was detached; one taken in the
+last millisecond of its time, one a millisecond later and one before it was
+sent; a step without its report, a hold with one of its two and one released a
+millisecond early; a key that was sent before the step before it was done,
+before its wait was over, before its line or in the middle of it; and a record
+without its last line, without a request, and with a key pressed after the
+only request.
 
 ### VERD-R14
 
@@ -296,12 +300,12 @@ reached the limit of its looks.
 the baseline, never, too late, after a lost signal and before the key was
 taken, with and without the latency of the bench; a step that did not start
 and one that started too early; frames that a step does not look at, before
-its start, after its time and after the end; missing frames on either side of
-the instant from which the frame before them is known to be later than the
-key, and after a key that was not taken; a latency at its limit and a
-millisecond above it, with and without missing frames; a cold boot that ended
-at its limit of looks; and steps whose regions fit in that limit and, with one
-step more, do not.
+its start, after its time and after the end, alone or at the end of a stretch;
+missing frames on either side of the instant from which the frame before them
+is known to be later than the key, and after a key that was not taken or taken
+too late; a latency at its limit and a millisecond above it, with and without
+missing frames; a cold boot that ended at its limit of looks; and steps whose
+regions fit in that limit and, with one step more, do not.
 
 ## Payload digests and the tool's revision
 
@@ -495,21 +499,22 @@ without a switch and without a power command.
 
 ### POWER-R03
 
-**A fault of the bench makes the verdict `BENCH FAULT`, never `PASS` and
-never `FAIL`.** A console that is not ready, a power on or power off that
-readings do not confirm, a step that starts within the off interval, events
-out of order, console output before the power on, and an error of a device
-are faults. So are, on a bench of version 2, a capture device that is not
-ready, a signal of the board that the tool did not set to the level that the
-entry needs, an injector whose keyboard was not connected or disconnected as
-it should be, a display whose signal was never locked or whose frames
-stopped while it was, and a capture device that had given no picture at all
-when a step stopped waiting for one. A signal that an earlier cold boot of the
-run had, and this one never, is a failure of the board instead, unless that
-last case holds. A cold boot or an entry with a fault is `BENCH FAULT`, and so
-is the run, whatever the other checks give; the checks of the board and its
-payload are still made and recorded, and the failures that they record in
-such a cold boot do not make it `FAIL`.
+**A fault of the bench makes the verdict `BENCH FAULT`, never `PASS` and never
+`FAIL`.** A console that is not ready, a power on or power off that readings
+do not confirm, a step that starts within the off interval, events out of
+order, console output before the power on, and an error of a device are
+faults. So are, on a bench of version 2, a capture device that is not ready, a
+signal of the board that the tool did not set to the level that the entry
+needs or set again after the power on, but for its release after a boot over
+USB, an injector whose keyboard was not connected or disconnected as it should
+be, a display whose signal was never locked or whose frames stopped while it
+was, and a capture device that had given no picture at all when a step stopped
+waiting for one. A signal that an earlier cold boot of the run had, and this
+one never, is a failure of the board instead, unless that last case holds. A
+cold boot or an entry with a fault is `BENCH FAULT`, and so is the run,
+whatever the other checks give; the checks of the board and its payload are
+still made and recorded, and the failures that they record in such a cold boot
+do not make it `FAIL`.
 
 **Evidence.** Unit tests of each fault and of a cold boot whose console
 output came while the supply was off, which is `BENCH FAULT` while its end
@@ -518,8 +523,9 @@ confirmed, which is `BENCH FAULT` with the exit status 3 and no verdict
 `FAIL` although checks of the board fail, whose power off after a passing
 cold boot is not confirmed, which is `BENCH FAULT` with the exit status 3
 and leaves the next entry `NOT RUN`, or whose power device fails. Receipts
-of version 2 built in code, one for each fault of its devices, and one whose
-second cold boot has no signal after the first had it.
+of version 2 built in code, one for each fault of its devices, signals set
+after the power on among them, and one whose second cold boot has no signal
+after the first had it.
 
 ### POWER-R04
 

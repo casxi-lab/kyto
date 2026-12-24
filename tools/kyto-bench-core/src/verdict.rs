@@ -22,7 +22,7 @@ use crate::receipt::{
     Receipt, Taken, Unmet, UsbLoad, UsbState, Verdict,
 };
 use crate::records::SystemLogSeen;
-use crate::steps::{Action, InjectStep, SendStep, Step};
+use crate::steps::{Action, InjectStep, Keys, SendStep, Step};
 
 /// What the rules of a cold boot read: its context and its record.
 #[derive(Clone, Copy, Debug)]
@@ -153,7 +153,8 @@ impl Judging<'_> {
 
     /// The position among the lines of the line that starts at `offset`.
     fn line(&self, offset: u64) -> Option<usize> {
-        self.lines.iter().position(|line| line.offset == offset)
+        let found = self.lines.binary_search_by_key(&offset, |line| line.offset);
+        found.ok()
     }
 
     /// When the capture of the cold boot ended, and why.
@@ -316,7 +317,7 @@ impl Judging<'_> {
                     self.either("step.taken", &subject, unmet);
                 }
                 Action::ExpectRegion(expect) => {
-                    let unmet = shown.region_failure(number).or_else(early);
+                    let unmet = early().or_else(|| shown.region_failure(number));
                     self.either("step.region", &subject, unmet);
                     if expect.max_latency_ns.is_some() {
                         self.either("step.latency", &subject, shown.latency_failure(number));
@@ -343,9 +344,10 @@ impl Judging<'_> {
         }
     }
 
-    /// Why the board did not take every report of `inject` in time, or `None`
-    /// when it did. It is a fault of the bench when nothing tells whether it did
-    /// or the keyboard was not connected.
+    /// Why `inject` did not do all of its part, or `None` when the board took
+    /// every report of it in time, the release of a hold no earlier than it
+    /// was due. It is a fault of the bench when nothing tells whether the board
+    /// took one or the keyboard was not connected.
     fn untaken(&self, inject: &InjectStep, seen: Option<&StepSeen>) -> Option<Unmet> {
         let Some(seen) = seen else {
             return Some(Unmet::failed("it did not start"));
@@ -362,14 +364,21 @@ impl Judging<'_> {
         if any(|taken, _| *taken == Taken::Unknown) {
             return Some(Unmet::faulted("nothing tells whether the board took it"));
         }
-        if any(|taken, usb| *taken == Taken::No && *usb == Some(UsbState::Detached)) {
+        if any(|_, usb| *usb == Some(UsbState::Detached)) {
             return Some(Unmet::faulted("the keyboard was not connected"));
         }
         let taken = |report: &&Event| taken_in_time(report, inject).is_some();
         if !reports.iter().all(taken) {
             return Some(Unmet::failed("the board did not take a report in time"));
         }
-        (reports.len() < inject.reports()).then(|| Unmet::failed("a report was not sent"))
+        if reports.len() < inject.reports() {
+            return Some(Unmet::failed("a report was not sent"));
+        }
+        let (Keys::Hold { ms, .. }, [press, .., release]) = (inject.keys, &reports[..]) else {
+            return None;
+        };
+        let held = release.at_ns.saturating_sub(press.at_ns) >= nanos(ms);
+        (!held).then(|| Unmet::failed("the key was released before its hold_ms had passed"))
     }
 
     /// `system_log.incomplete`, for an entry that asks for the record that

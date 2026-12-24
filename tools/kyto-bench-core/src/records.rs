@@ -313,7 +313,9 @@ pub fn stretch<'a>(
         None => at(|event| command(event) == Some(Command::On)),
         Some(first) => first.map(|first| first.at_ns),
     };
-    let after = first.flatten().map_or(0, |first| first.line + 1);
+    let after = first
+        .flatten()
+        .map_or(0, |first| first.line.saturating_add(1));
     let to = from.and_then(|_| match &measure.to {
         None => at(|event| matches!(event.event, EventKind::End { .. })),
         Some(name) => line(name, after).map(|line| line.at_ns),

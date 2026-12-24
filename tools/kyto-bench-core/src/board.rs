@@ -536,6 +536,8 @@ impl Builder {
             check! {
                 &at => variant.field.field.kind() == Kind::Text, TEXT_FIELD;
                 &at => is_known(&variant.value), KNOWN;
+                &at => variant.field.field.takes(&variant.value),
+                    format!("{} is no value of {}", variant.value, variant.field);
                 &at => !raw.variants[..index].iter().any(same),
                     "the field and value are listed twice";
             }
@@ -771,6 +773,8 @@ impl Builder {
                 &at => bound.field.field.kind() == Kind::Text, TEXT_FIELD;
                 &at => !bound.any_of.is_empty(), "the bound lists at least one value";
                 &at => bound.any_of.iter().all(|value| is_known(value)), KNOWN;
+                &at => bound.any_of.iter().all(|value| bound.field.field.takes(value)),
+                    format!("a value is no value of {}", bound.field);
                 &at => bound.any_of.iter().all(|value| seen.insert(value.to_ascii_lowercase())),
                     "the values differ ignoring ASCII case";
             }

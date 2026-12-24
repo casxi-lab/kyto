@@ -89,7 +89,7 @@ fn a_set_with_every_new_key_is_read_and_fits_together() {
         (usb.delivery, usb.mode.as_deref(), &usb.release[..]),
         (DeliveryMethod::Usb, None, &["usb_boot".to_string()][..])
     );
-    assert_eq!(board.identity.len(), Field::ALL.len() + 5);
+    assert_eq!(board.identity.len(), Field::ALL.len() + 4);
     assert_eq!(parameters.board_state[0].set_by, SetBy::Tool);
     assert_eq!(parameters.meters.len(), 2);
     let capture = parameters.capture.as_ref().unwrap();
@@ -423,12 +423,30 @@ fn a_board_description_that_breaks_a_rule_is_refused() {
             ),
         ],
     );
-    taken(
+    let bound = |value: &str| {
+        format!(
+            "[[sources]]\nid = \"s\"\ntitle = \"t\"\nurl = \"https://example.com/\"\nversion = \"1\"\n\n\
+             [min_bootloader]\n[[min_bootloader.bounds]]\nfield = \"antenna\"\n\
+             any_of = [\"{value}\"]\nat_least = \"2026/01/01\"\nsource = \"s\"\n"
+        )
+    };
+    refused(
         BOARD,
         &[(
-            "field = \"soc_stepping\"\nvalue = \"A\"",
-            "field = \"storage.emmc\"\nvalue = \"absent\"",
+            "[min_bootloader]\n",
+            &bound("internal"),
+            "no value of antenna",
         )],
+    );
+    taken(
+        BOARD,
+        &[
+            (
+                "field = \"soc_stepping\"\nvalue = \"A\"",
+                "field = \"storage.emmc\"\nvalue = \"absent\"",
+            ),
+            ("[min_bootloader]\n", &bound("external")),
+        ],
     );
 }
 
@@ -515,11 +533,6 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
                 "stated = \"low\"",
                 "stated = \"high\"",
                 "ties write_protect to the other level",
-            ),
-            (
-                "boot_control = { kind = \"simulated\", model = \"simulated\" }\n",
-                "",
-                "boot_control",
             ),
             (
                 "device = \"core-rail\"",
@@ -612,16 +625,6 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
                 "input.link_timeout_ms",
             ),
             (
-                "input = { kind = \"simulated\", model = \"simulated\", firmware = { version = \"0.1.0\", sha256 = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\" } }\n",
-                "",
-                "go together",
-            ),
-            (
-                "capture = { kind = \"simulated\", model = \"simulated\" }\n",
-                "",
-                "go together",
-            ),
-            (
                 "firmware = { version = \"simulated 1\" }",
                 "firmware = { version = \"\" }",
                 "a line of text",
@@ -667,6 +670,30 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
             ("taken_error_ns = 2000000", "taken_error_ns = 0"),
         ],
     );
+}
+
+#[test]
+fn a_role_goes_with_its_parameters_and_its_settings() {
+    let input = "input = { kind = \"simulated\", model = \"simulated\", firmware = { version = \"0.1.0\", sha256 = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\" } }\n";
+    let bind = "[local.input]\nbind = { by = \"usb_serial\", value = \"SYN-INPUT-0001\" }\n";
+    let capture = "capture = { kind = \"simulated\", model = \"simulated\" }\n";
+    let port = "[local.capture]\nbind = { by = \"usb_port\", value = \"01100000\" }\n";
+    let relay = "boot_control = { kind = \"simulated\", model = \"simulated\" }\n";
+    let channel = "[local.boot_control]\nchannel = 2\nbind = { by = \"usb_serial\", value = \"SYN-RELAY-0001\" }\n";
+    for (device, settings, message) in [
+        (input, bind, "[input] and the role input go together"),
+        (capture, port, "[capture] and the role capture go together"),
+        (relay, channel, "only with the role boot_control"),
+    ] {
+        let without = edited(INSTANCE, device, "");
+        let error = Instance::parse(&without).unwrap_err().to_string();
+        assert!(
+            error.contains("not the settings table of a device"),
+            "{error}"
+        );
+        let error = Instance::parse(&edited(&without, settings, "")).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
 }
 
 #[test]
@@ -833,6 +860,11 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
                 "since is no label",
             ),
             (
+                &format!("  {release},\n"),
+                "  { inject = \"release\", usage = 0x1E, label = \"up\", taken_within_ms = 100 },\n  { expect_region = \"field\", method = \"tolerance\", picture = \"field-one\", max_channel_difference = 8, max_outliers_ppm = 5000, timeout_ms = 1000, since = \"up\" },\n",
+                "since is no label",
+            ),
+            (
                 "max_latency_ns = 100000000",
                 "since = \"none\", max_latency_ns = 100000000",
                 "a latency needs a key",
@@ -898,6 +930,11 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
     taken(
         PLAN,
         &[
+            // A key that was held can be pressed again.
+            (
+                &format!("{{ {hold} }},\n"),
+                &format!("{{ {hold} }},\n  {{ {hold} }},\n"),
+            ),
             (", every_presses = 50", ""),
             ("after_failed_step = \"continue\"\n", ""),
             (

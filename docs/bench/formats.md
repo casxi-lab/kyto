@@ -1987,8 +1987,10 @@ says so.
 
 ### Board descriptions of version 2
 
-The description of the Raspberry Pi 5 needs none of the new keys and stays a
-document of version 1. A description of version 2 can have these keys
+A compute module on a carrier is one type of board, with one description that
+covers both; the same module on another type of carrier is another type of
+board. The description of the Raspberry Pi 5 needs none of the new keys and
+stays a document of version 1. A description of version 2 can have these keys
 besides those of version 1:
 
 | Key | Content |
@@ -2096,9 +2098,10 @@ variants, bounds and the ways of reading a text field can name them; for
 `firmware_log` and `firmware_version` do not read them. In a receipt,
 `fields` lists the new fields after the ten, in the order of this table.
 
-The version of the module's EEPROM, its manufacturing version and the
-revision code and stepping of the board stay in the fields that version 1 has
-for them. The levels of the board's signals, such as the write protection of
+For a compute module on a carrier, the ten fields of version 1 describe the
+module: `pcb_version` is the revision of the module's PCB, and the versions
+of its EEPROM and its manufacture are in the fields that version 1 has for
+them. The levels of the board's signals, such as the write protection of
 its EEPROM, are no part of its identity: a jumper changes them, so the
 instance configuration [gives them](#levels-of-the-signals). A serial number
 is never recorded.

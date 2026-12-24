@@ -456,6 +456,14 @@ impl Comparison {
         }
     }
 
+    /// The name of the picture that the region is compared with, if any.
+    pub fn picture(&self) -> Option<&str> {
+        match self {
+            Comparison::Tolerance { picture, .. } => Some(picture),
+            _ => None,
+        }
+    }
+
     /// Checks the keys of the method for `region`.
     fn check(&self, region: &Region, pictures: &[Picture]) -> Result<(), &'static str> {
         match self {

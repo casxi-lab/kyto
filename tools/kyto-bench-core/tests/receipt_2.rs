@@ -10,7 +10,7 @@ use kyto_bench_core::capability;
 use kyto_bench_core::digest::Sha256;
 use kyto_bench_core::display::{Display, Watcher};
 use kyto_bench_core::evidence;
-use kyto_bench_core::instance::{Instance, Quantity, Role};
+use kyto_bench_core::instance::{Instance, InstanceValue, Quantity, Role};
 use kyto_bench_core::names::{GenerationName, PayloadName};
 use kyto_bench_core::observe::Observations;
 use kyto_bench_core::plan::RunPlan;
@@ -23,7 +23,8 @@ use kyto_bench_core::receipt::{
     Tool, UsbLoad, UsbState, Verdict,
 };
 use kyto_bench_core::records::{
-    Capabilities, DeviceRecord, Measurement, PictureRecord, Series, Statistics, samples_file,
+    Capabilities, DeviceRecord, DeviceRole, Measurement, PictureRecord, Series, Statistics,
+    samples_file,
 };
 use kyto_bench_core::rejudge::rejudge;
 
@@ -32,6 +33,10 @@ const INSTANCE: &str = include_str!("../../kyto-bench/tests/data/version-2/insta
 const PLAN: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
 
 const MS: u64 = 1_000_000;
+
+/// How much less than that of the bench the clock of the injector shows, in
+/// milliseconds.
+const INJECTOR_BEHIND: u64 = 1540;
 
 /// The size of a frame, and the brightness of the background, of the field
 /// before a key, of the field that the key shows, and of the picture that the
@@ -125,7 +130,7 @@ fn report(step: usize, action: KeyAction, key: Option<(u16, u16)>, taken: u64) -
         taken: Taken::Yes,
         taken_at_ns: Some(taken * MS),
         usb: Some(UsbState::Configured),
-        injector_ns: Some(taken * MS),
+        injector_ns: Some((taken - INJECTOR_BEHIND) * MS),
     })
 }
 
@@ -271,8 +276,13 @@ fn receipt(script: &Script) -> Receipt {
 
 /// The same for the run plan `plan_text`.
 fn planned(script: &Script, plan_text: &str) -> Receipt {
+    configured(script, plan_text, INSTANCE)
+}
+
+/// The same on the bench of the instance configuration `instance_text`.
+fn configured(script: &Script, plan_text: &str, instance_text: &str) -> Receipt {
     let board = Board::parse(BOARD).unwrap();
-    let instance = Instance::parse(INSTANCE).unwrap();
+    let instance = Instance::parse(instance_text).unwrap();
     let plan = RunPlan::parse(plan_text).unwrap();
     let (entry, parameters) = (&plan.entries[0], instance.parameters());
     let capture = parameters.capture.as_ref().unwrap();
@@ -380,7 +390,7 @@ fn planned(script: &Script, plan_text: &str) -> Receipt {
             },
             instance: InstanceRecord {
                 format_version: 2,
-                sha256: Sha256::of(INSTANCE.as_bytes()),
+                sha256: Sha256::of(instance_text.as_bytes()),
                 parameters: parameters.clone(),
             },
             pictures: vec![PictureRecord::new(&plan.pictures[0], field(PICTURE))],
@@ -522,6 +532,11 @@ fn a_receipt_with_every_new_key_is_read_and_judged_again() {
     let steps = &cold_boot.observations.steps;
     assert_eq!(steps.len(), 8);
     assert_eq!(steps[2].trace.as_ref().unwrap().value, "7");
+    // The last step waits for the line of its marker after the step before it.
+    let markers = cold_boot.observations.markers.iter();
+    let ready = markers.filter(|marker| marker.name == "ready");
+    let ready: Vec<_> = ready.map(|marker| Some(marker.line)).collect();
+    assert_eq!([steps[0].trigger_line, steps[7].trigger_line], ready[..]);
     assert_eq!(
         (steps[4].inject_events.len(), steps[5].inject_events.len()),
         (1, 2)
@@ -617,11 +632,19 @@ fn the_bench_must_be_ready_and_stay_connected() {
         let script = edited(is(detached), |_| Some(act.clone()));
         breaks(&script, "input.link", "detach", fault);
     }
-    // Its clock went on 771 ms, as the bench clock did; one that lags by a
-    // second or more was started again.
-    for (lag, count) in [(0, 0), (700, 0)] {
-        let script = edited(is(detached), |_| Some(detach(1, (1_771 - lag) * MS)));
-        assert_eq!(failures(&receipt(&script)).len(), count, "{lag}");
+    // Its clock may go on up to a second less than that of the bench, here in
+    // 1771 ms, and never goes back, here in 771 ms.
+    for (late, lag, restarted) in [
+        (1000, 1000, false),
+        (1000, 1001, true),
+        (0, 771, false),
+        (0, 772, true),
+    ] {
+        let script = edited(is(detached), |_| Some(detach(1, (1_771 + late - lag) * MS)));
+        let found = failures(&receipt(&delayed(script, 3311, late)));
+        let link = ("input.link".to_string(), "detach".to_string(), fault);
+        let expected: Vec<_> = restarted.then_some(link).into_iter().collect();
+        assert_eq!(found, expected, "{late} {lag}");
     }
     // A keyboard that connects only after a key was sent is out of order.
     let mut late = passing();
@@ -629,6 +652,12 @@ fn the_bench_must_be_ready_and_stay_connected() {
     let (_, act) = late.remove(at);
     let press = late.iter().position(|(_, act)| of_step(2)(act)).unwrap();
     late.insert(press + 1, (2740, act));
+    breaks(&late, "power.order", "events", fault);
+    // So is one that is disconnected only after the power off.
+    let mut late = passing();
+    let at = late.iter().position(|(_, act)| is(detached)(act)).unwrap();
+    late.swap(at, at + 1);
+    (late[at].0, late[at + 1].0) = (3311, 3312);
     breaks(&late, "power.order", "events", fault);
 
     // The first power off comes after a disconnection too.
@@ -680,7 +709,6 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
                 action,
                 page,
                 usage,
-                injector_ns,
                 ..
             }) => Some(Act::Event(EventKind::Inject {
                 step,
@@ -690,7 +718,7 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
                 taken,
                 taken_at_ns: None,
                 usb,
-                injector_ns,
+                injector_ns: None,
             })),
             act => Some(act),
         })
@@ -701,12 +729,21 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
     breaks(&with(Taken::No, configured), rule.0, rule.1, Outcome::Fail);
     breaks(&with(Taken::No, None), rule.0, rule.1, Outcome::Fail);
     breaks(&with(Taken::No, detached), rule.0, rule.1, Outcome::Fault);
-    breaks(
-        &with(Taken::Unknown, configured),
-        rule.0,
-        rule.1,
-        Outcome::Fault,
-    );
+    // The injector failed before it said whether the board took it.
+    let mut unknown = with(Taken::Unknown, configured);
+    let at = unknown.iter().position(|(_, act)| of_step(4)(act)).unwrap();
+    let (role, detail) = (Role::Input, "it does not answer".into());
+    let error = Act::Event(EventKind::DeviceError { role, detail });
+    unknown.insert(at + 1, (2770, error));
+    breaks(&unknown, rule.0, rule.1, Outcome::Fault);
+    // The word that the board took it counts for 100 ms from its sending on.
+    for (taken, fails) in [(2767, true), (2768, false), (2868, false), (2869, true)] {
+        let one = Some((0x07, 0x1E));
+        let act = report(4, KeyAction::Release, one, taken);
+        let found = failures(&receipt(&edited(of_step(4), |_| Some(act.clone()))));
+        let expected = (rule.0.into(), rule.1.into(), Outcome::Fail);
+        assert_eq!(found.contains(&expected), fails, "{taken}: {found:?}");
+    }
     breaks(&edited(of_step(4), |_| None), rule.0, rule.1, Outcome::Fail);
     // A hold has two reports.
     breaks(
@@ -731,8 +768,15 @@ fn shown(frames: &[(u64, Act)]) -> Script {
 fn a_region_shows_what_its_key_did_and_in_time() {
     let fail = Outcome::Fail;
     let (old, new) = (Act::Frame(OLD), Act::Frame(NEW));
-    // The new picture never came, or came after the timeout.
-    breaks(&shown(&[(2751, old.clone())]), "step.region", "3", fail);
+    // The new picture never came, so there is no latency either.
+    let never = shown(&[(2751, old.clone())]);
+    breaks(&never, "step.region", "3", fail);
+    breaks(&never, "step.latency", "3", fail);
+    // The step did not start.
+    let started = |act: &Act| matches!(act, Act::Event(EventKind::AwaitRegion { step: 3 }));
+    let script = edited(started, |_| None);
+    breaks(&script, "step.region", "3", fail);
+    breaks(&script, "step.latency", "3", fail);
     // The signal was lost just before the frame that matched.
     let lost = [
         (2751, old.clone()),
@@ -741,6 +785,17 @@ fn a_region_shows_what_its_key_did_and_in_time() {
         (2768, new.clone()),
     ];
     breaks(&shown(&lost), "step.region", "3", fail);
+    // A stretch of the old picture ends where the signal was lost.
+    let looks = |script: &Script| {
+        let display = receipt(script).entries[0].cold_boots[0].display.clone();
+        let looks = display.unwrap().looks.into_iter();
+        looks.filter(|look| look.step == 3).count()
+    };
+    let mut twice = lost.to_vec();
+    twice.insert(3, (2764, old.clone()));
+    assert_eq!(looks(&shown(&twice)), 4);
+    twice.retain(|(_, act)| matches!(act, Act::Frame(_)));
+    assert_eq!(looks(&shown(&twice)), 3);
     // It was there before the key was sent.
     let mut early = passing();
     for (at, act) in &mut early {
@@ -791,8 +846,132 @@ fn a_region_shows_what_its_key_did_and_in_time() {
     // Slower than the limit of 100 ms: 2864 - 20 - 2743 ms.
     let slow = [(2751, old.clone()), (2864, new.clone())];
     breaks(&shown(&slow), "step.latency", "3", fail);
-    let within = [(2751, old), (2863, new)];
+    let within = [(2751, old.clone()), (2863, new.clone())];
     assert_eq!(failures(&receipt(&shown(&within))), []);
+    // The look that matched with a tolerance holds no pixels when they are
+    // those of the picture of the plan.
+    let same = [(2751, old), (2764, Act::Frame(PICTURE)), (2768, new)];
+    let same = receipt(&shown(&same));
+    assert_eq!(failures(&same), []);
+    let display = same.entries[0].cold_boots[0].display.as_ref().unwrap();
+    let look = display.looks.last().unwrap();
+    assert_eq!((look.step, &look.pixels_base64), (6, &None));
+}
+
+/// Without the four latency keys, the time of the match is all that tells
+/// whether its picture can be that of the key.
+#[test]
+fn a_bench_that_does_not_know_its_latency_judges_the_time_of_the_match() {
+    let lines = INSTANCE.lines().filter(|line| !line.starts_with("latency"));
+    let instance: String = lines.map(|line| format!("{line}\n")).collect();
+    let limit = ", max_latency_ns = 100000000";
+    let plan = plan_text();
+    assert_eq!(plan.matches(limit).count(), 1);
+    let plan = plan.replace(limit, "");
+    let region = |frames: &[(u64, Act)]| {
+        let receipt = configured(&shown(frames), &plan, &instance);
+        let read = Receipt::parse(receipt.render().as_bytes()).unwrap();
+        assert_eq!(rejudge(&read).as_ref(), Ok(&receipt));
+        let steps = &receipt.entries[0].cold_boots[0].observations.steps;
+        assert_eq!(steps[3].region.as_ref().unwrap().latency, None);
+        let checks = failures(&receipt).into_iter();
+        let mut checks =
+            checks.filter(|(rule, subject, _)| (&rule[..], &subject[..]) == ("step.region", "3"));
+        checks.next().map(|(.., result)| result)
+    };
+    // The key was taken at 2745, give or take two milliseconds.
+    let (old, new) = (Act::Frame(OLD), Act::Frame(NEW));
+    assert_eq!(region(&[(2743, new.clone())]), None);
+    assert_eq!(region(&[(2742, new.clone())]), Some(Outcome::Fail));
+    // A frame is missing before the match, or before the one before it.
+    let missing = [
+        (2751, old.clone()),
+        (2752, Act::Missed),
+        (2768, new.clone()),
+    ];
+    assert_eq!(region(&missing), Some(Outcome::Fault));
+    let before = [(2750, Act::Missed), (2751, old), (2768, new)];
+    assert_eq!(region(&before), None);
+}
+
+/// A step that did something before the step before it was done, before its
+/// `wait_ms` had passed or before the line that it waits for does not pass.
+#[test]
+fn a_step_that_started_before_it_could_does_not_pass() {
+    // The script with the act that `is` finds at the time `at`.
+    let moved = |is: &dyn Fn(&Act) -> bool, at: u64| {
+        let mut script = passing();
+        let index = script.iter().position(|(_, act)| is(act)).unwrap();
+        script[index].0 = at;
+        script.sort_by_key(|(at, _)| *at);
+        let found = failures(&receipt(&script)).into_iter();
+        let found = found.map(|(rule, subject, result)| (format!("{rule} {subject}"), result));
+        found.collect::<Vec<_>>()
+    };
+    let early = |rule: &str| vec![(rule.to_string(), Outcome::Fail)];
+    let awaits = |step: usize| move |act: &Act| matches!(act, Act::Event(EventKind::AwaitRegion { step: own }) if *own == step);
+    // The response came at 2710, and the match of step 1 at 2717, after which
+    // the key waits for 17 ms.
+    assert_eq!(moved(&awaits(1), 2705), early("step.region 1"));
+    assert_eq!(moved(&of_step(2), 2733), early("step.taken 2"));
+    assert_eq!(moved(&of_step(2), 2734), []);
+    // The release of the hold was taken at 3275, and the line came at 3280.
+    assert_eq!(moved(&awaits(6), 3274), early("step.region 6"));
+    assert_eq!(moved(&of_step(7), 3279), early("step.taken 7"));
+
+    // The board does not take the key: that is known 100 ms after it was
+    // sent, and the next step starts then.
+    let untaken = |by: u64| {
+        let mut script = delayed(passing(), 2745, by);
+        let press = script.iter_mut().find(|(_, act)| of_step(2)(act)).unwrap();
+        if let Act::Event(EventKind::Inject {
+            taken,
+            taken_at_ns,
+            injector_ns,
+            ..
+        }) = &mut press.1
+        {
+            (*taken, *taken_at_ns, *injector_ns) = (Taken::No, None, None);
+        }
+        let found = failures(&receipt(&script)).into_iter();
+        found
+            .map(|(rule, subject, _)| format!("{rule} {subject}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(untaken(95), ["step.taken 2", "step.latency 3"]);
+    let expected = ["step.taken 2", "step.region 3", "step.latency 3"];
+    assert_eq!(untaken(94), expected);
+}
+
+/// What the steps look at has its limit: 16 MiB of pixels, for which each
+/// step that looks counts the whole of its region.
+#[test]
+fn a_look_that_may_not_fit_ends_the_cold_boot() {
+    let region = "{ name = \"field\", x = 40, y = 400, width = 400, height = 48 }";
+    let whole = "{ name = \"field\", x = 0, y = 0, width = 512, height = 480 }";
+    let (start, end) = (
+        PLAN.find("steps = [").unwrap(),
+        PLAN.find("system_log").unwrap(),
+    );
+    assert_eq!(PLAN.matches(region).count(), 1);
+    let instance = Instance::parse(INSTANCE).unwrap();
+    let capture = instance.parameters().capture.as_ref().unwrap();
+    let digest = Sha256::of(b"");
+    // 512 by 480 pixels of three bytes fit 22 times.
+    for (count, full) in [(22, false), (23, true)] {
+        let step = format!(
+            "  {{ expect_region = \"field\", method = \"exact\", sha256 = \"{digest}\", timeout_ms = 1000 }},\n"
+        );
+        let press = "  { inject = \"press\", usage = 0x1E, taken_within_ms = 100 },\n";
+        let steps = format!("steps = [\n{press}{}]\n", step.repeat(count));
+        let plan = [&PLAN[..start], &steps, &PLAN[end..]].concat();
+        let plan = RunPlan::parse(&plan.replace(region, whole)).unwrap();
+        let pictures = BTreeMap::new();
+        let mut watcher = Watcher::new(&plan.entries[0], capture, &pictures);
+        watcher.frame(1, 2734 * MS, frame(OLD));
+        watcher.key_sent(0);
+        assert_eq!(watcher.is_full(), full, "{count}");
+    }
 }
 
 #[test]
@@ -805,6 +984,11 @@ fn frames_that_the_capture_device_lost_are_no_failure_of_the_board() {
     // board had taken the key at 2745; a millisecond sooner, it need not have.
     assert_eq!(failures(&receipt(&missed(2783, 2817))), []);
     breaks(&missed(2782, 2816), "step.region", "3", Outcome::Fault);
+    let count = |script: &Script| {
+        let display = receipt(script).entries[0].cold_boots[0].display.clone();
+        display.map(|display| display.lost)
+    };
+    assert_eq!(count(&missed(2782, 2816)), Some(1));
     // What is known in spite of the gap is a failure all the same.
     breaks(&missed(2747, 2749), "step.region", "3", Outcome::Fail);
     // The missing frames alone can be why the picture may have come after
@@ -822,6 +1006,7 @@ fn frames_that_the_capture_device_lost_are_no_failure_of_the_board() {
         (2864, Act::Frame(NEW)),
     ];
     breaks(&shown(&lost), "step.latency", "3", Outcome::Fail);
+    assert_eq!(count(&shown(&lost)), Some(0));
     // A key that the board did not take is no fault of the bench.
     let mut untaken = missed(2782, 2816);
     for (_, act) in &mut untaken {
@@ -829,10 +1014,11 @@ fn frames_that_the_capture_device_lost_are_no_failure_of_the_board() {
             step: 2,
             taken,
             taken_at_ns,
+            injector_ns,
             ..
         }) = act
         {
-            (*taken, *taken_at_ns) = (Taken::No, None);
+            (*taken, *taken_at_ns, *injector_ns) = (Taken::No, None, None);
         }
     }
     breaks(&untaken, "step.taken", "2", Outcome::Fail);
@@ -879,6 +1065,9 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
     let (locked, dark) = (passing(), unlocked());
     assert_eq!(second([&locked, &dark]), Outcome::Fail);
     assert_eq!(second([&locked, &locked]), Outcome::Pass);
+    let mut mute = unlocked();
+    mute.retain(|(_, act)| !matches!(act, Act::Event(EventKind::DisplaySignal { .. })));
+    assert_eq!(second([&locked, &mute]), Outcome::Fault);
     // A device that stalls is the bench's, whatever came before, and so is one
     // that cannot tell and gives no picture at all while a step looks, not even
     // one of its own, whatever it gives later.
@@ -898,11 +1087,23 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
     }
 }
 
-/// `script` with everything from `from` ms on `by` ms later.
-fn delayed(script: Script, from: u64, by: u64) -> Script {
-    let time = |at: u64| if at < from { at } else { at + by };
-    let acts = script.into_iter();
-    acts.map(|(at, act)| (time(at), act)).collect()
+/// `script` with everything from `from` ms on `by` ms later, and with it
+/// when the board took a report that was sent then.
+fn delayed(mut script: Script, from: u64, by: u64) -> Script {
+    for (at, act) in script.iter_mut().filter(|(at, _)| *at >= from) {
+        *at += by;
+        if let Act::Event(EventKind::Inject {
+            taken_at_ns,
+            injector_ns,
+            ..
+        }) = act
+        {
+            for time in [taken_at_ns, injector_ns].into_iter().flatten() {
+                *time += by * MS;
+            }
+        }
+    }
+    script
 }
 
 #[test]
@@ -1057,6 +1258,12 @@ fn shows(receipt: &mut Receipt) -> &mut Display {
     boot(receipt).display.as_mut().unwrap()
 }
 
+/// The places of the send, of the press of the hold, before its release, and
+/// of the request for the record among the events of [`passing`].
+const SEND: usize = 11;
+const HOLD: usize = 16;
+const REQUEST: usize = 20;
+
 #[test]
 fn reading_checks_what_ties_the_new_keys_together() {
     type Edit = fn(&mut Receipt);
@@ -1104,6 +1311,18 @@ fn reading_checks_what_ties_the_new_keys_together() {
         (at("measurements/0/voltage"), |r| {
             boot(r).measurements[0].voltage = None
         }),
+        // The stretch of the supply starts at the power on and ends at the end
+        // of the cold boot, or at the first line of each marker.
+        (at("measurements/0/from_ns"), |r| {
+            let seen = &mut boot(r).measurements[0];
+            (seen.from_ns, seen.to_ns) = (None, None);
+        }),
+        (at("measurements/0/to_ns"), |r| {
+            boot(r).measurements[0].to_ns = None
+        }),
+        (at("measurements/1/from_ns"), |r| {
+            boot(r).measurements[1].from_ns = Some(2701 * MS)
+        }),
         // A lost sample is more than the plan allows, so there is no mean.
         (at("measurements/0/voltage"), |r| {
             let seen = &mut boot(r).measurements[0];
@@ -1128,6 +1347,95 @@ fn reading_checks_what_ties_the_new_keys_together() {
         (at("display/looks/6"), |r| {
             shows(r).looks[6].pixels_base64.as_mut().unwrap().0[0] ^= 1
         }),
+        // Its pixels have no outlier, and a region has only so many pixels.
+        (at("display/looks/6"), |r| {
+            shows(r).looks[6].outliers = Some(1)
+        }),
+        (at("display/looks/4"), |r| {
+            shows(r).looks[4].outliers = Some(400 * 48 + 1)
+        }),
+        (at("display/looks/0"), |r| shows(r).looks[0].baseline = true),
+        (at("display/looks/0"), |r| {
+            shows(r).looks[0].last.sequence += 1
+        }),
+        (at("display"), |r| shows(r).frames = 3),
+        // The tool sets a signal through a device, no instrument has the name
+        // of the role that a meter can name, and a kind is a name.
+        ("/bench/devices".into(), |r| {
+            let boot_control = DeviceRole::Role(Role::BootControl);
+            r.bench.devices.retain(|device| device.role != boot_control)
+        }),
+        ("/bench/devices".into(), |r| {
+            let meter = r.bench.devices.last_mut().unwrap();
+            meter.name = Some("power_confirmation".into())
+        }),
+        ("/bench/devices".into(), |r| {
+            r.bench.devices[0].kind = "Relay board".into()
+        }),
+        // An index names an event or a step of its kind.
+        (at("observations"), |r| {
+            boot(r).observations.steps[0].send_event = Some(0)
+        }),
+        (at("observations"), |r| {
+            boot(r).observations.steps[0].send_event = Some(999)
+        }),
+        (at("observations"), |r| {
+            boot(r).observations.steps[2].inject_events = vec![0]
+        }),
+        (at("observations"), |r| {
+            boot(r).observations.steps[0].step = 8
+        }),
+        (at("observations"), |r| {
+            let region = boot(r).observations.steps[3].region.as_mut();
+            region.unwrap().key_step = Some(0)
+        }),
+        (at("observations"), |r| {
+            let logs = boot(r).observations.system_logs.as_mut();
+            logs.unwrap()[0].request_event = 999
+        }),
+        // Only a cold boot has events of a step: each once, in the order of
+        // the steps, the release of a hold after its press.
+        ("/start/events".into(), |r| {
+            let sent = boot(r).events[SEND].clone();
+            r.start.events.push(sent)
+        }),
+        ("/entries".into(), |r| {
+            let sent = boot(r).events[SEND].clone();
+            r.entries[0].events.push(sent)
+        }),
+        (at("events/21"), |r| {
+            let sent = boot(r).events[SEND].clone();
+            boot(r).events.insert(REQUEST + 1, sent)
+        }),
+        (at("events/17"), |r| {
+            let press = boot(r).events[HOLD].event.clone();
+            boot(r).events[HOLD + 1].event = press
+        }),
+        (at("events/14"), |r| boot(r).events[14].received = 0),
+        // An injector that confirmed gave its starts and its clock, and a
+        // report is unknown only when it failed.
+        ("/entries".into(), |r| {
+            r.start.events[0].event = EventKind::Detach {
+                confirmed: true,
+                starts: None,
+                injector_ns: None,
+            }
+        }),
+        ("/entries".into(), |r| {
+            r.start.events[0].event = EventKind::Detach {
+                confirmed: false,
+                starts: Some(1),
+                injector_ns: Some(5),
+            }
+        }),
+        (at("events/15"), |r| {
+            if let EventKind::Inject {
+                taken, taken_at_ns, ..
+            } = &mut boot(r).events[15].event
+            {
+                (*taken, *taken_at_ns) = (Taken::Unknown, None);
+            }
+        }),
     ];
     for (number, (at, edit)) in cases.iter().enumerate() {
         assert_eq!(refused(edit), *at, "case {number}");
@@ -1147,26 +1455,40 @@ fn reading_checks_what_ties_the_new_keys_together() {
 /// that no run takes.
 #[test]
 fn a_look_that_a_step_never_took_does_not_pass_it() {
-    let failed = |edit: fn(&mut Receipt)| {
-        let mut receipt = receipt(&passing());
+    // Step 3 waits until 3245, before the cold boot ends at 3310.
+    let limit = "timeout_ms = 1000, max_latency_ns";
+    let plan = plan_text();
+    assert_eq!(plan.matches(limit).count(), 1);
+    let plan = plan.replace(limit, "timeout_ms = 500, max_latency_ns");
+    let failed = |edit: &dyn Fn(&mut Receipt)| {
+        let mut receipt = planned(&passing(), &plan);
         edit(&mut receipt);
         let read = Receipt::parse(receipt.render().as_bytes()).unwrap();
         failures(&rejudge(&read).unwrap())
     };
-    let region = ("step.region".to_string(), "3".to_string(), Outcome::Fail);
-    // The baseline shows the picture already, and a frame after it as well.
-    let found = failed(|r| {
+    let fails = |rule: &str, step: usize| (rule.to_string(), step.to_string(), Outcome::Fail);
+    // The baseline shows the picture already, and a frame after it as well,
+    // which is no match and gives no latency.
+    let found = failed(&|r| {
         let looks = &mut shows(r).looks;
         looks[1].sha256 = looks[3].sha256.clone();
     });
-    assert!(found.contains(&region), "{found:?}");
-    // The match is a millisecond after the timeout of a second.
-    let found = failed(|r| {
-        let look = &mut shows(r).looks[3];
-        look.first.at_ns = 3746 * MS;
-        look.last.at_ns = 3746 * MS;
-    });
-    assert!(found.contains(&region), "{found:?}");
+    assert!(found.contains(&fails("step.region", 3)), "{found:?}");
+    assert!(found.contains(&fails("step.latency", 3)), "{found:?}");
+    // The match of step 3 is a millisecond after its time is over, that of
+    // step 6 after the end, the frame of step 1 before the step started, and
+    // the baseline of step 3 after its key was sent.
+    for (look, at, step) in [(3, 3246, 3), (6, 3311, 6), (0, 2709, 1), (1, 2741, 3)] {
+        let found = failed(&|r| {
+            let look = &mut shows(r).looks[look];
+            let lasted = look.last.at_ns - look.first.at_ns;
+            (look.first.at_ns, look.last.at_ns) = (at * MS, at * MS + lasted);
+        });
+        assert!(
+            found.contains(&fails("step.region", step)),
+            "{at}: {found:?}"
+        );
+    }
 }
 
 #[test]
@@ -1201,6 +1523,19 @@ fn a_public_version_withholds_what_a_display_showed() {
     let kept = serde_json::to_value(pixels).unwrap();
     assert_eq!(value("/inputs/pictures/0/pixels_base64"), &kept);
     assert!(!receipt.render().contains("SYN-") && !text.contains("SYN-"));
+
+    // What a step expects is never rewritten, so a value to hide in it is a
+    // leak; the pixels of a picture are not searched.
+    let hiding = |value: &str| {
+        let (rule, value) = ("instance.local.console.path".into(), value.into());
+        public_version(&receipt, &[InstanceValue { rule, value }])
+    };
+    let leaks = hiding("0101").unwrap_err();
+    let expected = "/entries/0/cold_boots/0/observations/steps/1/region/expected";
+    assert!(leaks.iter().any(|leak| leak.field == expected), "{leaks:?}");
+    let picture = serde_json::to_string(pixels).unwrap();
+    assert_eq!(&picture[1..5], "y8vL");
+    assert!(hiding("y8vL").is_ok());
 
     // One that shows a digest, or does not say what it withholds, is refused.
     let mut shown = public.clone();

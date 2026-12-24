@@ -127,7 +127,7 @@ fn refusal(receipt: &Receipt, plan: &RunPlan, board: &Board) -> Option<Refusal> 
 mod tests {
     use super::*;
     use crate::digest::Sha256;
-    use crate::receipt::tests::{PLAN, example};
+    use crate::receipt::tests::{PLAN, example, first};
     use crate::receipt::{ColdBootRecord, EntryRecord, Outcome, PayloadFile, Text};
 
     /// The files of the entry of the worked example: its `config.txt` and the
@@ -270,6 +270,45 @@ mod tests {
         let again = rejudge(&start).unwrap();
         assert_eq!(again.entries[0].checks[0].result, Outcome::Fault);
         assert_eq!(again.entries[0].verdict, Verdict::BenchFault);
+    }
+
+    /// A `send` event that came before the line of its step was read, or for a
+    /// step whose line never came, is as if it were not there, and so is a
+    /// second one, in a receipt of either version.
+    #[test]
+    fn a_send_before_its_step_was_armed_is_no_send() {
+        let makes: [fn() -> Receipt; 2] = [worked, || first(worked())];
+        for make in makes {
+            let changed = |edit: fn(&mut ColdBootRecord)| {
+                let mut receipt = make();
+                edit(&mut receipt.entries[0].cold_boots[0]);
+                let again = rejudge(&receipt).unwrap();
+                let cold_boot = again.entries[0].cold_boots[0].clone();
+                let mut checks = cold_boot.checks.iter();
+                let check = checks.find(|check| check.rule == "step.response");
+                let check = check.cloned().unwrap();
+                (check.result, check.detail, cold_boot.observations.steps)
+            };
+            // The bytes received before READY end at 41.
+            let (result, detail, steps) = changed(|cold_boot| {
+                let send = &mut cold_boot.events[3];
+                (send.at_ns, send.received) = (7_000_000_000, 41);
+            });
+            assert_eq!((result, &detail.unwrap()[..]), (Outcome::Fail, "not sent"));
+            assert_eq!((steps[0].send_event, steps[0].response_line), (None, None));
+            let (result, detail, steps) =
+                changed(|cold_boot| cold_boot.serial.bytes_base64.0[41] = b'r');
+            let expected = (Outcome::Fail, "ready did not arm it");
+            assert_eq!((result, &detail.unwrap()[..]), expected);
+            assert_eq!(steps, []);
+            let (result, _, steps) = changed(|cold_boot| {
+                let second = cold_boot.events[3].clone();
+                cold_boot.events.insert(4, second);
+            });
+            assert_eq!(result, Outcome::Pass);
+            let step = &steps[0];
+            assert_eq!((step.send_event, step.response_line), (Some(3), Some(48)));
+        }
     }
 
     /// `receipt` as the record of a run refused before its first power

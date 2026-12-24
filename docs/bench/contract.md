@@ -176,8 +176,12 @@ boot is not powered.
   16777216 bytes, in at most 65536 chunks; reaching either limit ends the
   cold boot and fails `console.byte_limit`.
 - What the steps of a cold boot saw on the display is kept in at most 65536
-  looks with at most 16 MiB of pixels; a look that does not fit ends the cold
-  boot and fails `display.look_limit`. No whole frame is kept but the newest.
+  looks with at most 16 MiB of pixels, for which every step that looks counts
+  the whole of its region; a look that does not fit ends the cold boot and
+  fails `display.look_limit`. No whole frame is kept but the newest.
+- A receipt of version 2 has each step of a cold boot once, with at most two
+  reports and one request for the record after it, so the limits above bound
+  the work of judging it again too.
 - Every wait of a run ends: the boot timeout and the timeout of each step,
   the timeouts of the confirmations, the time the console may take to be
   ready, and the off interval are each at most one hour, counted on the
@@ -393,6 +397,7 @@ it.
 | [VERD-R09](requirements.md#verd-r09) | `a_response_without_its_line_feed_is_no_response` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `fuzz_transcripts` | `tools/kyto-bench/tests/fuzz.rs` | positive |
 | [VERD-R09](requirements.md#verd-r09) | `a_line_that_came_before_a_send_is_no_response` | `tools/kyto-bench/tests/run.rs` | negative |
+| [VERD-R09](requirements.md#verd-r09) | `a_send_before_its_step_was_armed_is_no_send` | `tools/kyto-bench-core/src/rejudge.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `a_send_inside_a_chunk_is_refused` | `tools/kyto-bench-core/src/receipt.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `fuzz_receipts` | `tools/kyto-bench/tests/fuzz.rs` | negative |
 | [VERD-R10](requirements.md#verd-r10) | `receipt_round_trips` | `tools/kyto-bench-core/src/receipt.rs` | positive |
@@ -417,12 +422,17 @@ it.
 | [VERD-R12](requirements.md#verd-r12) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_report_that_was_not_taken_is_told_from_an_injector_that_failed` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `a_step_that_started_before_it_could_does_not_pass` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R13](requirements.md#verd-r13) | `the_record_of_the_system_under_test_is_whole_and_covers_every_key` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
 | [VERD-R14](requirements.md#verd-r14) | `a_region_shows_what_its_key_did_and_in_time` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `frames_that_the_capture_device_lost_are_no_failure_of_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_display_without_a_signal_is_a_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_bench_that_does_not_know_its_latency_judges_the_time_of_the_match` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_step_that_started_before_it_could_does_not_pass` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_look_that_a_step_never_took_does_not_pass_it` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_look_that_may_not_fit_ends_the_cold_boot` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `source_and_staged_digests_must_equal_the_plan` | `tools/kyto-bench-core/src/payload.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_source_file_of_another_digest_refuses_the_run_before_the_bench_opens` | `tools/kyto-bench/tests/run.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_refusal_is_rederived_from_the_recorded_digests_in_order` | `tools/kyto-bench-core/src/rejudge.rs` | negative |

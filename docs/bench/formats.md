@@ -2282,15 +2282,18 @@ counts from that line. The line is the first one of the marker
 - as in version 1, on the first step and on one that follows a `send` step
   with a response;
 - on any other, that starts after the last byte received before the step
-  before it sent its bytes or its first report, or began to wait for its
-  region. So a line that the board prints before the word that it took the key
-  reaches the host counts.
+  before it sent its bytes or its first report or, for an `expect_region`
+  step, before the report of its key was sent, or before it began to wait when
+  it has no key. So a line that the board prints before the word that it took
+  the key reaches the host counts.
 
 A step is done at a time that the receipt holds: a `send` step at the time of
 its response line, an `inject` step when its last report was taken, and an
 `expect_region` step when the frame that matched arrived, or as soon as it
 starts when that was earlier. A step that failed under `"continue"` is done
-when the time that it had was over, or when it started if it failed at once.
+when it started if it failed at once; like one that passed if it has a match;
+and else when the time that it had was over, which for a `"hold"` is that of
+its release, unless the board took that report before.
 `end = { marker = "<marker>" }` ends a cold boot once the marker has appeared,
 every step is done and the last copy of the
 [record](#the-record-of-the-system-under-test) is complete.
@@ -2351,11 +2354,15 @@ until the first that matches, also at those that arrive while the steps in
 between run. When the region matches in the baseline already, it cannot show
 what the key did, and the step fails at once. So does a step with a key before
 which no frame arrived: it has no baseline to tell what the key did from what
-was there. When frames are missing between the last that did not match and the
-first that did, a step with a key fails too, since the picture may have come
-in one of them. Without a key, a step has no baseline and looks at the frames
-that arrive once it has started. A frame that never came is told apart from
-one that did not match, and both from a key that the board did not take.
+was there. Neither step has a look after its baseline or a match. When frames
+are missing between the last that did not match and the first that did, or the
+signal was lost between them, a step with a key fails too, since the picture
+may have come in between, even before the key. Without a key, a step has no
+baseline and looks at the frames that arrive once it has started. No step
+looks at a frame that arrives after its `timeout_ms` is over or after the
+`end` event, also when the cold boot goes on: such a frame is not its match. A
+frame that never came is told apart from one that did not match, and both from
+a key that the board did not take.
 
 #### Comparing a region
 
@@ -2390,7 +2397,7 @@ it handled each key, and print it on the console when it is asked to.
 | `send` | The text that asks for it, as in a `send` step |
 | `from`, `to` | The markers of its first and its last line |
 | `timeout_ms` | The longest wait for the last line |
-| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks before the next one, once no key is held |
+| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks before the next one, once the steps so far leave no key held, whether or not their reports were taken |
 
 A run asks once more after the last step when keys were pressed since, whether
 or not one is still held. The first line is the first one of `from` that
@@ -2459,8 +2466,9 @@ the order `power`, `power_confirmation`, `console`, `delivery`, `input`,
 instrument and `name` its name, `null` for a role; `firmware` is
 `{ version, sha256 }` or `null`; and `bound_by` is `"usb_serial"`,
 `"usb_port"`, or `null` for a device without `bind`. A bound device that the
-plan uses was found, unless `start.events` says otherwise. No serial number or
-place is recorded. `bench.simulated` counts every one of these devices.
+plan uses was found, unless `start.events` or, for an instrument, the
+`failure` of its measurements says otherwise. No serial number or place is
+recorded. `bench.simulated` counts every one of these devices.
 
 #### New events
 
@@ -2471,7 +2479,7 @@ place is recorded. `bench.simulated` counts every one of these devices.
 | `display_signal` | `state`: `"locked"`, `"lost"` or `"unknown"` | The state of the signal from the board, once after `capture_ready` and then at each change. A device that cannot tell gives `"unknown"` until its first picture, then `"lost"` from a picture of `no_signal` on and `"locked"` from the next frame that is none |
 | `delivery_ready` | none | The run asked whether the TFTP server answers, and it does. A server that does not is a `device_error` of the role `delivery`. Either is among the events of the cold boot: before its power on or, when the run asks once more, after its power off. A run asks only for a boot method that delivers over TFTP, and without either it did not ask |
 | `usb_load` | `result`: `"complete"` or `"no_board"` | The loader sent every file that the board asked for, or found no board that waited for one until the boot timeout, at which the cold boot ends. A loader that failed is a `device_error` of its role |
-| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms` that it did; how often it has started since it was powered; and the time on its own clock, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
+| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms` that it did; how often it has started since it was powered; and the time on its own clock when it got the command, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
 | `inject` | `step`, `action`, `page`, `usage`, `taken`, `taken_at_ns`, `usb`, `injector_ns` | A [report was sent](#key-reports-in-a-receipt), at `at_ns` |
 | `await_region` | `step` | The `expect_region` step started; its `timeout_ms` counts from `at_ns` |
 | `log_request` | `after_step`, `bytes_base64` | The text of `system_log` was sent to the console after this step, the last one that was done; its `timeout_ms` counts from `at_ns` |
@@ -2502,8 +2510,8 @@ The phases of a cold boot are now, in this order:
    console ready. `power.off_interval` holds for the signals too when
    `set_signals` follows `wait_off_interval`;
 2. the power on and the readings after it;
-3. in any order, the injector connected, and the payload handed over USB with
-   the signals of `release` set after it;
+3. the injector connected; then the payload handed over USB, and the signals
+   of `release` set after it;
 4. the sends, the reports, the starts of `expect_region` steps and the
    requests for the record;
 5. the end; the injector disconnected; the power off and the readings after
@@ -2546,7 +2554,7 @@ frames in which the region of one step read the same:
 | --- | --- |
 | `step` | The index of the step |
 | `baseline` | Whether this is the baseline of the step, a stretch of its own of one frame |
-| `first`, `last` | Its first and its last frame, each `{ sequence, at_ns }`: its number and when it arrived on the host |
+| `first`, `last` | Its first and its last frame, each `{ sequence, at_ns }`: its number, 1 higher than that of the frame before it, or higher than that when frames are missing between them, as after a stall of the device; and when it arrived on the host |
 | `frames` | How many frames it has. A frame that is missing does not end a stretch; it shows here |
 | `sha256` | The SHA-256 of the region's bytes in one frame of it: the last one for the last look of a step without a match, the first one elsewhere |
 | `brightness` | For `"pattern"`, the brightness of each cell in that frame, two lowercase hexadecimal digits each, row by row, else `null` |
@@ -2567,11 +2575,12 @@ and its step has no match in it.
 #### Steps in a receipt
 
 `steps` of `observations` lists each step with a `send`, an `inject` or an
-`await_region` event and, as in version 1, a `send` step whose trigger line
-was read though its bytes were not sent. For the checks, a step that is not
-listed did not start. In version 2, `trigger_line` is `null` for a step
-without `after`, and `send_event` and `response_line` are `null` for any kind
-but `send`. The new keys are:
+`await_region` event and, as in version 1, a `send` step that could start
+though its bytes were not sent: the step before it was done, and its trigger
+line was read. For the checks, a step that is not listed did not start. In
+version 2, `trigger_line` is `null` for a step without `after`, and
+`send_event` and `response_line` are `null` for any kind but `send`. The new
+keys are:
 
 - `inject_events`, the indexes of its `inject` events, or `[]`;
 - `trace`, `{ line, value }`, the line that its `trace` took and the value in
@@ -2627,13 +2636,14 @@ The stretch is cut into periods of `period_ms` from its start, each with its
 first instant and without its last, and a last one that is not whole is left
 out. The first sample that arrives in a period is its sample, any other is not
 kept, and a period without one is lost. A stretch that started and did not end
-is cut up to the `end` event or, without one, the last power off; one that did
-not start has no period. Each mean is the sum of the values divided by their
-number; the energy is the sum over the samples of voltage times current, times
-the period in nanoseconds, divided by 10^15. Each division is made once, at
-the end, from the exact sum, and rounds toward zero. The samples are what the
-meter gave: no zero is taken off them, and the smallest and the largest are
-averages over `averaging_ns`, not of the supply itself.
+is cut up to the `end` event or, without one, the last power off or, without
+that too, the last event of the cold boot; one that did not start has no
+period. Each mean is the sum of the values divided by their number; the energy
+is the sum over the samples of voltage times current, times the period in
+nanoseconds, divided by 10^15. Each division is made once, at the end, from
+the exact sum, and rounds toward zero. The samples are what the meter gave: no
+zero is taken off them, and the smallest and the largest are averages over
+`averaging_ns`, not of the supply itself.
 
 `voltage`, `current` and `energy_micro` are `null` when the stretch did not
 start or did not end, without a sample, when one was saturated, when more are
@@ -2663,18 +2673,19 @@ role `input` and without a signal that the tool sets:
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
 | `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
 | `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault | an `expect_region` step with an `await_region` event has no match, and the signal was never locked in the cold boot |
+| `display.no_signal` | after `input.link` | `capture` | fault | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited until its `timeout_ms` was over, no frame arrived in that time, and the signal was locked all through it |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |
-| `step.region` | in the place of `step.response` | the index of the step | fail | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and the numbers of `before` and `match` do not follow each other, or the match [left the board](#steps-in-a-receipt) before the key was taken |
+| `step.region` | in the place of `step.response` | the index of the step | fail | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and either the numbers of `before` and `match` do not follow each other or a `display_signal` event with `"lost"` is between the two, or the match [left the board](#steps-in-a-receipt) before the key was taken |
 | `step.latency` | after the `step.region` of the step | the index of the step | fail | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not |
 | `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
 
-The checks of the first entry have `input.link` on the subject `detach` too,
-after `power.off_unconfirmed`, when `start.events` has a `detach` event: a
-fault when the injector did not confirm it. No cold boot follows then, as when
-readings did not confirm that power off.
+On a bench with the role `input`, the checks of the first entry have
+`input.link` on the subject `detach` too, after `power.off_unconfirmed`, when
+`start.events` has a `power` event: a fault when no `detach` event comes
+before it or the injector did not confirm it. No cold boot follows then, as
+when readings did not confirm that power off.
 
 #### Reading and judging a receipt of version 2
 

@@ -1,0 +1,22 @@
+{
+  "usb-width": {
+    "rule": "width of the USB pair",
+    "type": "track_width"
+  },
+  "usb-skew": {
+    "rule": "USB pair",
+    "type": "skew_out_of_range"
+  },
+  "usb-uncoupled": {
+    "rule": "USB pair",
+    "type": "diff_pair_uncoupled_length_too_long"
+  },
+  "core-width": {
+    "rule": "core supply from the regulator to its capacitor",
+    "type": "track_width"
+  },
+  "feedback-near-switch": {
+    "rule": "feedback away from the switch node",
+    "type": "clearance"
+  }
+}

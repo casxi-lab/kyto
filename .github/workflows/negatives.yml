@@ -1,0 +1,53 @@
+# Only on this trial branch: every custom rule of the trial board, broken once
+# on a copy of the board.
+name: negatives
+
+on:
+  push:
+    branches: [try/trial-board-negatives]
+
+permissions:
+  contents: read
+
+jobs:
+  negatives:
+    name: negatives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the copies
+        run: |
+          set -u
+          image=kicad/kicad@sha256:84c0217c45469c2b4498aae97e927d784b0325c1b31c3f17a59a0a20417c5372
+          docker pull --quiet "$image"
+          cp -R negatives out && chmod -R a+rwX out
+          for board in out/*/trial-board.kicad_pcb; do
+            name=$(basename "$(dirname "$board")")
+            docker run --rm --network none --volume "$PWD/out:/work" --workdir "/work/$name" "$image" \
+              kicad-cli pcb drc --schematic-parity --refill-zones --save-board --severity-all --format json --output drc.json trial-board.kicad_pcb
+          done
+          python3 -I - <<'EOF'
+          import json, sys
+          bad = 0
+          for name, rule in json.load(open("negatives/expected.json")).items():
+              report = json.load(open(f"out/{name}/drc.json"))
+              found = [v for key in ("violations", "unconnected_items", "schematic_parity") for v in report[key]]
+              hit = [v for v in found if v["type"] == rule["type"] and f"'{rule['rule']}'" in v["description"]]
+              bad += not hit
+              print(name, "found" if hit else "NOT FOUND", f"{len(hit)} of {len(found)}", hit[0]["description"] if hit else rule)
+              for v in found:
+                  if v not in hit: print("   also", v["type"], v["description"])
+          sys.exit(bool(bad))
+          EOF
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: negatives
+          path: out/*/drc.json

@@ -32,11 +32,13 @@ first one that fails:
 1. `fmt`, then `clippy` with warnings as errors, then `test`, each first in
    the `xtask` workspace and then in the `tools` workspace;
 2. `docs`: relative links and anchors in the Markdown files;
-3. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
-   the commit message hook. The base is the commit that the
-   environment variable `CHECK_BASE` names; when it is unset, empty or all
-   zeros, the base is the merge base of `origin/main` and `HEAD`;
-4. `workflows`: `.github/workflows/` holds only regular files, and every
+3. `design-tools`: a workflow obtains a design tool, and the documentation
+   states its version, only as `xtask/design-tools.toml` registers it;
+4. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
+   the commit message hook. The base is the commit that the environment
+   variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
+   is the merge base of `origin/main` and `HEAD`;
+5. `workflows`: `.github/workflows/` holds only regular files, and every
    `.yml` or `.yaml` file there, in any subdirectory, is UTF-8 and one YAML
    document with scalar keys, without anchors, aliases, merge keys, repeated
    keys or characters that YAML parsers read differently. No workflow
@@ -47,10 +49,10 @@ first one that fails:
    `secrets` in an expression, an `if` condition or a key, even inside a
    string literal.
 
-The `docs` and `workflows` steps read only files that Git tracks, so build
-output and ignored files do not change the result; add a new file to the index
-with `git add` before running the check. The `docs` step reads Markdown files
-only; design files and models are not part of it.
+The `docs`, `design-tools` and `workflows` steps read only files that Git
+tracks, so build output and ignored files do not change the result; add a new
+file to the index with `git add` before running the check. The `docs` step
+reads Markdown files only; design files and models are not part of it.
 
 `cargo xtask check --receipt <path>` also writes a JSON receipt of the run to
 `<path>`, whether the check passes or fails. It records, in this order, the
@@ -151,16 +153,17 @@ apply from the first one, and the directory layout is fixed with it.
   runner. KiCad is the versioned macOS disk image with its SHA-256 and, on the
   runner, the official `kicad/kicad` container image pinned by its manifest
   digest; the `full` variant of the image is used because the plain one lacks
-  KiCad's 3D model library. build123d and every package
-  it depends on are exact PyPI versions with file hashes, installed with
-  `pip install --require-hashes` on one fixed Python minor version from 3.11
-  to 3.14. Sources that keep only the latest version, such as KiCad's Ubuntu
-  PPA, and development snapshots are not used for pinning. Upgrading a tool is
-  a change of its own that updates both digests; the outputs of released
-  revisions are then generated again and kept as described under released
-  outputs below. The symbol, footprint and 3D model libraries that the checks
-  use are pinned too; how they are pinned is fixed with the first design
-  file.
+  KiCad's 3D model library. build123d and every package it depends on are
+  exact PyPI versions with file hashes, installed with `pip install
+  --require-hashes` on one fixed Python minor version from 3.11 to 3.14. The
+  `design-tools` step of the check compares the workflows and the
+  documentation with the registered versions and digests. Sources that keep
+  only the latest version, such as KiCad's Ubuntu PPA, and development
+  snapshots are not used for pinning. Upgrading a tool is a change of its own
+  that updates both digests; the outputs of released revisions are then
+  generated again and kept as described under released outputs below. The
+  symbol, footprint and 3D model libraries that the checks use are pinned too;
+  how they are pinned is fixed with the first design file.
 - **Sources.** Each electrical module (for example the screen connection, the
   keyboard or the power circuit) keeps its editable schematic and board layout
   as KiCad files: `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`,

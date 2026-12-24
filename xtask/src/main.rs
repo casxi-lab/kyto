@@ -3,7 +3,9 @@
 
 mod check;
 mod commits;
+mod design_tools;
 mod docs;
+mod fields;
 mod receipt;
 mod repo;
 mod workflows;
@@ -21,7 +23,7 @@ struct Command {
 const COMMANDS: &[Command] = &[
     Command {
         name: "check",
-        about: "Run the format, Clippy, test, documentation, commit message and workflow checks; with --receipt <path>, also write a JSON receipt of the run",
+        about: "Run the format, Clippy, test, documentation, design tool version, commit message and workflow checks; with --receipt <path>, also write a JSON receipt of the run",
     },
     Command {
         name: "help",

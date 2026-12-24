@@ -17,6 +17,10 @@ rust-version = "1.99"
 # back from one, so the standard-library support of the default feature is
 # left out.
 serde_json = { version = "=1.0.154", default-features = false, features = ["preserve_order"] }
+# The table of the design tools is TOML, parsed from a string into a table,
+# which needs the parser and the serde support; none is written, so the writer
+# and the standard-library support of the default features are left out.
+toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde"] }
 # The workflows step uses the event parser on text that is already UTF-8,
 # so the input-decoding support of the default feature is left out.
 yaml-rust2 = { version = "=0.13.0", default-features = false }

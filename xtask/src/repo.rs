@@ -1,7 +1,8 @@
 //! The repository as Git tracks it.
 //!
-//! The docs and workflows steps read tracked files only, so a fresh clone and
-//! a working copy with build output or ignored files give the same result.
+//! The docs, design-tools and workflows steps read tracked files only, so a
+//! fresh clone and a working copy with build output or ignored files give the
+//! same result.
 
 use std::collections::BTreeMap;
 use std::fs;

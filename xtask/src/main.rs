@@ -3,9 +3,13 @@
 
 mod check;
 mod commits;
+mod design_tools;
 mod docs;
+mod fields;
+mod files;
 mod receipt;
 mod repo;
+mod sexpr;
 mod workflows;
 
 use std::path::PathBuf;
@@ -21,7 +25,7 @@ struct Command {
 const COMMANDS: &[Command] = &[
     Command {
         name: "check",
-        about: "Run the format, Clippy, test, documentation, commit message and workflow checks; with --receipt <path>, also write a JSON receipt of the run",
+        about: "Run the format, Clippy, test, documentation, file, design tool version, commit message and workflow checks; with --receipt <path>, also write a JSON receipt of the run",
     },
     Command {
         name: "help",

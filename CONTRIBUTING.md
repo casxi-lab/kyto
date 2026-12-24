@@ -32,11 +32,19 @@ first one that fails:
 1. `fmt`, then `clippy` with warnings as errors, then `test`, each first in
    the `xtask` workspace and then in the `tools` workspace;
 2. `docs`: relative links and anchors in the Markdown files;
-3. `commits`: the header of every commit message in `<base>..HEAD` keeps to
-   the rules of the commit message hook. The base is the commit that the
-   environment variable `CHECK_BASE` names; when it is unset, empty or all
-   zeros, the base is the merge base of `origin/main` and `HEAD`;
-4. `workflows`: `.github/workflows/` holds only regular files, and every
+3. `files`: every file lies in a directory that the repository uses, is of a
+   kind that belongs there and holds at most 10 MiB; the paths in KiCad files
+   and the third-party models keep to the rules of the
+   [design files](#design-files);
+4. `design-tools`: a workflow obtains a design tool, and `README.md`,
+   `AGENTS.md`, `docs/scope.md` and this page state its version, only as
+   `xtask/design-tools.toml` registers it; they name another release by its
+   series, such as `KiCad 9`;
+5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
+   the commit message hook. The base is the commit that the environment
+   variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
+   is the merge base of `origin/main` and `HEAD`;
+6. `workflows`: `.github/workflows/` holds only regular files, and every
    `.yml` or `.yaml` file there, in any subdirectory, is UTF-8 and one YAML
    document with scalar keys, without anchors, aliases, merge keys, repeated
    keys or characters that YAML parsers read differently. No workflow
@@ -47,10 +55,10 @@ first one that fails:
    `secrets` in an expression, an `if` condition or a key, even inside a
    string literal.
 
-The `docs` and `workflows` steps read only files that Git tracks, so build
-output and ignored files do not change the result; add a new file to the index
-with `git add` before running the check. The `docs` step reads Markdown files
-only; design files and models are not part of it.
+The `docs`, `files`, `design-tools` and `workflows` steps read only files that
+Git tracks, so build output and ignored files do not change the result; add a
+new file to the index with `git add` before running the check. The `docs` step
+reads Markdown files only; design files and models are not part of it.
 
 `cargo xtask check --receipt <path>` also writes a JSON receipt of the run to
 `<path>`, whether the check passes or fails. It records, in this order, the
@@ -140,31 +148,59 @@ of that job and whether it is required are set by the same change.
 
 ## Design files
 
-The electronic design tool is KiCad 10.0.8. The mechanical design tool is
+The electronic design tool is KiCad 10.0.9. The mechanical design tool is
 build123d 0.13.0, a Python library that builds parametric solid models in
-code on Open CASCADE. No design file or model exists yet; the rules below
-apply from the first one, and the directory layout is fixed with it.
+code on Open CASCADE. No design file or model exists yet; the directory layout
+and the rules below apply from the first one.
 
-- **Tool versions.** Each tool is pinned to one exact version, and the
-  repository records how that version is obtained, with its digest, both on
-  macOS and on the hosted runner. KiCad is the versioned macOS
-  disk image with its SHA-256 and, on the runner, the official `kicad/kicad`
-  container image pinned by its manifest digest. build123d and every package
-  it depends on are exact PyPI versions with file hashes, installed with
-  `pip install --require-hashes` on one fixed Python minor version from 3.11
-  to 3.14. Sources that keep only the latest version, such as KiCad's Ubuntu
-  PPA, and development snapshots are not used for pinning. Upgrading a tool is
-  a change of its own that updates both digests; the outputs of released
-  revisions are then generated again and kept as described under released
-  outputs below. The symbol, footprint and 3D model libraries that the checks
-  use are pinned too; how they are pinned is fixed with the first design
-  file.
+| Directory | What it holds |
+| --- | --- |
+| `electrical/<module>/` | The KiCad project of one electrical module and its bill of materials |
+| `electrical/lib/` | The symbol and footprint libraries that the modules share |
+| `mechanical/dimensions/` | The nominal dimensions that board designs and models share, with their sources |
+| `mechanical/shared/<part>/` | The model of a part that both forms use |
+| `mechanical/landscape/<part>/`, `mechanical/clamshell/<part>/` | The model of a part of one form |
+| `mockups/<form>/<layout>/` | The drawings and records of the mockups of one layout; a layout under comparison is marked as a candidate, and the ones that are not chosen are removed |
+| `bench/<item>/` | The design files of one piece of bench hardware |
+
+The `files` step of the check accepts only these kinds of file there: KiCad's
+sources and library tables, Python programs, Markdown, SVG, CSV and TOML, and
+the third-party models that `mechanical/third-party-models.toml` lists with a
+checked license. It refuses submodules, images other than SVG, PDF files,
+archives and exports in the whole repository, and every file outside `tools/`
+that is not UTF-8 text.
+A new directory at the root of the repository, or a new kind of design file,
+is added to `xtask/src/files.rs` by the change that needs it.
+
+- **Tool versions.** Each tool is pinned to one exact version, and
+  [`xtask/design-tools.toml`](xtask/design-tools.toml) registers that version
+  and how it is obtained, with its digest, both on macOS and on the hosted
+  runner. KiCad is the versioned macOS disk image with its SHA-256 and, on the
+  runner, the official `kicad/kicad` container image pinned by its manifest
+  digest; the `full` variant of the image is used because the plain one lacks
+  KiCad's 3D model library. build123d and every package it depends on are
+  exact PyPI versions with file hashes, installed with `pip install
+  --require-hashes` on one fixed Python minor version from 3.11 to 3.14. The
+  `design-tools` step of the check compares the workflows and the
+  documentation with the registered versions and digests. Sources that keep
+  only the latest version, such as KiCad's Ubuntu PPA, and development
+  snapshots are not used for pinning. Upgrading a tool is a change of its own
+  that updates both digests; the outputs of released revisions are then
+  generated again and kept as described under released outputs below. The
+  symbol, footprint and 3D model libraries that the checks use are pinned too;
+  how they are pinned is fixed with the first design file.
 - **Sources.** Each electrical module (for example the screen connection, the
   keyboard or the power circuit) keeps its editable schematic and board layout
   as KiCad files: `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`,
   `.kicad_pro` and `.kicad_dru`, and `.kicad_jobset` when output jobs are
-  used. `.kicad_prl`, `fp-info-cache` and the `.history` directory are local
-  files, not sources.
+  used. `.kicad_prl`, `fp-info-cache`, the automatic saves `_autosave-*` and
+  the `.history` directory are local files, not sources, and are not tracked. A
+  library or a 3D model is named relative to the project, as
+  `${KIPRJMOD}/../lib/...`, or through the variable of one of KiCad's own
+  libraries, such as `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. The
+  directory of the plots is relative to the board, and no path in a project
+  file leaves the repository. No KiCad file names a path on one machine or has
+  another file or an image embedded in it.
 - **Models.** Each part (for example the enclosure, the keycaps or a bracket)
   is a build123d model: a Python program (`.py`) that builds the part and its
   assembly. Sources and models are the only design files that are edited by
@@ -199,13 +235,19 @@ apply from the first one, and the directory layout is fixed with it.
   and placement files) are committed. STEP exports, print models and photos
   are attached to the release, and the repository keeps a list of them with
   their file names, sizes, SHA-256 digests and the commit and tool versions
-  they were generated with. No large-file extension is used. Design sources
-  and models are always committed. Creating a release, and ordering boards,
-  parts or prints, are separate authorized actions.
+  they were generated with. No large-file extension is used. Until the first
+  revision is released, none of these outputs is committed; the change that
+  releases it fixes where they are kept. The `files` step refuses the Gerber,
+  drill, STEP and print files by their extensions; a bill of materials and a
+  placement file are CSV files, which it cannot tell from other tables. Design
+  sources and models are always committed. Creating a release, and ordering
+  boards, parts or prints, are separate authorized actions.
 - **Third-party models.** Reference models from other makers, such as the
-  STEP model of the compute module, are not committed before their licenses
-  are checked; the repository records where they were downloaded from and
-  their SHA-256.
+  STEP model of the compute module, are listed in
+  [`mechanical/third-party-models.toml`](mechanical/third-party-models.toml)
+  with the address they were downloaded from, their SHA-256 and their license.
+  Until a license is checked it is listed as `unchecked`, and the model is not
+  committed.
 - **Shared dimensions.** Board outlines, mounting holes, connector, button
   and port positions, the screen window and the key interface appear in both
   the board design and the models. Both are kept here and are checked against
@@ -519,7 +561,9 @@ system belong to krepi.
 ## Commit messages
 
 Commit messages use English Conventional Commits with a header of at most 72
-characters, for example `docs(scope): describe the fit tests`. The accepted
+characters, for example `docs(scope): describe the fit tests`, and a blank
+line between the header and the body, since Git reads the whole first
+paragraph as the subject. Characters are counted, not bytes. The accepted
 types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
 `build`, `ci`, `chore` and `revert`. Headers that start with `Merge `,
 `Revert `, `fixup! ` or `squash! ` are accepted as they are. The `commits`

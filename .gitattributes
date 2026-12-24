@@ -1,0 +1,13 @@
+# The sources of the design tools have LF line ends on every system, so that
+# the tools and the checks read the same bytes everywhere.
+*.kicad_dru text eol=lf
+*.kicad_jobset text eol=lf
+*.kicad_mod text eol=lf
+*.kicad_pcb text eol=lf
+*.kicad_pro text eol=lf
+*.kicad_sch text eol=lf
+*.kicad_sym text eol=lf
+fp-lib-table text eol=lf
+sym-lib-table text eol=lf
+*.csv text eol=lf
+*.py text eol=lf

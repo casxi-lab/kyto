@@ -221,21 +221,22 @@ Other parts of casξ work with kyto's hardware:
   to do otherwise is open. The battery housing and connector, the exact parts
   of the design that is chosen and the battery capacity are open too.
   Development uses a stable external supply.
-- **Design tools.** Chosen: KiCad 10.0.8 for electronic design and build123d
-  0.13.0 for mechanical models, with the rules in
+- **Design tools.** Chosen: KiCad 10.0.9 for electronic design and build123d
+  0.13.0 for mechanical models, with the directory layout and the rules in
   [Contributing](../CONTRIBUTING.md#design-files). Still open, and fixed with
-  the first design file: the directory layout, the Python version, the locked
-  Python dependencies, how the symbol, footprint and 3D model libraries are
-  pinned, the name of the design tool job and whether it is required, and how
-  the checks judge KiCad's board STEP and the 3MF print models.
+  the first design file: the Python version, the locked Python dependencies,
+  how the symbol, footprint and 3D model libraries are pinned, the name of the
+  design tool job and whether it is required, and how the checks judge KiCad's
+  board STEP and the 3MF print models.
 - **Display, input and rendering stack.** krepi's display stack covers RP1 MIPI
   DSI (with RP1 I2C and GPIO control side-channels) and BCM2712 HDMI over the
   HVS, with CPU software rendering and software rotation in kosmo; the screen
   panel chosen for both forms operates within those display interfaces (native
   4-lane RP1 MIPI DSI primary, with a BCM2712 HDMI0 fallback bay in the
   landscape handheld and in one of the two clamshell layouts under comparison).
-  The landscape keyboard and the clamshell keyboard remain to be matched as
-  they are chosen.
+  The keyboards chosen for both forms stay within the input path of the
+  Keyboard row: USB HID on the RP1 xHCI ports, at a root port or behind a
+  single-tier hub.
 - **Thermal design.** The cooling parts, fan and air path have not been chosen; they
   follow measurements of the device under sustained load.
 - **Measurement data and binary files.** Raw files of measurements taken by

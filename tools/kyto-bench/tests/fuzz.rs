@@ -18,7 +18,7 @@
 //! sleeps or reads the system clock.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;

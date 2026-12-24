@@ -933,16 +933,18 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
     // A device that gives nothing from the key on shows it once two frame
     // periods have passed since the key was sent, five milliseconds before the
     // step started, though the baseline came less than ten periods ago. A
-    // single frame after the key shows that the device goes on.
-    for (timeout, frame, stalls) in [
+    // single frame after the key shows that the device goes on, and a signal
+    // that was lost after it that no frame had to come.
+    for (timeout, act, stalls) in [
         (28, None, false),
         (29, None, true),
         (150, None, true),
-        (150, Some(2751), false),
+        (150, Some((2751, Act::Frame(OLD))), false),
+        (150, Some((2760, display(SignalSeen::Lost))), false),
     ] {
         let mut script = passing();
         script.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at < 2740);
-        script.extend(frame.map(|at| (at, Act::Frame(OLD))));
+        script.extend(act);
         script.sort_by_key(|(at, _)| *at);
         let to = format!("timeout_ms = {timeout}, max_latency_ns");
         assert_eq!(stalled(&script, limit, &to), stalls, "{timeout} ms");

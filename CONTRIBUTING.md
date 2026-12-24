@@ -699,7 +699,9 @@ change that adds it.
   through the `hidapi` crate, whose bundled C library its build compiles on
   macOS; and `kyto-self-test`, in `tools/self-test/`, which writes the
   kernel of the bench self-test from its instruction words. External
-  dependencies come only from crates.io and are pinned to exact versions.
+  dependencies come only from crates.io and are pinned to exact versions. The
+  tests of `kyto-bench` also use `firmware/link`, the packets of the key
+  injector, from the workspace of the firmware.
   The tool does not depend on any one bench or on the system under test:
   what it knows of a board is in the board's
   [description](docs/bench/formats.md#board-descriptions), and what

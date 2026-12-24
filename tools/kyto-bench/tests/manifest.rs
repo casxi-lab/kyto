@@ -2,11 +2,11 @@
 //! settings and the copied code: every external dependency is an exact
 //! version from crates.io, declared once in the workspace under a comment
 //! that explains its features, the lock file holds nothing but crates.io
-//! packages and the workspace members, a member with Clippy settings of its
-//! own keeps every ban of the workspace, only `kyto-bench-os` has lints of
-//! its own and depends on `libc`, the bans are lifted only where they are
-//! listed, and the code copied from krepi has the digests that `PORTING.md`
-//! records.
+//! packages, the workspace members and the one package shared with the
+//! firmware, a member with Clippy settings of its own keeps every ban of the
+//! workspace, only `kyto-bench-os` has lints of its own and depends on `libc`,
+//! the bans are lifted only where they are listed, and the code copied from
+//! krepi has the digests that `PORTING.md` records.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,12 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// The keys a workspace dependency may have.
 const DEPENDENCY_KEYS: [&str; 3] = ["version", "default-features", "features"];
+
+/// The one package that is neither a member nor from crates.io, with its path
+/// from the member that uses it: the packets of the key injector, which are
+/// part of the firmware. So far only the tests of that member use them.
+const SHARED: (&str, &str) = ("kyto-link", "../../firmware/link");
+const SHARED_USER: &str = "kyto-bench";
 
 /// The one member with lints of its own, which may use unsafe code and
 /// depends on `libc`.
@@ -235,6 +241,18 @@ fn dependencies_are_commented_exact_crates_io_pins() {
     let member_dirs: BTreeSet<&str> = members.iter().map(|(dir, _)| dir.as_str()).collect();
     for (dir, manifest) in &members {
         for kind in ["dev-dependencies", "build-dependencies", "target"] {
+            if (dir.as_str(), kind) == (SHARED_USER, "dev-dependencies") {
+                let (name, path) = SHARED;
+                let only: Table = format!("{name} = {{ path = \"{path}\" }}")
+                    .parse()
+                    .expect("the table parses");
+                let own = table(manifest, kind, dir);
+                assert_eq!(*own, only, "{dir} has only {name} in its {kind}");
+                let shared = workspace_dir().join(dir).join(path).join("Cargo.toml");
+                let shared = parse(&read(&shared), &shared);
+                assert_eq!(package_name(&shared), name, "{path} is {name}");
+                continue;
+            }
             assert!(!manifest.contains_key(kind), "{dir} has no {kind} table");
         }
         let Some(dependencies) = manifest.get("dependencies") else {
@@ -296,6 +314,7 @@ fn lock_file_has_only_crates_io_and_members() {
         .collect();
 
     let mut locked_members = BTreeSet::new();
+    let mut shared = 0;
     for package in packages {
         let package = package.as_table().expect("a package is a table");
         let name = package
@@ -321,6 +340,13 @@ fn lock_file_has_only_crates_io_and_members() {
                     "{name} has a SHA-256 checksum"
                 );
             }
+            None if name == SHARED.0 => {
+                assert!(
+                    !package.contains_key("dependencies"),
+                    "{name} brings no other package"
+                );
+                shared += 1;
+            }
             None => {
                 assert!(
                     member_names.contains(name),
@@ -334,6 +360,7 @@ fn lock_file_has_only_crates_io_and_members() {
         locked_members, member_names,
         "every member is in the lock file"
     );
+    assert_eq!(shared, 1, "{} is in the lock file once", SHARED.0);
 
     // Each pin is a version in the lock file, without build metadata.
     let pins = table(

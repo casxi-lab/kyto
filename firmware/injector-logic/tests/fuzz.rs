@@ -130,7 +130,6 @@ impl Model {
                     assert_eq!(session, self.session);
                     assert!(!self.pull_up);
                     self.pull_up = !self.stuck;
-                    self.held = KeyReport::NONE;
                     self.ahead = false;
                     Some(Input::PullUp(self.pull_up))
                 }
@@ -163,7 +162,9 @@ impl Model {
                 Output::Disconnect => {
                     self.pull_up = self.pull_up && self.stuck;
                     self.buffer = None;
-                    self.ends.insert(self.now, self.held);
+                    // To the board the keyboard is gone, and its keys with it.
+                    let held = std::mem::replace(&mut self.held, KeyReport::NONE);
+                    self.ends.insert(self.now, held);
                     Some(Input::PullUp(self.pull_up))
                 }
                 Output::Restart => {

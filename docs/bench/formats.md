@@ -2195,7 +2195,7 @@ another level of a signal than the hand gave it is an input error.
 | --- | --- |
 | `format` | `"rgb24"`, `"rgb32"`, `"yuy2"` or `"uyvy"`, the pixels that the device gives |
 | `width`, `height`, `frame_period_ns` | The size of a frame in pixels, `width` an even number with `"yuy2"` and `"uyvy"`, and the time from one frame to the next, as the device states it and not as the frames arrive, rounded down to a nanosecond, at least 1 |
-| `ready_timeout_ms` | How long the device may take to be ready and, when it cannot tell whether it has a signal, how long it may give no picture, which is many times `frame_period_ns`. When such a device stops for less than this before the `end` event of a cold boot, nothing tells it from a board that sent no signal |
+| `ready_timeout_ms` | How long the device may take to be ready and, when it cannot tell whether it has a signal, how long it may give no picture, which is many times `frame_period_ns`. When such a device stops for less than this after a picture of its own, nothing tells it from a board that sent no signal |
 | `lossless`, `lossless_record_sha256` | Whether every pixel is bit for bit the one that the board sent, and the SHA-256 of the receipt or other record that shows it. `lossless` is `true` only with that digest and with `"rgb24"` or `"rgb32"`, and `false` when left out; the digest stands only beside `lossless = true`. A run shows it with `"tolerance"` steps whose two limits are 0, on regions that together cover a known frame |
 | `no_signal` | A list of `{ x, y, width, height, sha256 }`, empty when left out: regions, each inside the frame, of the pictures that the device shows by itself while it has no signal, each a part that is bit for bit the same in every such picture. A device that cannot tell whether it has a signal needs at least one, and has failed without. A frame in which one of them has these [bytes](#comparing-a-region) counts as a lost signal, not as a frame of the board |
 | `latency_min_ns`, `latency_max_ns`, `latency_samples`, `latency_record_sha256` | The bounds of the time from when the board sends a frame until that frame arrives on the host, their errors included, the first at most the second; the number of samples behind them, at least 1; and the SHA-256 of the record that measured them. All four or none; without them, no latency is worked out |
@@ -2440,7 +2440,7 @@ it handled each key, and print it on the console when it is asked to.
 | `send` | The text that asks for it, as in a `send` step |
 | `from`, `to` | The markers of its first and its last line |
 | `timeout_ms` | The longest wait for the last line |
-| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks once the steps so far leave no key held, whether or not their reports were taken, and before the next step starts. After a `"hold"` that is before an `expect_region` step that looks for what it shows |
+| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks once the steps so far leave no key held, whether or not their reports were taken, and before the next step starts. After a `"hold"`, the run therefore asks before the `expect_region` step that looks for what the key shows |
 
 A run asks once more after the last step when keys were pressed since, whether
 or not one is still held. The first line is the first one of `from` that

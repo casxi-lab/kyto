@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::document::Version;
 use crate::observe::{MarkerSeen, StepSeen, TraceSeen};
 use crate::plan::{AfterFailedStep, Entry, Measure};
-use crate::power::{command, nanos};
-use crate::receipt::{Command, Event, EventKind, Taken};
-use crate::records::SystemLogSeen;
+use crate::power::nanos;
+use crate::receipt::{Event, EventKind, Taken};
+use crate::records::{self, SystemLogSeen};
 use crate::steps::{Action, InjectStep, Keys, key_of};
 
 /// A complete line of the console output: where it starts, where its content
@@ -284,21 +284,7 @@ impl<'a> Progress<'a> {
     /// of `from`, to the end of the cold boot or the first line of `to` that
     /// starts after that.
     pub fn stretch(&self, measure: &Measure) -> (Option<u64>, Option<u64>) {
-        let at = |is: fn(&Event) -> bool| {
-            let event = self.events.iter().find(|event| is(event));
-            event.map(|event| event.at_ns)
-        };
-        let line = measure.from.as_ref().map(|name| self.marker(name, 0));
-        let from = match line {
-            None => at(|event| command(event) == Some(Command::On)),
-            Some(line) => line.map(|line| line.at_ns),
-        };
-        let after = line.flatten().map_or(0, |line| line.line + 1);
-        let to = from.and_then(|_| match &measure.to {
-            None => at(|event| matches!(event.event, EventKind::End { .. })),
-            Some(name) => self.marker(name, after).map(|line| line.at_ns),
-        });
-        (from, to)
+        records::stretch(measure, self.events, |name, from| self.marker(name, from))
     }
 
     /// What became, by `now`, of the last request for that record: its last

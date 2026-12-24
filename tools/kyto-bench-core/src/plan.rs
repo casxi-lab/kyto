@@ -639,10 +639,11 @@ impl Entry {
         let side = |pixels: u32| (1..=MAX_SIDE).contains(&pixels);
         let mut regions = BTreeSet::new();
         for region in &self.regions {
+            let at = at(&format!("regions.{}", region.name));
             check! {
-                at("regions") => is_name(&region.name) && regions.insert(&region.name),
+                &at => is_name(&region.name) && regions.insert(&region.name),
                     "the names of regions are distinct names";
-                at("regions") => side(region.width) && side(region.height), SIDE;
+                &at => side(region.width) && side(region.height), SIDE;
             }
         }
         let looks = self
@@ -661,10 +662,11 @@ impl Entry {
                 at("system_log") => (1..=1000).contains(&log.every_presses), "every 1 to 1000 presses";
             }
         }
-        for stretch in &self.measure {
+        for (index, stretch) in self.measure.iter().enumerate() {
+            let at = at(&format!("measure.{index}"));
             check! {
-                at("measure") => is_name(&stretch.meter), NOT_A_NAME;
-                at("measure") => (10..=60_000).contains(&stretch.period_ms), "the period is 10 ms to 1 min";
+                &at => is_name(&stretch.meter), NOT_A_NAME;
+                &at => (10..=60_000).contains(&stretch.period_ms), "the period is 10 ms to 1 min";
             }
         }
         check! {

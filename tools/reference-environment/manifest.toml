@@ -244,12 +244,12 @@ sha256 = "ac67ce91f4ae499fb38111628c6ebf432cdca4af4ec9910547871695627a0464"
 [[disk_file]]
 source = "install.sh"
 target = "reference-environment/install.sh"
-sha256 = "d5342e2c073c74840fe84d03de277ea78b2ca29f5f6f294ffc6f6fba560f0dec"
+sha256 = "43e644d2d3d88de8c77118a78cc58c9809be6c4f94c7fa9687f528bdf341fd09"
 
 [[disk_file]]
 source = "load.sh"
 target = "reference-environment/load.sh"
-sha256 = "a1361d4a1a74d47f2e1ff7c1258b302afd6e7e6b6d073b7884287ee8c9decd83"
+sha256 = "496e2e434b29ac86dcb2f6d373f5a66f8324559dd0872d8d3f3d026af6380075"
 
 [[disk_file]]
 source = "packages.sha256"

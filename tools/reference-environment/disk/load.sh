@@ -66,9 +66,10 @@ record() {
 }
 
 # hold NAME COMMAND...: runs the command that makes the state and keeps the
-# table while it runs. Ctrl-C and other signals end that command and not this
-# script, which still marks the end. A command that was ended early can have the
-# status 0, so the time that the state lasted counts too.
+# table while it runs. Ctrl-C reaches every process of the terminal; it ends
+# that command and not this script, which still marks the end. A command that
+# was ended early can have the status 0, so the time that the state lasted
+# counts too.
 hold() {
     local name=$1 result=0 table begin end lasted
     shift
@@ -103,15 +104,15 @@ read_disk() {
 }
 
 # The picture stays until the input of kmstest ends, which is when `sleep`
-# does. If kmstest ends first, `sleep` is ended too; `exec` makes the number of
-# the process its own.
+# does. If kmstest ends first, `sleep` is ended too, with the one signal that
+# cannot get lost while bash is still starting it.
 show_picture() {
     local result=0 sleeper
-    coproc exec sleep "$seconds"
+    coproc sleep "$seconds"
     sleeper=$COPROC_PID
     kmstest --device="/dev/dri/$card" --connector=HDMI-A-1 \
         --crtc=1920x1080@60 --pattern=smpte <&"${COPROC[0]}" || result=$?
-    kill "$sleeper" 2>/dev/null || true
+    { kill -KILL "$sleeper" && wait "$sleeper"; } 2>/dev/null || true
     return "$result"
 }
 

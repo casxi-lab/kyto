@@ -47,10 +47,12 @@ mapfile -t packages < <(cut --characters=67- packages.sha256)
 systemctl mask "$service"
 
 # The records of the time before are made once, also when this script runs
-# again. The empty file says that they are complete.
+# again. The empty file says that they are complete, and it is made only when
+# they are on the disk.
 mkdir --parents "$records"
 if [[ ! -e $records/before ]]; then
     record before
+    sync
     touch "$records/before"
 fi
 DEBIAN_FRONTEND=noninteractive dpkg --install "${packages[@]}"

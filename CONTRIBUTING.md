@@ -348,12 +348,19 @@ is added to `xtask/src/files.rs` by the change that needs it.
 ## Firmware
 
 The firmware of the microcontrollers is a Cargo workspace under `firmware/`,
-written in Rust on the [Embassy](https://embassy.dev) libraries. Each image is
-a member of the workspace:
+written in Rust on the [Embassy](https://embassy.dev) libraries. Its members
+are the images, what they decide and the packets of their serial links:
 
-| Directory | Image |
+| Directory | What it holds |
 | --- | --- |
 | [`firmware/injector/`](firmware/injector) | The key injector of the bench, for the RP2350 of a Raspberry Pi Pico 2. So far it only starts the chip and feeds the watchdog; it has no USB code |
+| [`firmware/injector-logic/`](firmware/injector-logic) | What the key injector decides: sessions, reports, time limits and refusals. No image uses it yet |
+| [`firmware/link/`](firmware/link) | The packets between the bench host and the key injector, for the firmware and the bench tool alike |
+
+[The page of the key injector](docs/firmware/injector.md) describes the packets
+and what the host has to do. The [requirements](docs/firmware/requirements.md)
+state what the decisions must keep to, and the
+[contract](docs/firmware/contract.md) names the tests of each one.
 
 **No image may be written to a board yet.** The check for code that writes the
 one-time programmable memory of the RP2350 reads only our own sources so far,
@@ -369,7 +376,10 @@ not the images. The manifest of the images says so too, in `for_boards` and
   that it relies on. An image holds the start of the chip, its watchdog and the
   access to its peripherals. What the device does with them, in which order,
   within which time and what it refuses, is decided in a package without unsafe
-  code that is tested on the host.
+  code that is tested on the host. Such a package has written requirements and a
+  contract, contract tests with negative cases, and fuzz tests of what comes over
+  a serial link. The fuzz tests make a fixed number of cases from a fixed seed
+  with the other tests of the workspace.
 - **Packages.** They come only from crates.io, in exact versions.
   [`firmware/allowed-crates.toml`](firmware/allowed-crates.toml) lists every
   package that Cargo resolves, with its version, its features, the license
@@ -803,8 +813,9 @@ document or comment here uses them. A document states the technical content:
 
 Requirement ids such as `VERD-R01`, `PROV-R01` and `POWER-R01` are labels of
 the requirements of the bench tool in
-[its requirements](docs/bench/requirements.md), not plan numbers, and
-documents, comments and tests may use them.
+[its requirements](docs/bench/requirements.md), and `LINK-R01` and `INJ-R01` of
+those of the firmware in [its own](docs/firmware/requirements.md). They are not
+plan numbers, and documents, comments and tests may use them.
 
 ## License
 

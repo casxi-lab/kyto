@@ -138,9 +138,11 @@ a run plan that boots it from the network and sends it a line. It has run on
 simulated devices and on a bench. A receipt is evidence only when a clean,
 known revision of the tool wrote it on real devices. The firmware in
 `firmware/` has one image, for the key injector of the bench, which so far only
-starts its chip and must not be written to a board yet. Apart from the bench
+starts its chip and must not be written to a board yet. What the injector
+decides and the packets of its serial link are written and tested on the host;
+no image uses them yet. Apart from the bench
 tool, the board descriptions, the formats of run plans and receipts, the bench
-self-test and this image, none of the items above exists today. Until a power
+self-test and this firmware, none of the items above exists today. Until a power
 circuit exists, the development boards, a whole Raspberry Pi 5 board and a
 Compute Module 5 in its official IO board, run from a stable external supply.
 
@@ -171,8 +173,10 @@ The bench tool, written in Rust, is under `tools/`, with the
 [contract](docs/bench/contract.md) under `docs/bench/`. The firmware of the
 microcontrollers, also in Rust, is under `firmware/`; its first image only
 starts the chip of the bench's key injector and must not be written to a board
-yet. When work on the design
-starts, the repository will keep:
+yet. [The page of the key injector](docs/firmware/injector.md) describes how
+the bench host will command it; its [requirements](docs/firmware/requirements.md)
+and their [contract](docs/firmware/contract.md) are beside it. When work on the
+design starts, the repository will keep:
 
 - the editable design sources of each electrical module (KiCad schematics and
   board layouts) under `electrical/`, and the parametric models and assemblies

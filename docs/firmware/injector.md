@@ -1,0 +1,230 @@
+# The key injector
+
+The key injector is the bench device that presses keys on the board under test:
+a Raspberry Pi Pico 2 that the board sees as a USB keyboard. The bench host
+commands it over a serial line. This page is the interface between the two:
+the frames, the commands, the answers, and what a program on the host has to
+do. The [requirements](requirements.md) state what the firmware must do, and the
+[contract](contract.md) names the tests.
+
+The packets are in `firmware/link`, the decisions in `firmware/injector-logic`.
+Both are tested on the host only. No image has these commands yet, and no
+time on this page has been measured on hardware: each is a design value.
+
+`tools/kyto-bench` tests the same packets from the host's side. A pull request
+that changes the packets in `firmware/link` changes those tests as well.
+
+## Words
+
+- **Board**: the board under test, whose USB port the injector is plugged into.
+- **Pull-up**: the resistor on the USB data line `D+`. While it is on, the board
+  sees a USB device. It also puts a voltage on the board, so it must be off
+  whenever the board has no power.
+- **Report**: the list of every key that is held, as a USB keyboard sends it.
+- **Taken**: the board acknowledged a report. It says nothing about what the
+  software of the board did with it.
+- **Session**: the time in which the injector obeys one program on the host.
+- **Lapse**: the end of a session because the host gave no sign of life.
+
+## Line and frames
+
+The line is UART0 of the Pico 2, GPIO0 out and GPIO1 in, at 3.3 V, with 115,200
+baud, 8 data bits, no parity and 1 stop bit.
+
+A packet is a kind (1 byte), a sequence number (2), the fields of the kind, and a
+CRC-16 (2) over all bytes before it: the polynomial 0x1021, from 0xFFFF, not
+reflected, without a final XOR (CRC-16/IBM-3740). Numbers are little-endian. A
+frame is a packet in consistent overhead byte stuffing (COBS), which leaves no
+zero in it, and then one zero. It has at most 160 bytes with that zero.
+
+- After noise or lost bytes a reader is in step again at the next zero. A sender
+  can send one zero first, to end whatever came before: nothing between two
+  zeros is no frame.
+- The injector drops and counts a frame that is too long, whose stuffing or CRC
+  is wrong, whose kind it does not know, or that is longer or shorter than its
+  kind. It does not answer it. It also drops a command, other than `detach`, that
+  comes while more than three answers wait to be sent.
+- `firmware/link/tests/frames.txt` has one frame of each kind.
+
+## Commands
+
+The host numbers its commands from 1 to 65535 and then from 1 again. Zero is the
+number of what the injector says by itself.
+
+| Kind | Command | Fields | What it does |
+| --- | --- | --- | --- |
+| 0x01 | `identify` | none | Asks for `identity` |
+| 0x02 | `status` | none | Asks for `done`, for the state in it |
+| 0x03 | `open` | session (4) | Opens a session under this number, which the host draws at random and which is not zero. A session that is open ends |
+| 0x04 | `attach` | session (4) | Turns the pull-up on. This command alone does so |
+| 0x05 | `keys` | session (4), time in ms (2), modifiers (1), keys (6) | Sends one report: every key that is held from now on. The time is how long the board may take to take it |
+| 0x06 | `beat` | session (4) | Shows that the host is alive |
+| 0x07 | `detach` | none | Releases every key, then turns the pull-up off and ends the session |
+
+Modifiers has one bit for each of the usages 0xE0 to 0xE7, from the lowest bit.
+Keys are usages 0x04 to 0xDF of the keyboard page, each once, then zeros.
+
+`identify`, `status` and `detach` need no session, so that a program that only
+switches the supply off can disconnect a keyboard that another one connected.
+A session makes a command from before a reset harmless: after any reset no
+session is open, and the number of the one before is refused. The number of
+starts would not do alone, since it is 1 again after the injector lost its
+power.
+
+A sign of life is a command of the open session that is accepted. A command that
+is refused, `status`, `identify` and a dropped frame are none.
+
+## Answers
+
+Every command gets one answer with its sequence number: `identity`, `done`,
+`refused`, or `detached` for `detach`. Two cases differ:
+
+- a `detach` that comes while the keyboard is being disconnected takes the place
+  of the one before, so only the last one is answered. It does not make the
+  time for the release longer;
+- a command that is dropped gets none.
+
+| Kind | Answer | Fields | When |
+| --- | --- | --- | --- |
+| 0x81 | `identity` | link version (1), product (1), version (3), chip (1), stepping (1), length (4), SHA-256 (32) | The answer to `identify`. The last two are of the image in flash, worked out at the start. They are the `bytes` and the `sha256` of `image` in the manifest of the firmware |
+| 0x82 | `done` | kind of the command (1), time (8) | The command was carried out, and came at this time. For `attach`: the pull-up reads back as on. For `keys`: the report is with the USB controller |
+| 0x83 | `refused` | kind of the command (1), [reason](#reasons) (1) | Nothing was done |
+| 0x84 | `taken` | time (8) | The board took the report of the `keys` command with this sequence number, at this time |
+| 0x85 | `not-taken` | why (1), USB (1) | It is not known that the board took it. The second field is how far the board had got then |
+| 0x86 | `detached` | cause (1), release (1), time (8) | The pull-up is off, and the session is closed. The time is when the command came, or when the injector saw the lapse or the fault |
+| 0x87 | `started` | none | Once after every reset |
+
+`taken`, `not-taken` and, after a lapse or a fault, `detached` come by
+themselves. `taken` and `not-taken` go before all other packets that wait, so
+`taken` can come before the `done` of its own `keys`. A report that still waits
+when the keyboard begins to be disconnected gets no word of its own: `detached`
+ends it too.
+
+Every answer then has the same state (24 bytes):
+
+| Field | Size | Content |
+| --- | --- | --- |
+| now | 8 | The clock of the injector in microseconds since its reset |
+| starts | 4 | How often it has started since power came on, this start included. The RUN pin and a debugger that resets the whole chip begin again with 1 |
+| reset | 1 | Why it started: 0 unknown, 1 power, 2 brown-out, 3 the RUN pin, 4 a debugger, 5 the watchdog ran out, 6 a fault that the firmware found, 7 the boot ROM, as after a UF2 file was copied, 8 the main loop hung |
+| session | 4 | The open session, or zero |
+| pull-up | 1 | 1 when its register says that it is on |
+| USB | 1 | 0 `detached`, 1 `attached`: connected, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured` |
+| frames | 1 | 0 the bus stands still, 1 it runs, 2 it is suspended |
+| faults | 1 | One bit each: 0 the register of the line states lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller says that its state machine hung |
+| waiting | 1 | 1 while a report waits to be taken |
+| dropped | 2 | The commands and frames that were dropped, up to 65535 |
+
+### Why a report is not taken
+
+| Value | Name | Meaning |
+| --- | --- | --- |
+| 0 | `not-asked` | The time was over, the bus ran, and the report still waited |
+| 1 | `bus-reset` | The board reset the bus in between |
+| 2 | `reconfigured` | The board configured the keyboard again, or halted its endpoint or ended a halt |
+| 3 | `bus-stopped` | The time was over and the bus did not run |
+| 4 | `controller-fault` | The injector found a fault in itself |
+| 5 | `unacknowledged` | The time was over. The report had gone out, and no acknowledgment of it arrived |
+
+Only `not-asked` says that the board did not take the report. With the others
+the injector cannot tell. After any of them, the next `keys` can go. After
+`unacknowledged` the board may have the report, and would then drop the next one
+as a repetition of it, although it acknowledges it. So the next one that the
+board acknowledges is `unacknowledged` too.
+
+### How a keyboard is disconnected
+
+The cause is 1 `asked`, 2 `lapse` or 3 `fault`. The release is 0 when no key was
+held, 1 when the board took the report without keys, and 2 when keys were held
+and this is not known.
+
+### Reasons
+
+| Value | Name | Meaning |
+| --- | --- | --- |
+| 1 | `no-session` | No session is open: after a reset, a `detach` or a lapse |
+| 2 | `other-session` | The number is not that of the open session |
+| 3 | `attached` | `open` or `attach` while the keyboard is connected |
+| 4 | `detached` | `keys` while it is not |
+| 5 | `not-configured` | `keys` before the board configured the keyboard |
+| 6 | `busy` | `keys` or `identify` while a report waits to be taken |
+| 7 | `bad-keys` | A key that is no usage from 0x04 to 0xDF, a key twice, or a zero before a key |
+| 8 | `releasing` | The keyboard is being disconnected |
+| 9 | `fault` | `attach` after the injector found a fault in itself. It connects again only after its next start |
+| 10 | `bad-session` | `open` with the number zero |
+| 11 | `too-soon` | `attach` within 500 ms of a start or of the pull-up going off |
+
+## Times
+
+| Name | Value | Why |
+| --- | --- | --- |
+| Beat of the host | 250 ms | Three can go missing before a lapse |
+| Lapse | 1,000 ms | |
+| Release | 250 ms | Shorter than the watchdog |
+| Watchdog | 500 ms | |
+| Pull-up off | 500 ms | The board has to see that the keyboard went away |
+| Interval between two polls | 1 ms | What the keyboard asks of the board (`poll_interval_ns`) |
+
+`[input]` of an [instance configuration](../bench/formats.md#capture-and-input-parameters)
+depends on them:
+
+- `poll_interval_ns` is 1,000,000;
+- `taken_error_ns` covers how late the injector sees that a report was taken, at
+  first taken as 1 ms, one packet of at most 64 bytes that is on the line
+  already, 5.6 ms, the packet with the word itself, and the delay of the serial
+  adapter and of the host. Measure it before a latency is judged;
+- `link_timeout_ms` is at least 1,500, and more than the longer of two times. A
+  `detach` that does not arrive while the injector runs: the lapse and the
+  release, 1,250 ms, and the packet. An injector that hangs: the watchdog, and
+  the time from its reset until the pull-up is off, which is not measured yet.
+
+## What the host does
+
+1. **One command at a time**: the next one goes out when the one before was
+   answered, or when its answer is overdue. Only `detach` waits for nothing.
+2. **First** `identify`, and compare the product, the version, the length and the
+   SHA-256 with the instance configuration. Then `open` with a new random number.
+3. **Send `beat` every 250 ms** while the session is open, also while a step
+   waits for something else.
+4. **`attach` only once readings confirmed that the board has power**, then ask
+   `status` until USB is `configured`.
+5. **One `keys` for each change** of the keys that are held, and the next one
+   only after the word on the one before.
+6. **`detach` before every power off**, whatever the state, also before the first
+   one, and send no `beat` after it. Else a `detach` that gets lost would leave
+   the pull-up on for good. It may be sent again. Then wait for `detached` with
+   the pull-up off, for at most `link_timeout_ms`.
+7. **Without that answer** wait the whole time, also when the serial port failed
+   at once, because the injector disconnects by itself only then. Then switch the
+   supply off all the same, record a bench fault, end the run, and start no other
+   one until a person unplugged the injector.
+8. **After the injector went silent** take the voltage on `D+` as unknown until
+   `started` or a state says that the pull-up is off. When the watchdog runs out
+   while the pull-up is on, the manual of the chip does not say whether it goes
+   off before the firmware runs again.
+
+What the injector says becomes these parts of a [receipt](../bench/formats.md#new-events):
+
+| Receipt | From |
+| --- | --- |
+| `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
+| `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, in microseconds |
+| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`: `"no"`. Any other: `"unknown"`, with a `device_error` that names it |
+| `inject`: `usb` | The USB field of `not-taken`, or of the state |
+| `inject`: `injector_ns` | The time in `taken` |
+
+- The injector restarted in between when `starts` is another, or when its clock
+  went back.
+- A board that does not configure the keyboard has failed only when the
+  injector shows no fault of its own: the pull-up is on, `faults` is zero, it
+  did not restart since `attach`, and the cable passed the self-check of the
+  bench. That no fault shows does not prove that the USB controller works.
+- The injector cannot see that the board lost its power, since the 5 V wire of
+  the cable is cut. Only `detach` before the power off, or a lapse, takes the
+  pull-up away.
+- To find the keyboard, a system goes by the interface class of USB keyboards,
+  not by the USB vendor and product numbers: they are test numbers that others
+  use too.
+- After a UF2 file was copied the first start says `boot ROM`, not `watchdog`,
+  though the chip gives the same reason for both: the firmware tells them apart
+  by a mark of its own.

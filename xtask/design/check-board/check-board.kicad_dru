@@ -1,0 +1,7 @@
+(version 1)
+
+# The width matters only on the way from the header to the resistor, so the
+# branch to the test point may be thinner.
+(rule "signal from J1 to R1"
+  (constraint track_width (min 0.3mm))
+  (condition "A.fromTo('J1-1','R1-1')"))

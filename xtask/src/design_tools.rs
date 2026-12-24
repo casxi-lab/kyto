@@ -12,7 +12,9 @@
 //!    table, as `<image>@<digest>`; a tag is not enough. It names no disk image
 //!    of KiCad but that of the table, and it gives pip no version of build123d
 //!    but `build123d==<version>`.
-//! 3. In the workflows and in the pages [`PAGES`], a version that follows
+//! 3. [`LOCK`] gives every Python package one exact version and at least one
+//!    SHA-256 digest, and build123d the version of the table.
+//! 4. In the workflows and in the pages [`PAGES`], a version that follows
 //!    `KiCad` or `build123d` is that of the table. Only three numbers make a
 //!    version, so `KiCad 10` may stand for a release series.
 
@@ -27,6 +29,9 @@ use crate::workflows;
 
 /// The table of the tools.
 pub const TABLE: &str = "xtask/design-tools.toml";
+
+/// The Python packages that build123d runs with, as a requirements file.
+pub const LOCK: &str = "xtask/design/requirements.txt";
 
 /// The pages that state the versions of the tools.
 pub const PAGES: [&str; 4] = ["AGENTS.md", "CONTRIBUTING.md", "README.md", "docs/scope.md"];
@@ -58,6 +63,8 @@ pub struct Tools {
     pub digest: String,
     /// The version of build123d.
     pub build123d: String,
+    /// The minor version of Python that runs it, such as `3.12`.
+    pub python: String,
 }
 
 impl Tools {
@@ -102,6 +109,13 @@ impl Tools {
         if platform != "linux/amd64" {
             return Err("`kicad.container.platform` is not `linux/amd64`".to_string());
         }
+        let python = fields.required("python.version")?;
+        if !python
+            .strip_prefix("3.")
+            .is_some_and(|minor| minor.parse::<u8>().is_ok())
+        {
+            return Err("`python.version` is not a minor version of Python 3".to_string());
+        }
         let digest = fields.required("kicad.container.digest")?;
         if !digest.strip_prefix("sha256:").is_some_and(is_sha256) {
             return Err("`kicad.container.digest` is not a SHA-256 digest".to_string());
@@ -113,7 +127,13 @@ impl Tools {
             image,
             digest,
             build123d,
+            python,
         })
+    }
+
+    /// The container image of KiCad, named by its digest.
+    pub fn container(&self) -> String {
+        format!("{}@{}", self.image, self.digest)
     }
 }
 
@@ -130,6 +150,51 @@ pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
             check_versions(path, text, tools, &mut problems);
         }
     }
+    match tree.text(LOCK) {
+        Some(text) => problems.extend(lock_problems(text, tools)),
+        None => problems.push(format!("{LOCK}: is not a tracked text file")),
+    }
+    problems
+}
+
+/// Rule 3 on the requirements file `text`, whose entries may go on over
+/// several lines that end in a backslash.
+fn lock_problems(text: &str, tools: &Tools) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut locked = None;
+    for entry in text.replace("\\\n", " ").lines() {
+        let entry = entry.trim();
+        if entry.is_empty() || entry.starts_with('#') {
+            continue;
+        }
+        let mut words = entry.split_whitespace();
+        let requirement = words.next().unwrap_or_default();
+        let hashes: Vec<&str> = words.collect();
+        let hashed = !hashes.is_empty()
+            && hashes
+                .iter()
+                .all(|hash| hash.strip_prefix("--hash=sha256:").is_some_and(is_sha256));
+        let exact = requirement.split_once("==").filter(|(name, version)| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+            !name.is_empty()
+                && !version.is_empty()
+                && name.chars().all(plain)
+                && version.chars().all(plain)
+        });
+        match exact {
+            Some(("build123d", version)) if hashed => locked = Some(version.to_string()),
+            Some(_) if hashed => {}
+            _ => problems.push(format!(
+                "{LOCK}: `{requirement}` is not one exact version with its SHA-256 digests"
+            )),
+        }
+    }
+    if locked.as_ref() != Some(&tools.build123d) {
+        problems.push(format!(
+            "{LOCK}: does not hold build123d=={}, which {TABLE} registers",
+            tools.build123d
+        ));
+    }
     problems
 }
 
@@ -138,7 +203,7 @@ fn check_workflow(path: &str, text: &str, tools: &Tools, problems: &mut Vec<Stri
     let mut report = |at: usize, problem: String| {
         problems.push(format!("{path}:{}: {problem}", line_of(text, at)));
     };
-    let by_digest = format!("{}@{}", tools.image, tools.digest);
+    let by_digest = tools.container();
     for (at, _) in text.match_indices(&tools.image) {
         let named = text[at..].strip_prefix(&by_digest);
         if !named.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric())) {
@@ -236,8 +301,60 @@ mod tests {
         Tools::parse(&table()).expect("the table is valid")
     }
 
+    /// A requirements file that locks build123d as the table registers it.
+    fn lock() -> String {
+        format!(
+            "# Packages.\n\nanytree==2.13.0 \\\n    --hash=sha256:{0}\nbuild123d=={1} \\\n    --hash=sha256:{0} \\\n    --hash=sha256:{0}\n",
+            "0".repeat(64),
+            tools().build123d
+        )
+    }
+
     fn problems(path: &str, text: &str) -> Vec<String> {
-        check(&Tree::from_files(&[(path, text)]), &tools())
+        check(
+            &Tree::from_files(&[(LOCK, &lock()), (path, text)]),
+            &tools(),
+        )
+    }
+
+    #[test]
+    fn a_locked_package_needs_a_version_and_its_digests() {
+        let tools = tools();
+        let lock = lock();
+        assert_eq!(lock_problems(&lock, &tools), Vec::<String>::new());
+        let hash = format!(" \\\n    --hash=sha256:{}", "0".repeat(64));
+        for (from, to) in [
+            (format!("2.13.0{hash}"), "2.13.0".to_string()),
+            ("anytree==2.13.0".to_string(), "anytree>=2.13.0".to_string()),
+            ("anytree==2.13.0".to_string(), "anytree==2.*".to_string()),
+            (
+                "anytree==2.13.0".to_string(),
+                "https://example.org/a.whl".to_string(),
+            ),
+            ("--hash=sha256:0".to_string(), "--hash=sha256:".to_string()),
+            ("--hash=sha256:".to_string(), "--hash=md5:".to_string()),
+        ] {
+            let changed = lock.replacen(&from, &to, 1);
+            assert_ne!(changed, lock, "{from}");
+            let found = lock_problems(&changed, &tools);
+            assert_eq!(found.len(), 1, "{to}: {found:?}");
+            assert!(found[0].contains("is not one exact version"), "{found:?}");
+        }
+        for other in [
+            lock.replace(
+                &format!("build123d=={}", tools.build123d),
+                "build123d==0.12.0",
+            ),
+            String::new(),
+        ] {
+            let found = lock_problems(&other, &tools);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("does not hold build123d=="), "{found:?}");
+        }
+        assert_eq!(
+            check(&Tree::default(), &tools),
+            [format!("{LOCK}: is not a tracked text file")]
+        );
     }
 
     #[test]
@@ -285,6 +402,11 @@ mod tests {
                 "linux/amd64\"".to_string(),
                 "linux/arm64\"".to_string(),
                 "`kicad.container.platform` is not `linux/amd64`",
+            ),
+            (
+                "[python]\nversion = \"3.".to_string(),
+                "[python]\nversion = \"3.12.".to_string(),
+                "`python.version` is not a minor version of Python 3",
             ),
             (
                 "[build123d]".to_string(),

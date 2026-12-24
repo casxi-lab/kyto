@@ -7,7 +7,7 @@
 //!    [`DIRECTORIES`]; the license of a file follows from its directory, so a
 //!    new directory is added there on purpose. The [`DESIGN`] directories hold
 //!    the design files, each module or part in a directory of its own, and only
-//!    regular files. KiCad files lie nowhere else.
+//!    regular files. KiCad files lie nowhere else but in [`CHECK_FILES`].
 //! 2. **Kinds.** Files that a design tool keeps for itself, exports, images,
 //!    PDF files and archives are not tracked. A design directory holds only
 //!    the kinds in [`SOURCES`].
@@ -50,6 +50,10 @@ pub const DIRECTORIES: [&str; 10] = [
 
 /// The directories of the design files.
 pub const DESIGN: [&str; 4] = ["bench", "electrical", "mechanical", "mockups"];
+
+/// The directory of the files that the checks of the design tools use. Its
+/// KiCad files are no design: the checks try themselves on them.
+pub const CHECK_FILES: &str = "xtask/design/";
 
 /// The kinds of file, by extension, that a design directory holds, besides the
 /// library tables: KiCad's sources, models in Python, text, tables and
@@ -195,7 +199,7 @@ fn directory_problem(path: &str, entry: &Entry) -> Option<String> {
             format!("lies directly in `{first}`; keep it in the directory of its module or part")
         });
     }
-    is_kicad(path).then(|| {
+    (is_kicad(path) && !path.starts_with(CHECK_FILES)).then(|| {
         format!(
             "is a KiCad file outside the design directories {}",
             DESIGN.join(", ")
@@ -531,6 +535,10 @@ mod tests {
                     "(footprint \"part\" (model \"${KIPRJMOD}/../lib/part.step\"))"
                 ),
                 ("mechanical/shared/tray/tray.py", ""),
+                (
+                    "xtask/design/check-board/check-board.kicad_pcb",
+                    "(kicad_pcb)"
+                ),
                 ("mockups/landscape/a/layout.svg", ""),
                 (
                     "bench/adapter/adapter.kicad_dru",

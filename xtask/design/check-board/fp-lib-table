@@ -1,0 +1,2 @@
+(fp_lib_table (version 7)
+  (lib (name "check-board") (type "KiCad") (uri "${KIPRJMOD}/check-board.pretty") (options "") (descr "")))

@@ -1,11 +1,13 @@
 //! Checks of the reference environment, the fixed Raspberry Pi OS image,
 //! packages and settings that measurements run on: that a downloaded image is
 //! the registered one, that the stored packages are, and that the boot
-//! partition of a disk holds the registered files and nothing else.
+//! partition of a disk holds the files that a Raspberry Pi 5 or a Compute
+//! Module 5 starts from, unchanged, and those of the environment.
 //!
 //! `manifest.toml` defines the environment. Every check returns the problems
 //! it found, one line each, and an error only when it could not read what it
-//! was asked to check. No problem quotes a value that the operator filled in.
+//! was asked to check. A problem quotes a line of a disk only if kyto holds
+//! the same line, so that none shows a value that the operator filled in.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -34,9 +36,6 @@ pub const DISK_FILES: [(&str, &str); 8] = [
     ("user-data", include_str!("../disk/user-data")),
 ];
 
-/// The names of the configurations of a disk.
-pub const CONFIGURATIONS: [&str; 3] = ["pi5", "cm5", "cm5-write-test"];
-
 /// The directory of the environment's own files on the boot partition.
 pub const DIRECTORY: &str = "reference-environment";
 
@@ -46,11 +45,11 @@ const FILLED_IN: &str = "user-data";
 /// The file that the first start of the image changes.
 const COMMAND_LINE: &str = "cmdline.txt";
 
-/// The word of the command line that the first start removes.
-const FIRST_START: &str = "resize";
+/// The text of the command line that the first start removes.
+const FIRST_START: &str = " resize";
 
-/// The start of the word of the command line whose disk identifier the first
-/// start replaces.
+/// The text of the command line before the identifier of the disk, eight
+/// hexadecimal digits that the first start replaces.
 const ROOT: &str = "root=PARTUUID=";
 
 /// Names that macOS writes to a disk that it mounts, apart from those that
@@ -61,6 +60,17 @@ const MACOS_NAMES: [&str; 5] = [
     ".TemporaryItems",
     ".Trashes",
     ".fseventsd",
+];
+
+/// The kinds of public key that the SSH server of the image takes.
+const SSH_KEYS: [&str; 7] = [
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
 ];
 
 /// The contents of `manifest.toml`.
@@ -132,7 +142,7 @@ pub struct DiskFile {
     /// Its path on the boot partition.
     pub target: String,
     /// The configurations that have it; every one when it is absent.
-    pub configurations: Option<Vec<String>>,
+    pub configurations: Option<Vec<Configuration>>,
     /// Its SHA-256.
     pub sha256: String,
 }
@@ -155,6 +165,43 @@ pub struct Package {
     pub sha256: String,
     /// Where the file came from.
     pub url: String,
+}
+
+/// What a disk is for.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Configuration {
+    /// The card of a Raspberry Pi 5.
+    Pi5,
+    /// The USB disk of a Compute Module 5.
+    Cm5,
+    /// The same disk during a test that writes the eMMC.
+    Cm5WriteTest,
+}
+
+impl Configuration {
+    /// Every configuration.
+    pub const ALL: [Self; 3] = [Self::Pi5, Self::Cm5, Self::Cm5WriteTest];
+
+    /// The name that the manifest and the command line use.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pi5 => "pi5",
+            Self::Cm5 => "cm5",
+            Self::Cm5WriteTest => "cm5-write-test",
+        }
+    }
+}
+
+impl DiskFile {
+    /// Whether a disk of this configuration has the file.
+    #[must_use]
+    pub fn is_on(&self, configuration: Configuration) -> bool {
+        self.configurations
+            .as_ref()
+            .is_none_or(|configurations| configurations.contains(&configuration))
+    }
 }
 
 /// When a disk is checked.
@@ -214,8 +261,9 @@ pub fn digest(path: &Path) -> io::Result<String> {
 ///
 /// An error of reading the image.
 pub fn check_image(manifest: &Manifest, path: &Path) -> io::Result<Vec<String>> {
+    let found = digest(path).map_err(|error| at(&path.display(), &error))?;
     let mut problems = Vec::new();
-    check_digest(path, "the image", &manifest.image.sha256, &mut problems)?;
+    compare_digests("the image", &found, &manifest.image.sha256, &mut problems);
     Ok(problems)
 }
 
@@ -229,8 +277,7 @@ pub fn check_packages(manifest: &Manifest, directory: &Path) -> io::Result<Vec<S
     let mut expected = BTreeSet::new();
     for package in &manifest.package {
         expected.insert(package.file.as_str());
-        let path = directory.join(&package.file);
-        check_digest(&path, &package.file, &package.sha256, &mut problems)?;
+        check_digest(directory, &package.file, &package.sha256, &mut problems)?;
     }
     for name in names(directory)? {
         if !expected.contains(name.as_str()) {
@@ -247,7 +294,7 @@ pub fn check_packages(manifest: &Manifest, directory: &Path) -> io::Result<Vec<S
 /// An error of reading the partition.
 pub fn check_disk(
     manifest: &Manifest,
-    configuration: &str,
+    configuration: Configuration,
     moment: Moment,
     boot: &Path,
 ) -> io::Result<Vec<String>> {
@@ -260,57 +307,58 @@ pub fn check_disk(
         }
     }
     for file in &manifest.image_file {
-        check_digest(
-            &boot.join(&file.file),
-            &file.file,
-            &file.sha256,
-            &mut problems,
-        )?;
+        check_digest(boot, &file.file, &file.sha256, &mut problems)?;
     }
     let mut expected = BTreeSet::from(["packages"]);
     for file in &manifest.disk_file {
-        if let Some(configurations) = &file.configurations
-            && !configurations.iter().any(|name| name == configuration)
-        {
+        if !file.is_on(configuration) {
             continue;
         }
-        if let Some(name) = file.target.strip_prefix(&format!("{DIRECTORY}/")) {
+        let target = file.target.as_str();
+        if let Some(name) = target.strip_prefix(&format!("{DIRECTORY}/")) {
             expected.insert(name);
         }
         let registered = disk_file(&file.source)
             .ok_or_else(|| io::Error::other(format!("{}: not a file of disk/", file.source)))?;
-        let Some(found) = read(&boot.join(&file.target))? else {
-            problems.push(format!("{}: missing", file.target));
+        if !is_a(Kind::File, boot, target, &mut problems)? {
             continue;
-        };
-        match file.target.as_str() {
-            FILLED_IN => check_filled_in(&file.target, registered, &found, &mut problems),
+        }
+        let found = fs::read(boot.join(target)).map_err(|error| at(&target, &error))?;
+        match target {
+            FILLED_IN => check_filled_in(target, registered, &found, &mut problems),
             COMMAND_LINE => check_command_line(registered, &found, moment, &mut problems),
-            target => check_text(target, registered, &found, &mut problems),
+            _ => check_text(target, registered, &found, &mut problems),
         }
     }
-    let directory = boot.join(DIRECTORY);
-    if directory.is_dir() {
-        for name in names(&directory)? {
-            if !expected.contains(name.as_str()) {
-                problems.push(format!("{DIRECTORY}/{name}: not a file of the environment"));
-            }
+    if !is_a(Kind::Directory, boot, DIRECTORY, &mut problems)? {
+        return Ok(problems);
+    }
+    for name in names(&boot.join(DIRECTORY))? {
+        if !expected.contains(name.as_str()) {
+            problems.push(format!("{DIRECTORY}/{name}: not a file of the environment"));
         }
     }
-    let packages = directory.join("packages");
-    if packages.is_dir() {
-        problems.extend(check_packages(manifest, &packages)?);
-    } else {
-        problems.push(format!("{DIRECTORY}/packages: missing"));
+    let packages = format!("{DIRECTORY}/packages");
+    if is_a(Kind::Directory, boot, &packages, &mut problems)? {
+        problems.extend(check_packages(manifest, &boot.join(&packages))?);
     }
     Ok(problems)
+}
+
+/// Adds what was read to an error of reading it.
+fn at(name: &dyn std::fmt::Display, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{name}: {error}"))
 }
 
 /// The names in a directory, without those that macOS writes.
 fn names(directory: &Path) -> io::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for entry in fs::read_dir(directory)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+    for entry in fs::read_dir(directory).map_err(|error| at(&directory.display(), &error))? {
+        let name = entry
+            .map_err(|error| at(&directory.display(), &error))?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
         if !name.starts_with("._") && !MACOS_NAMES.contains(&name.as_str()) {
             names.insert(name);
         }
@@ -318,33 +366,56 @@ fn names(directory: &Path) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
-/// The bytes of a file, or nothing when there is none.
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+/// What a name on a disk stands for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    File,
+    Directory,
 }
 
-/// Compares the digest of a file.
+/// Whether a name stands for a file or a directory itself. A link to one is
+/// neither, since the file system of a boot partition has no links.
+fn is_a(kind: Kind, directory: &Path, name: &str, problems: &mut Vec<String>) -> io::Result<bool> {
+    let missing = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+    let found = match fs::symlink_metadata(directory.join(name)) {
+        Ok(found) => found,
+        Err(error) if missing.contains(&error.kind()) => {
+            problems.push(format!("{name}: missing"));
+            return Ok(false);
+        }
+        Err(error) => return Err(at(&name, &error)),
+    };
+    let (is, what) = match kind {
+        Kind::File => (found.is_file(), "file"),
+        Kind::Directory => (found.is_dir(), "directory"),
+    };
+    if !is {
+        problems.push(format!("{name}: it is not a {what}"));
+    }
+    Ok(is)
+}
+
+/// Compares the digest of a file on a disk.
 fn check_digest(
-    path: &Path,
+    directory: &Path,
     name: &str,
     registered: &str,
     problems: &mut Vec<String>,
 ) -> io::Result<()> {
-    match digest(path) {
-        Ok(found) if found == registered => {}
-        Ok(found) => problems.push(format!(
-            "{name}: its SHA-256 is {found}, the registered one is {registered}"
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            problems.push(format!("{name}: missing"));
-        }
-        Err(error) => return Err(error),
+    if is_a(Kind::File, directory, name, problems)? {
+        let found = digest(&directory.join(name)).map_err(|error| at(&name, &error))?;
+        compare_digests(name, &found, registered, problems);
     }
     Ok(())
+}
+
+/// Names a digest that is not the registered one.
+fn compare_digests(name: &str, found: &str, registered: &str, problems: &mut Vec<String>) {
+    if found != registered {
+        problems.push(format!(
+            "{name}: its SHA-256 is {found}, the registered one is {registered}"
+        ));
+    }
 }
 
 /// Compares a text byte for byte and names the settings that differ.
@@ -353,81 +424,104 @@ fn check_text(name: &str, registered: &str, found: &[u8], problems: &mut Vec<Str
         return;
     }
     let found = String::from_utf8_lossy(found);
-    if !differences(name, registered.lines(), found.lines(), problems) {
+    let held: BTreeSet<&str> = DISK_FILES
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .map(str::trim)
+        .collect();
+    let named = differences(
+        name,
+        "line",
+        registered.lines(),
+        found.lines(),
+        &held,
+        problems,
+    );
+    if !named {
         problems.push(format!(
-            "{name}: differs from the registered file in order, comments or line ends"
+            "{name}: differs from the registered file in order, comments, spaces or line ends"
         ));
     }
 }
 
 /// Names the lines or words that only one of two texts has, without blank
-/// lines and comments, and says whether there are any.
+/// lines and comments, and says whether there are any. What kyto does not
+/// hold itself is named by its number only: a file in the wrong place may be
+/// the one with the password.
 fn differences<'a>(
     name: &str,
+    unit: &str,
     registered: impl Iterator<Item = &'a str>,
     found: impl Iterator<Item = &'a str>,
+    held: &BTreeSet<&str>,
     problems: &mut Vec<String>,
 ) -> bool {
-    let registered = settings(registered);
-    let found = settings(found);
-    for item in registered.difference(&found) {
-        problems.push(format!("{name}: `{item}` is missing"));
-    }
-    for item in found.difference(&registered) {
-        problems.push(format!("{name}: `{item}` does not belong there"));
-    }
-    registered != found
-}
-
-/// The lines or words that are settings.
-fn settings<'a>(items: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
-    items
-        .map(str::trim)
-        .filter(|item| !item.is_empty() && !item.starts_with('#'))
-        .collect()
-}
-
-/// Compares the command line of the kernel, which is one line of words.
-/// Before the first start it is the registered one. The first start removes
-/// one word and gives the disk a new identifier; every other word stays.
-fn check_command_line(registered: &str, found: &[u8], moment: Moment, problems: &mut Vec<String>) {
-    let found = String::from_utf8_lossy(found);
-    let mut expected: Vec<&str> = registered.split_whitespace().collect();
-    let mut words: Vec<&str> = found.split_whitespace().collect();
-    if moment == Moment::AfterAStart {
-        expected.retain(|word| *word != FIRST_START);
-        let root = expected.iter().find(|word| word.starts_with(ROOT)).copied();
-        for word in &mut words {
-            if let Some(root) = root
-                && is_root(word)
-            {
-                *word = root;
-            }
+    let is_setting = |item: &&str| !item.is_empty() && !item.starts_with('#');
+    let registered: BTreeSet<&str> = registered.map(str::trim).filter(is_setting).collect();
+    let found: Vec<(usize, &str)> = (1..)
+        .zip(found.map(str::trim))
+        .filter(|(_, item)| is_setting(item))
+        .collect();
+    let before = problems.len();
+    for item in &registered {
+        if !found.iter().any(|(_, other)| other == item) {
+            problems.push(format!("{name}: `{item}` is missing"));
         }
     }
-    let one_line = found.trim_end().lines().count() == 1;
-    if words == expected && one_line {
-        return;
+    for (number, item) in found {
+        if registered.contains(item) {
+            continue;
+        }
+        problems.push(if held.contains(item) {
+            format!("{name}: `{item}` does not belong there")
+        } else {
+            format!("{name}: {unit} {number} does not belong there")
+        });
     }
-    if !differences(
-        COMMAND_LINE,
-        expected.into_iter(),
-        words.into_iter(),
-        problems,
-    ) {
-        problems.push(format!(
-            "{COMMAND_LINE}: it is not one line of the registered words in their order"
-        ));
-    }
+    problems.len() != before
 }
 
-/// Whether a word names the second partition of a disk with a DOS identifier.
-fn is_root(word: &str) -> bool {
-    word.strip_prefix(ROOT)
-        .and_then(|rest| rest.strip_suffix("-02"))
-        .is_some_and(|identifier| {
-            identifier.len() == 8 && identifier.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+/// Compares the command line of the kernel byte for byte. Before the first
+/// start it is the registered one. The first start removes one word and
+/// replaces the identifier of the disk; every other byte stays.
+///
+/// The kernel and systemd split the line at ASCII white space only, so any
+/// other space would join two words into one that neither of them knows.
+fn check_command_line(registered: &str, found: &[u8], moment: Moment, problems: &mut Vec<String>) {
+    let expected = match moment {
+        Moment::BeforeFirstStart => registered.to_string(),
+        Moment::AfterAStart => registered.replace(FIRST_START, ""),
+    };
+    let identifier = |text: &str| -> Option<String> {
+        let start = text.find(ROOT)? + ROOT.len();
+        let identifier = text.get(start..start + 8)?;
+        identifier
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            .then(|| identifier.to_string())
+    };
+    let found = String::from_utf8_lossy(found);
+    let expected = match (moment, identifier(&expected), identifier(&found)) {
+        (Moment::AfterAStart, Some(old), Some(new)) => expected.replacen(&old, &new, 1),
+        _ => expected,
+    };
+    if found == expected {
+        return;
+    }
+    let held: BTreeSet<&str> = registered.split_ascii_whitespace().collect();
+    let named = differences(
+        COMMAND_LINE,
+        "word",
+        expected.split_ascii_whitespace(),
+        found.split_ascii_whitespace(),
+        &held,
+        problems,
+    );
+    if !named {
+        problems.push(format!(
+            "{COMMAND_LINE}: differs from the registered line in order, spaces or line ends"
+        ));
+    }
 }
 
 /// Compares a file whose placeholders the operator filled in. Every byte
@@ -493,6 +587,7 @@ fn is_usable(placeholder: &str, value: &str) -> bool {
     match placeholder {
         "USER_NAME" => {
             value.len() <= 32
+                && value != "root"
                 && value.starts_with(|first: char| first.is_ascii_lowercase() || first == '_')
                 && value.bytes().all(|byte| {
                     byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte)
@@ -509,10 +604,11 @@ fn is_usable(placeholder: &str, value: &str) -> bool {
             let mut words = value.split(' ');
             let kind = words.next().unwrap_or_default();
             let key = words.next().unwrap_or_default();
-            ["ssh-", "ecdsa-sha2-", "sk-"]
-                .iter()
-                .any(|start| kind.starts_with(start))
+            SSH_KEYS.contains(&kind)
                 && key.starts_with("AAAA")
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
                 && !value.contains(['"', '\\'])
         }
         _ => false,

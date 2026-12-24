@@ -83,8 +83,9 @@ sha256 = "eeb76a2bec3d755afe14cca833dded457e31dbdc5048bfbef50d8d855d7c5d86"
 size = 2575302656
 sha256 = "eb15dbd245dee42715715e5109113bdba048d339f0e7734f3fe6c5dda43b4792"
 
-# The files of the image that a BCM2712 board reads at a start. They stay as the
-# image has them.
+# The files of the image that a Raspberry Pi 5 or a Compute Module 5 reads at a
+# start with these settings. They stay as the image has them. The files for
+# other boards are not registered, nor are the overlays that nothing loads.
 
 [[image_file]]
 file = "kernel_2712.img"
@@ -117,6 +118,10 @@ sha256 = "def9db33a590a6e69c7d0b480763fb95454d1c25ccf70c75e18fec8b3f0cc0b7"
 [[image_file]]
 file = "overlays/overlay_map.dtb"
 sha256 = "2d4617de880e377a6a63ee1a642ec69b22700ed1b74d0e89bc5e7653b333121a"
+
+[[image_file]]
+file = "overlays/bcm2712d0.dtbo"
+sha256 = "b73210c9256ff4b4963365f9acc49c0f7449f17eeddf21355e23dd011da899ec"
 
 [[image_file]]
 file = "overlays/vc4-kms-v3d-pi5.dtbo"

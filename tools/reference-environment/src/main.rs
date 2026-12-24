@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use kyto_reference_environment::{
-    CONFIGURATIONS, Manifest, Moment, check_disk, check_image, check_packages,
+    Configuration, Manifest, Moment, check_disk, check_image, check_packages,
 };
 
 fn main() -> ExitCode {
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
             for problem in &problems {
                 let _ = writeln!(io::stderr(), "{problem}");
             }
-            let _ = writeln!(io::stderr(), "refused: {} problems", problems.len());
+            let _ = writeln!(io::stderr(), "refused; problems: {}", problems.len());
             ExitCode::from(1)
         }
         Err(error) => {
@@ -81,7 +81,7 @@ fn command() -> Command {
                         .value_name("NAME")
                         .help("What the disk is for")
                         .required(true)
-                        .value_parser(CONFIGURATIONS),
+                        .value_parser(Configuration::ALL.map(Configuration::name)),
                 )
                 .arg(
                     Arg::new("started")
@@ -105,10 +105,11 @@ fn check(manifest: &Manifest, matches: &ArgMatches) -> io::Result<Vec<String>> {
         Some(("image", matches)) => check_image(manifest, &path(matches, "FILE")),
         Some(("packages", matches)) => check_packages(manifest, &path(matches, "DIRECTORY")),
         Some(("disk", matches)) => {
-            let configuration = matches
-                .get_one::<String>("configuration")
-                .map(String::as_str)
-                .unwrap_or_default();
+            let name = matches.get_one::<String>("configuration");
+            let configuration = Configuration::ALL
+                .into_iter()
+                .find(|configuration| name.is_some_and(|name| name == configuration.name()))
+                .ok_or_else(|| io::Error::other("no such configuration"))?;
             let moment = if matches.get_flag("started") {
                 Moment::AfterAStart
             } else {

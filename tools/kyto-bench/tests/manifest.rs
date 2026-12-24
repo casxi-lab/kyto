@@ -46,7 +46,7 @@ const OTHER_ESCAPES: [(&str, &[&str]); 4] = [
     ),
     ("kyto-bench/tests/release.rs", &["clippy::disallowed_types"]),
     (
-        "reference-environment/tests/scripts.rs",
+        "reference-environment/tests/programs.rs",
         &["clippy::disallowed_types"],
     ),
 ];

@@ -59,10 +59,11 @@ of the Raspberry Pi 5.
 
 - It assumes a supply of 5 V and 5 A. It does not make a supply give more.
 - The official sources differ on what it does on a CM5. The paper on moving
-  from a Compute Module 4 says that it is in effect always 1 on a CM5; the documentation of the compute modules
-  gives a limit of 600 mA for peripherals on a 5 V, 3 A supply; and the
-  datasheet of the Compute Module 5 IO Board says that a switch limits its two
-  USB 3.0 ports to about 1.2 A together. kyto has not measured which holds.
+  from a Compute Module 4 says that it is in effect always 1 on a CM5; the
+  documentation of the compute modules gives a limit of 600 mA for peripherals
+  on a 5 V, 3 A supply; and the datasheet of the Compute Module 5 IO Board says
+  that a switch limits its two USB 3.0 ports to about 1.2 A together. kyto has
+  not measured which holds.
 - The bootloader releases from 2026-09-23 on had a fault with this setting that
   was fixed on 2026-10-21; with one of them the line may have no effect. The
   release notes put the fix under "pi5" and do not say whether a CM5 had the
@@ -204,13 +205,20 @@ difference, and 2 when it could not read something or the command line is wrong.
 | After every change of the configuration, and before every session with a disk that has started a board | `disk --started --configuration <name> <boot partition>` | the same, and the two changes that the first start makes to `cmdline.txt`: it removes `resize` and gives the root partition a new identifier |
 
 The names of the configurations are `pi5`, `cm5` and `cm5-write-test`. The check
-compares the kernel, the initial RAM disk and the device trees of the image, the
-files of `disk/` and the packages, and refuses every other name at the top of
-the boot partition except those that macOS writes. For `user-data` it reports
-the line and the placeholder, never what the file holds.
+compares, byte for byte, what a Raspberry Pi 5 or a CM5 reads from the boot
+partition: the kernel, the initial RAM disk, the device trees and the overlays
+of the image, and the files of `disk/`. It compares the packages too, and
+refuses every other name at the top of the boot partition except those that
+macOS writes. It says nothing about the files of the image for other boards, or
+about an overlay that nothing loads.
 
-It does not read the system partition of a disk that has started a board. What
-is installed there is in the records of `install.sh`.
+It never shows a value that was filled in. For `user-data` it reports the line
+and the placeholder, and for a line in another file that kyto does not hold,
+only the number of the line.
+
+It does not know one disk from another, and it does not read the system
+partition of a disk that has started a board. What is installed there is in the
+records of `install.sh`.
 
 ## Load states
 
@@ -243,7 +251,8 @@ of `install.sh` contain; the scripts do not change it. A bootloader older than
 may not wake at the alarm.
 
 No script here has a command that writes the eMMC, the bootloader's EEPROM or
-one-time-programmable memory, and a test looks for such commands.
+one-time-programmable memory. A test looks for the names of such commands; it
+finds a mistake, and does not prove that there is none.
 
 ## Keeping it the same
 

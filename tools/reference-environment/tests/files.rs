@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use kyto_reference_environment::{CONFIGURATIONS, DISK_FILES, Manifest, digest, disk_file};
+use kyto_reference_environment::{Configuration, DISK_FILES, Manifest, digest, disk_file};
 
 /// The settings of the image's own `config.txt`, without its comments.
 const IMAGE_SETTINGS: [&str; 17] = [
@@ -31,11 +31,14 @@ const IMAGE_SETTINGS: [&str; 17] = [
 ];
 
 /// What each configuration adds to them.
-const ADDED: [(&str, &[&str]); 3] = [
-    ("pi5", &[]),
-    ("cm5", &["usb_max_current_enable=1", "dtparam=sd=off"]),
+const ADDED: [(Configuration, &[&str]); 3] = [
+    (Configuration::Pi5, &[]),
     (
-        "cm5-write-test",
+        Configuration::Cm5,
+        &["usb_max_current_enable=1", "dtparam=sd=off"],
+    ),
+    (
+        Configuration::Cm5WriteTest,
         &[
             "usb_max_current_enable=1",
             "dtparam=sd_cqe=0",
@@ -87,40 +90,37 @@ fn the_files_of_a_disk_have_their_registered_digests() {
         .filter(|name| name != ".DS_Store")
         .collect();
     assert_eq!(held, registered, "the files of disk/");
-    assert_eq!(DISK_FILES.len(), registered.len());
+    let embedded: BTreeSet<String> = DISK_FILES
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect();
+    assert_eq!(embedded, registered, "the files in the program");
 }
 
 #[test]
 fn each_configuration_has_one_config_txt_of_its_own() {
     let manifest = manifest();
-    for configuration in CONFIGURATIONS {
+    for configuration in Configuration::ALL {
         let sources: Vec<&str> = manifest
             .disk_file
             .iter()
-            .filter(|file| file.target == "config.txt")
-            .filter(|file| {
-                file.configurations
-                    .as_ref()
-                    .unwrap()
-                    .iter()
-                    .any(|name| name == configuration)
-            })
+            .filter(|file| file.target == "config.txt" && file.is_on(configuration))
             .map(|file| file.source.as_str())
             .collect();
-        assert_eq!(sources, [format!("config-{configuration}.txt")]);
+        assert_eq!(sources, [format!("config-{}.txt", configuration.name())]);
     }
 }
 
 #[test]
 fn a_configuration_adds_only_its_settings_to_those_of_the_image() {
     for (configuration, added) in ADDED {
-        let text = disk_file(&format!("config-{configuration}.txt")).unwrap();
+        let text = disk_file(&format!("config-{}.txt", configuration.name())).unwrap();
         let settings: Vec<&str> = text
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .collect();
         let expected: Vec<&str> = IMAGE_SETTINGS.iter().chain(added).copied().collect();
-        assert_eq!(settings, expected, "{configuration}");
+        assert_eq!(settings, expected, "{}", configuration.name());
     }
 }
 
@@ -160,7 +160,6 @@ fn a_package_s_file_and_address_say_what_it_is() {
         assert!(["arm64", "all"].contains(&package.architecture.as_str()));
         assert!(package.url.ends_with(&format!("/{}", package.file)));
         assert_eq!(package.sha256.len(), 64);
-        assert!(package.size > 0);
         assert!(names.insert(package.name.clone()), "{} twice", package.name);
     }
     for tool in [

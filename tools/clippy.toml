@@ -22,8 +22,8 @@ disallowed-methods = [
 # The tool runs no external program; only the build script, which asks Git
 # for the commit, the tests that run the tool's own binary, a test of the TFTP
 # directory that runs its own test binary again through `sh` under another
-# umask, and the test that has `bash` read the scripts of the reference
-# environment may.
+# umask, and the tests of the reference environment that have `bash` read its
+# scripts and run its check program may.
 disallowed-types = [
     { path = "std::process::Command", reason = "the tool runs no external program" },
 ]

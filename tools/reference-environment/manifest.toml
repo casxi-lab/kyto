@@ -177,7 +177,7 @@ sha256 = "96ed4ac581fd09aa76d0c7dc9771792f6c70b1609a9aded55b1571ef8f5de54b"
 [[disk_file]]
 source = "load.sh"
 target = "reference-environment/load.sh"
-sha256 = "b29b89767175b1915ab54d21fc3195924e37490497efa9514b9a1fcb82db1d91"
+sha256 = "ad2298b2b0457e44c618d98f6cfdf0cdd8544307c6b7655def44b20687ea730f"
 
 [[disk_file]]
 source = "packages.sha256"

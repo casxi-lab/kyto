@@ -40,7 +40,7 @@ mark() {
 # sample: one row of the table. The clock is the one the cores run at, not the
 # one that was asked for; the flags are those of `vcgencmd get_throttled`.
 sample() {
-    local uptime temperature clock flags fan
+    local uptime temperature clock flags fan name
     read -r uptime _ </proc/uptime
     read -r temperature </sys/class/thermal/thermal_zone0/temp
     clock=$(vcgencmd measure_clock arm)
@@ -78,6 +78,7 @@ hold() {
     mark "end $name, status $result"
     printf 'table: %s\n' "$table"
     [[ $result -eq 0 ]] || fail "$name ended with status $result"
+    kill -0 "$recorder" || fail "the table ended before the state did"
 }
 
 all_cores() {
@@ -93,8 +94,8 @@ read_disk() {
 
 # The picture stays until the input of kmstest ends.
 show_picture() {
-    sleep "$seconds" |
-        kmstest --connector=HDMI-A-1 --crtc=1920x1080@60 --pattern=smpte
+    kmstest --connector=HDMI-A-1 --crtc=1920x1080@60 --pattern=smpte \
+        < <(sleep "$seconds")
 }
 
 [[ $# -ge 1 ]] || usage
@@ -133,7 +134,7 @@ alarm)
     [[ $seconds -ge 60 ]] || fail "an alarm needs 60 seconds or more"
     echo 0 >"$alarm"
     echo "+$seconds" >"$alarm"
-    [[ -s $alarm && -n $(<"$alarm") ]] || fail "the clock did not take the alarm"
+    [[ -n $(<"$alarm") ]] || fail "the clock did not take the alarm"
     mark "off, alarm in $seconds s"
     systemctl poweroff
     ;;

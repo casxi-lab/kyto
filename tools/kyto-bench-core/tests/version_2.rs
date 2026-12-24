@@ -220,7 +220,7 @@ fn version_1_has_none_of_the_new_keys_and_words() {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("version 1") || error.contains("unknown"),
+            error.contains("version 1") || error.contains("no such field"),
             "{line}: {error}"
         );
     }
@@ -360,8 +360,8 @@ fn a_board_description_that_breaks_a_rule_is_refused() {
                 "one method is network",
             ),
             (
-                "marker = \"net\"\n",
-                "marker = \"disk\"\n",
+                "marker = \"net\"\nmode",
+                "marker = \"disk\"\nmode",
                 "one method is network",
             ),
             ("mode = \"net\"\n", "", "one method is network"),

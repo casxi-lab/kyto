@@ -114,6 +114,18 @@ name = "core-rail"
 kind = "simulated"
 model = "simulated"
 
+[[devices.connections]]
+from = "console"
+to = "board debug UART"
+
+[[devices.connections]]
+from = "input"
+to = "board USB host"
+
+[[devices.connections]]
+from = "capture"
+to = "board display"
+
 [local]
 salt = "6b2d9f41c07e8a35d4e19b7c2f60a853"
 

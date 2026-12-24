@@ -60,7 +60,7 @@ impl Elf {
                 .get(word(header, 24)? as usize)
                 .ok_or("has symbols without names")?;
             let names = content(names)?;
-            for symbol in content(header)?.chunks_exact(16) {
+            for symbol in content(header)?.as_chunks::<16>().0 {
                 let name = names
                     .get(word(symbol, 0)? as usize..)
                     .and_then(|rest| rest.split(|&byte| byte == 0).next())
@@ -181,7 +181,7 @@ pub mod tests {
         for field in [52, 32, segments.len() as u16, 40, 3, 0] {
             file.extend(u16::to_le_bytes(field));
         }
-        let mut tail = Vec::new();
+        let mut tail: Vec<u8> = Vec::new();
         for (address, bytes) in segments {
             let size = bytes.len() as u32;
             // Stored at `address`, but read from the RAM.

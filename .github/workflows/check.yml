@@ -1,9 +1,8 @@
 # The checks on the exact candidate commit: the head of a pull request to main,
-# or the commit pushed to main. The job `cargo xtask check` is a required check,
-# the job `design files` is not one yet. The commits step checks the
-# commits after CHECK_BASE: the base of the pull request, or the commit before
-# the push. Actions are pinned to full commit SHAs; the comment names the
-# release.
+# or the commit pushed to main. Both jobs are required checks. The commits step
+# checks the commits after CHECK_BASE: the base of the pull request, or the
+# commit before the push. Actions are pinned to full commit SHAs; the comment
+# names the release.
 name: check
 
 on:

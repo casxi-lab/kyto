@@ -1,0 +1,50 @@
+# The firmware of the microcontrollers is a workspace of its own, apart from
+# the repository tasks in `xtask/` and the bench tool in `tools/`, with its own
+# `Cargo.lock`. Each image is a member whose code for the chip is compiled only
+# for the chip, so that the format, Clippy and test steps can cover the
+# workspace on the host.
+[workspace]
+members = ["injector"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+rust-version = "1.99"
+
+# Every external dependency is an exact version from crates.io. A member names
+# it with `workspace = true` and adds no features of its own.
+# `allowed-crates.toml` lists every package that Cargo resolves, with its
+# version, features and license, and the check compares the two.
+[workspace.dependencies]
+# The waits of a number of cycles and the instruction that stops the interrupts,
+# in the code that sets the reset scope and ends a run after a fault.
+cortex-m = { version = "=0.7.10", default-features = false }
+# The vector table, the start-up code, the linker script `link.x` and the
+# attributes of the handlers of exceptions.
+cortex-m-rt = { version = "=0.7.7", default-features = false }
+# The task that runs the main loop, on the one executor that sleeps between
+# events, for Cortex-M.
+embassy-executor = { version = "=0.10.0", default-features = false, features = ["platform-cortex-m", "executor-thread"] }
+# The clocks and peripherals of the RP2350. `rt` gives the interrupt table,
+# `rp235xa` the package of the chip with 30 GPIO pins, `time-driver` the clock
+# of `embassy-time`, and `critical-section-impl` critical sections that hold
+# on both cores. `unstable-pac` gives the registers themselves, because the
+# library sets the reset scope of the watchdog wrongly on this chip.
+embassy-rp = { version = "=0.10.0", default-features = false, features = ["rt", "rp235xa", "time-driver", "critical-section-impl", "unstable-pac"] }
+# Waits and durations.
+embassy-time = { version = "=0.5.2", default-features = false }
+
+# Unsafe code is denied, and only a module that the crate of an image names
+# lifts that, with the reason beside it.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# An image is built with this profile only.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"
+panic = "abort"

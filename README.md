@@ -136,12 +136,13 @@ bench self-test: a small kernel for the Raspberry Pi 5, written from its
 instruction words, that answers lines on the debug UART, its `config.txt` and
 a run plan that boots it from the network and sends it a line. It has run on
 simulated devices and on a bench. A receipt is evidence only when a clean,
-known revision of the tool wrote it on real devices. Apart from the bench
-tool, the board
-descriptions, the formats of run plans and receipts and the bench self-test,
-none of the items above exists today. Until a power circuit exists, the
-development boards, a whole Raspberry Pi 5 board and a Compute Module 5 in its
-official IO board, run from a stable external supply.
+known revision of the tool wrote it on real devices. The firmware in
+`firmware/` has one image, for the key injector of the bench, which so far only
+starts its chip and must not be written to a board yet. Apart from the bench
+tool, the board descriptions, the formats of run plans and receipts, the bench
+self-test and this image, none of the items above exists today. Until a power
+circuit exists, the development boards, a whole Raspberry Pi 5 board and a
+Compute Module 5 in its official IO board, run from a stable external supply.
 
 The repository checks run from the repository root:
 
@@ -150,12 +151,13 @@ cargo xtask check
 ```
 
 The checks are a Rust program in `xtask/`, which checks the bench tool in
-`tools/` too. `cargo xtask design` runs the checks that need KiCad and
-build123d, on every KiCad project of the repository and on the export of a
-model. rustup installs the toolchain pinned in `rust-toolchain.toml` on first
-use. [Contributing](CONTRIBUTING.md) describes the steps of the check, how to
-wire a bench and run the bench tool on it and on its example, how files will be
-organized and the commit rules.
+`tools/` and builds and checks the firmware in `firmware/` too.
+`cargo xtask design` runs the checks that need KiCad and build123d, on every
+KiCad project of the repository and on the export of a model. rustup installs
+the toolchain pinned in `rust-toolchain.toml`, with the targets of the firmware,
+on first use. [Contributing](CONTRIBUTING.md) describes the steps of the check,
+how to wire a bench and run the bench tool on it and on its example, the
+firmware, how files will be organized and the commit rules.
 
 ## How the files will be organized
 
@@ -166,7 +168,10 @@ mechanical models with build123d 0.13.0, a Python library for models in code.
 The bench tool, written in Rust, is under `tools/`, with the
 [formats](docs/bench/formats.md) of the files it reads and writes, the
 [requirements](docs/bench/requirements.md) of its rules and their
-[contract](docs/bench/contract.md) under `docs/bench/`. When work on the design
+[contract](docs/bench/contract.md) under `docs/bench/`. The firmware of the
+microcontrollers, also in Rust, is under `firmware/`; its first image only
+starts the chip of the bench's key injector and must not be written to a board
+yet. When work on the design
 starts, the repository will keep:
 
 - the editable design sources of each electrical module (KiCad schematics and
@@ -215,11 +220,13 @@ states the rules in full.
 ## License
 
 kyto uses two licenses, chosen by path. Every file under `tools/`, `xtask/`,
-`.githooks/`, `.github/` and `.cargo/`, and `rust-toolchain.toml`, is
-released under the [MIT License](LICENSE-MIT); the bench tool is under
-`tools/`. Every other file, including the design files, models, bills of
-materials, manufacturing outputs, exports, print models, the bench hardware
-under `bench/`, the measurement, mockup and fit-test records, the README and
-the other documentation, is released under the CERN Open Hardware Licence
-Version 2 – Permissive ([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
+`firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
+`rust-toolchain.toml`, is released under the [MIT License](LICENSE-MIT); the
+bench tool is under `tools/`. The license texts of other projects in
+`firmware/licenses/` are theirs. Every other file, including the design files,
+models, bills of materials, manufacturing outputs, exports, print models, the
+bench hardware under `bench/`, the measurement, mockup and fit-test records,
+the README and the other documentation, is released under the CERN Open
+Hardware Licence Version 2 – Permissive
+([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
 Copyright (c) 2026 The casξ Authors; see [AUTHORS](AUTHORS).

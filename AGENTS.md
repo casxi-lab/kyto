@@ -81,6 +81,20 @@
   tests with negative cases, and fuzz tests on untrusted input such as console
   transcripts. Test the rest of the bench tool on the host against simulated
   devices. Receipts are written by the tool and never edited by hand.
+- Write the firmware of the microcontrollers in Rust under `firmware/`, with
+  packages only from crates.io, in exact versions, that
+  `firmware/allowed-crates.toml` lists. Unsafe code stays in the modules that
+  an image names for it, each place with a `SAFETY` comment, and code that
+  writes registers names the section of the datasheet or the line of the
+  library that it relies on. The firmware, the checks and the bench tool never
+  write the one-time programmable memory of an RP2350. Before taking a file
+  from another project, even only to read it, look up the license that its
+  repository states; do not read sources under a license of the GPL family or
+  without a stated license. The rules are in `CONTRIBUTING.md`.
+- **Do not write an image of the firmware to a board.** Only a person does that,
+  with authorization, and only with an image that CI built. At present nobody
+  does: no image may be written to a board yet, because the check for code that
+  writes the one-time programmable memory does not read the images.
 - Write all documentation and comments in English, from the point of view of
   a person who builds, checks or uses the device: what a part does, its
   limits, and commands that actually run. Write mathematics in LaTeX as
@@ -96,12 +110,13 @@
   in `docs/bench/requirements.md`, not plan numbers, and documents, comments
   and tests may use them.
 - kyto uses two licenses, chosen by path. Every file under `tools/`,
-  `xtask/`, `.githooks/`, `.github/` and `.cargo/`, and `rust-toolchain.toml`,
-  is released under the MIT License; the bench tool is under `tools/`. Every
-  other file, including the design files, models, bills of materials,
-  manufacturing outputs, exports, print models, the bench hardware under
-  `bench/`, the measurement, mockup and fit-test records, the README and the
-  other documentation, is released under the CERN Open Hardware Licence
+  `xtask/`, `firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
+  `rust-toolchain.toml`, is released under the MIT License; the bench tool is
+  under `tools/`. The license texts of other projects in `firmware/licenses/`
+  are theirs. Every other file, including the design files, models, bills of
+  materials, manufacturing outputs, exports, print models, the bench hardware
+  under `bench/`, the measurement, mockup and fit-test records, the README and
+  the other documentation, is released under the CERN Open Hardware Licence
   Version 2 – Permissive. Put a new file where its license applies, in the
   directory that the layout in `CONTRIBUTING.md` gives it.
 - Commit a model from another maker only after its license is checked; list it
@@ -112,10 +127,12 @@
   local `.githooks/commit-msg` hook. Preserve history. Do not create remotes,
   tags or releases, and do not order anything, without authorization.
 - kyto has no design files or models of the device yet. Its Cargo workspaces
-  are the repository tasks in `xtask/` and the bench tool in `tools/`, which
+  are the repository tasks in `xtask/`, the bench tool in `tools/`, which
   runs run plans on simulated devices and on a bench of the devices that it has
-  drivers for and writes the bench self-test kernel in `tools/self-test/`;
-  `cargo xtask check` runs the format, Clippy and test steps in both.
+  drivers for and writes the bench self-test kernel in `tools/self-test/`, and
+  the firmware in `firmware/`, whose first image only starts the chip of the
+  bench's key injector; `cargo xtask check` runs the format, Clippy and test
+  steps in all three and builds every image twice.
   CI runs `cargo xtask check` on every pull request to `main` and every push
   to `main`, and its result decides: do not run it locally first. When it
   fails, fix the change from the log, and reproduce the failing step locally

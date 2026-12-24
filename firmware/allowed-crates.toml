@@ -1,0 +1,214 @@
+# What the firmware takes from others: the parts of Rust's own library, and every
+# package from crates.io that Cargo resolves. The crates step of `cargo xtask
+# check` compares the packages with Cargo's own list, so a package, a version or
+# a feature cannot come in unseen; `xtask/src/crates.rs` has the rules.
+
+# The parts of Rust's own library that every image links. Cargo does not name
+# them. `rust` is the version that they were taken from, and `texts` are the
+# files with their licenses, as github.com/rust-lang/rust has them at the tag of
+# that version:
+#   - `rust.txt`: LICENSE-MIT
+#   - `rust-unicode.txt`: LICENSES/Unicode-3.0.txt, for the tables of characters
+#     in library/core/src/unicode
+#   - `rust-compiler-builtins.txt`: library/compiler-builtins/LICENSE.txt
+#   - `rust-libm.txt`: library/compiler-builtins/libm/LICENSE.txt, for the
+#     functions of `libm` that are part of `compiler_builtins`
+rust = "1.99.0"
+library = [
+    { name = "core", license = "MIT AND Unicode-3.0", texts = ["licenses/rust.txt", "licenses/rust-unicode.txt"] },
+    { name = "compiler_builtins", license = "MIT AND Apache-2.0 WITH LLVM-exception", texts = ["licenses/rust-compiler-builtins.txt", "licenses/rust-libm.txt"] },
+]
+
+# The packages:
+#
+# - `place` is `image` for a package whose code can become part of an image,
+#   and `build` for one that only runs during the build or is only locked.
+# - `license` is the one that kyto takes the package under: MIT where the
+#   package offers it, else Apache-2.0 or BSD-3-Clause; a package of the build
+#   may also be under Unicode-3.0.
+# - `text` is the file with that license in the package, when it is not
+#   `LICENSE-MIT`. For a package that ships no text, or one without a copyright
+#   line, it is a file in `licenses/`:
+#   - `cortex-m.txt`: LICENSE-MIT of github.com/rust-embedded/cortex-m at
+#     b79801ce4884fe46105b562f701a7d2fd5c586c7
+#   - `half.txt`, `num_enum.txt`: LICENSE-MIT of the package, after the holder of
+#     the copyright that another file of the package names
+#   - `embassy.txt`: LICENSE-MIT of github.com/embassy-rs/embassy at
+#     ca966f8ff4ee81c14bccade56b7a52c1fc154e26
+#   - `embedded-storage.txt`: LICENSE-MIT of
+#     github.com/rust-embedded-community/embedded-storage at
+#     e1dc3560e8890e6e70d726572fad5d8effb8e8ab
+#   - `void.txt`: LICENSE-MIT of github.com/reem/rust-void at
+#     a6e061227f47ba8798b7e828ed0ac4e25382eb15
+#   - `rp-pac.txt`, `rp2040-boot2.txt`: the copyright line of the files that
+#     the package was made from, `svd/rp235x.svd` in the first and those under
+#     `src/` in the second, whose years run from 2019 to 2022, with the
+#     conditions of LICENSE.TXT of github.com/raspberrypi/pico-sdk at
+#     079c6f39023649b154152db30f1d781e884879bc. Both packages state
+#     BSD-3-Clause and have no license file.
+#   - `sha2-const-stable.txt`: the text of the MIT License. The package states
+#     MIT OR Apache-2.0, but its license file is empty. The repository that its
+#     Cargo.toml names, github.com/saleemrashid/sha2-const, is that of the package
+#     it was derived from, and has no license file either.
+# - `purpose` is for a direct dependency of the firmware.
+crates = [
+    { name = "arrayvec", version = "0.7.9", features = [], license = "MIT", place = "image" },
+    { name = "az", version = "1.3.0", features = [], license = "MIT", place = "image" },
+    { name = "bare-metal", version = "0.2.5", features = ["const-fn"], license = "MIT", place = "image" },
+    { name = "bitfield", version = "0.13.2", features = [], license = "MIT", place = "image" },
+    { name = "bytemuck", version = "1.25.2", features = [], license = "MIT", place = "image" },
+    { name = "byteorder", version = "1.5.1", features = [], license = "MIT", place = "image" },
+    { name = "cfg-if", version = "1.0.5", features = [], license = "MIT", place = "image" },
+    { name = "cordyceps", version = "0.3.5", features = ["default", "no-cache-pad"], license = "MIT", place = "image", text = "LICENSE" },
+    { name = "cortex-m", version = "0.7.10", features = [], license = "MIT", place = "image", text = "licenses/cortex-m.txt", purpose = "waits of a number of cycles, and the instructions that end a run after a fault" },
+    { name = "cortex-m-rt", version = "0.7.7", features = ["device"], license = "MIT", place = "image", text = "licenses/cortex-m.txt", purpose = "the vector table, the start-up code and the linker script" },
+    { name = "critical-section", version = "1.2.0", features = ["restore-state-u8"], license = "MIT", place = "image" },
+    { name = "embassy-embedded-hal", version = "0.6.0", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-executor", version = "0.10.0", features = ["_platform", "executor-thread", "platform-cortex-m"], license = "MIT", place = "image", text = "licenses/embassy.txt", purpose = "runs the main loop and sleeps between its events" },
+    { name = "embassy-executor-timer-queue", version = "0.1.0", features = ["timer-item-size-6-words"], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-futures", version = "0.1.2", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-hal-internal", version = "0.4.0", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-hal-internal", version = "0.5.0", features = ["cortex-m", "prio-bits-2"], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-rp", version = "0.10.0", features = ["_rp235x", "critical-section-impl", "rp235xa", "rt", "time-driver", "unstable-pac"], license = "MIT", place = "image", purpose = "the clocks, the peripherals and the registers of the RP2350" },
+    { name = "embassy-sync", version = "0.8.0", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-time", version = "0.5.2", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt", purpose = "waits and durations" },
+    { name = "embassy-time-driver", version = "0.2.3", features = ["tick-hz-1_000_000"], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-time-queue-utils", version = "0.3.2", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embassy-usb-driver", version = "0.2.2", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
+    { name = "embedded-hal", version = "0.2.7", features = ["unproven"], license = "MIT", place = "image" },
+    { name = "embedded-hal", version = "1.0.0", features = [], license = "MIT", place = "image" },
+    { name = "embedded-hal-async", version = "1.0.0", features = [], license = "MIT", place = "image" },
+    { name = "embedded-hal-nb", version = "1.0.0", features = [], license = "MIT", place = "image" },
+    { name = "embedded-io", version = "0.6.1", features = [], license = "MIT", place = "image" },
+    { name = "embedded-io", version = "0.7.1", features = [], license = "MIT", place = "image" },
+    { name = "embedded-io-async", version = "0.6.1", features = [], license = "MIT", place = "image" },
+    { name = "embedded-io-async", version = "0.7.0", features = [], license = "MIT", place = "image" },
+    { name = "embedded-storage", version = "0.3.2", features = [], license = "MIT", place = "image", text = "licenses/embedded-storage.txt" },
+    { name = "embedded-storage-async", version = "0.4.2", features = [], license = "MIT", place = "image" },
+    { name = "fixed", version = "1.31.0", features = [], license = "MIT", place = "image" },
+    { name = "futures-core", version = "0.3.34", features = [], license = "MIT", place = "image" },
+    { name = "futures-sink", version = "0.3.34", features = [], license = "MIT", place = "image" },
+    { name = "half", version = "2.7.1", features = [], license = "MIT", place = "image", text = "licenses/half.txt" },
+    { name = "hash32", version = "0.3.1", features = [], license = "MIT", place = "image" },
+    { name = "heapless", version = "0.9.4", features = [], license = "MIT", place = "image" },
+    { name = "nb", version = "0.1.3", features = ["unstable"], license = "MIT", place = "image" },
+    { name = "nb", version = "1.1.0", features = [], license = "MIT", place = "image" },
+    { name = "num-traits", version = "0.2.19", features = [], license = "MIT", place = "image" },
+    { name = "num_enum", version = "0.7.6", features = [], license = "MIT", place = "image", text = "licenses/num_enum.txt" },
+    { name = "pio", version = "0.3.0", features = [], license = "MIT", place = "image", text = "LICENSE" },
+    { name = "pio-core", version = "0.3.0", features = [], license = "MIT", place = "image", text = "LICENSE" },
+    { name = "rand_core", version = "0.6.4", features = [], license = "MIT", place = "image" },
+    { name = "rand_core", version = "0.9.5", features = [], license = "MIT", place = "image" },
+    { name = "rgb", version = "0.8.53", features = [], license = "MIT", place = "image", text = "LICENSE" },
+    { name = "rp-pac", version = "7.0.0", features = ["cortex-m-rt", "default", "rp235x", "rt"], license = "BSD-3-Clause", place = "image", text = "licenses/rp-pac.txt" },
+    { name = "rp2040-boot2", version = "0.3.0", features = [], license = "BSD-3-Clause", place = "image", text = "licenses/rp2040-boot2.txt" },
+    { name = "sha2-const-stable", version = "0.1.0", features = [], license = "MIT", place = "image", text = "licenses/sha2-const-stable.txt" },
+    { name = "smart-leds", version = "0.4.0", features = [], license = "MIT", place = "image" },
+    { name = "smart-leds-trait", version = "0.3.2", features = [], license = "MIT", place = "image" },
+    { name = "stable_deref_trait", version = "1.2.1", features = [], license = "MIT", place = "image" },
+    { name = "typenum", version = "1.20.1", features = [], license = "MIT", place = "image" },
+    { name = "vcell", version = "0.1.3", features = [], license = "MIT", place = "image" },
+    { name = "void", version = "1.0.2", features = [], license = "MIT", place = "image", text = "licenses/void.txt" },
+    { name = "volatile-register", version = "0.2.2", features = [], license = "MIT", place = "image" },
+    { name = "zerocopy", version = "0.8.66", features = ["derive", "simd", "zerocopy-derive"], license = "MIT", place = "image" },
+
+    { name = "aho-corasick", version = "1.1.5", features = ["perf-literal", "std"], license = "MIT", place = "build" },
+    { name = "ascii-canvas", version = "4.0.0", features = [], license = "MIT", place = "build" },
+    { name = "autocfg", version = "1.5.2", features = [], license = "MIT", place = "build" },
+    { name = "bit-set", version = "0.8.0", features = [], license = "MIT", place = "build" },
+    { name = "bit-vec", version = "0.8.0", features = [], license = "MIT", place = "build" },
+    { name = "bitflags", version = "2.13.2", features = [], license = "MIT", place = "build" },
+    { name = "block-buffer", version = "0.10.4", features = [], license = "MIT", place = "build" },
+    { name = "codespan-reporting", version = "0.11.1", features = [], license = "Apache-2.0", place = "build" },
+    { name = "cortex-m-macros", version = "0.7.8", features = [], license = "MIT", place = "build" },
+    { name = "cortex-m-rt-macros", version = "0.7.7", features = [], license = "MIT", place = "build" },
+    { name = "cpufeatures", version = "0.2.17", features = [], license = "MIT", place = "build" },
+    { name = "crc-any", version = "2.5.1", features = ["alloc", "debug-helper", "default"], license = "MIT", place = "build" },
+    { name = "crunchy", version = "0.2.4", features = ["default", "limit_128"], license = "MIT", place = "build" },
+    { name = "crypto-common", version = "0.1.7", features = [], license = "MIT", place = "build" },
+    { name = "darling", version = "0.20.11", features = ["default", "suggestions"], license = "MIT", place = "build" },
+    { name = "darling_core", version = "0.20.11", features = ["strsim", "suggestions"], license = "MIT", place = "build" },
+    { name = "darling_macro", version = "0.20.11", features = [], license = "MIT", place = "build" },
+    { name = "debug-helper", version = "0.3.14", features = [], license = "MIT", place = "build" },
+    { name = "digest", version = "0.10.7", features = ["block-buffer", "core-api", "default"], license = "MIT", place = "build" },
+    { name = "document-features", version = "0.2.12", features = ["default"], license = "MIT", place = "build" },
+    { name = "either", version = "1.19.0", features = ["std", "use_std"], license = "MIT", place = "build" },
+    { name = "embassy-executor-macros", version = "0.8.0", features = [], license = "MIT", place = "build" },
+    { name = "ena", version = "0.14.4", features = [], license = "MIT", place = "build" },
+    { name = "equivalent", version = "1.0.3", features = [], license = "MIT", place = "build" },
+    { name = "fixedbitset", version = "0.5.9", features = [], license = "MIT", place = "build" },
+    { name = "fnv", version = "1.0.7", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "generator", version = "0.8.17", features = ["clobber_abi", "default"], license = "MIT", place = "build" },
+    { name = "generic-array", version = "0.14.7", features = ["more_lengths"], license = "MIT", place = "build" },
+    { name = "hashbrown", version = "0.17.2", features = [], license = "MIT", place = "build" },
+    { name = "ident_case", version = "1.0.1", features = [], license = "MIT", place = "build" },
+    { name = "indexmap", version = "2.15.0", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "itertools", version = "0.14.0", features = ["use_alloc", "use_std"], license = "MIT", place = "build" },
+    { name = "keccak", version = "0.1.6", features = [], license = "MIT", place = "build" },
+    { name = "lalrpop", version = "0.22.2", features = ["default", "lexer", "pico-args", "unicode"], license = "MIT", place = "build" },
+    { name = "lalrpop-util", version = "0.22.2", features = ["default", "lexer", "regex-automata", "std", "unicode"], license = "MIT", place = "build" },
+    { name = "lazy_static", version = "1.5.1", features = [], license = "MIT", place = "build" },
+    { name = "libc", version = "0.2.192", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "litrs", version = "1.1.0", features = [], license = "MIT", place = "build" },
+    { name = "lock_api", version = "0.4.14", features = ["atomic_usize", "default"], license = "MIT", place = "build" },
+    { name = "log", version = "0.4.35", features = ["alloc", "std"], license = "MIT", place = "build" },
+    { name = "loom", version = "0.7.3", features = ["default"], license = "MIT", place = "build" },
+    { name = "matchers", version = "0.2.0", features = [], license = "MIT", place = "build" },
+    { name = "memchr", version = "2.8.4", features = ["alloc", "std"], license = "MIT", place = "build" },
+    { name = "new_debug_unreachable", version = "1.0.6", features = [], license = "MIT", place = "build" },
+    { name = "nu-ansi-term", version = "0.50.3", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "num_enum_derive", version = "0.7.6", features = [], license = "MIT", place = "build" },
+    { name = "once_cell", version = "1.21.4", features = ["alloc", "default", "race", "std"], license = "MIT", place = "build" },
+    { name = "parking_lot", version = "0.12.5", features = ["default"], license = "MIT", place = "build" },
+    { name = "parking_lot_core", version = "0.9.12", features = [], license = "MIT", place = "build" },
+    { name = "paste", version = "1.0.15", features = [], license = "MIT", place = "build" },
+    { name = "petgraph", version = "0.7.1", features = [], license = "MIT", place = "build" },
+    { name = "phf_shared", version = "0.11.3", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "pico-args", version = "0.5.0", features = [], license = "MIT", place = "build" },
+    { name = "pin-project-lite", version = "0.2.19", features = [], license = "MIT", place = "build" },
+    { name = "pio-parser", version = "0.3.0", features = [], license = "MIT", place = "build" },
+    { name = "pio-proc", version = "0.3.0", features = [], license = "MIT", place = "build" },
+    { name = "precomputed-hash", version = "0.1.1", features = [], license = "MIT", place = "build" },
+    { name = "proc-macro-error-attr2", version = "2.0.0", features = [], license = "MIT", place = "build" },
+    { name = "proc-macro-error2", version = "2.0.1", features = ["default", "syn-error"], license = "MIT", place = "build" },
+    { name = "proc-macro2", version = "1.0.107", features = ["default", "proc-macro", "span-locations"], license = "MIT", place = "build" },
+    { name = "quote", version = "1.0.47", features = ["default", "proc-macro"], license = "MIT", place = "build" },
+    { name = "redox_syscall", version = "0.5.18", features = ["default", "userspace"], license = "MIT", place = "build" },
+    { name = "regex", version = "1.13.2", features = ["std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"], license = "MIT", place = "build" },
+    { name = "regex-automata", version = "0.4.19", features = ["alloc", "dfa-build", "dfa-search", "hybrid", "meta", "nfa-pikevm", "nfa-thompson", "perf", "perf-inline", "perf-literal", "perf-literal-multisubstring", "perf-literal-substring", "std", "syntax", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment", "unicode-word-boundary"], license = "MIT", place = "build" },
+    { name = "regex-syntax", version = "0.8.12", features = ["std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"], license = "MIT", place = "build" },
+    { name = "rustc_version", version = "0.2.3", features = [], license = "MIT", place = "build" },
+    { name = "rustversion", version = "1.0.23", features = [], license = "MIT", place = "build" },
+    { name = "same-file", version = "1.0.6", features = [], license = "MIT", place = "build" },
+    { name = "scoped-tls", version = "1.0.1", features = [], license = "MIT", place = "build" },
+    { name = "scopeguard", version = "1.2.0", features = [], license = "MIT", place = "build" },
+    { name = "semver", version = "0.9.0", features = ["default"], license = "MIT", place = "build" },
+    { name = "semver-parser", version = "0.7.0", features = [], license = "MIT", place = "build" },
+    { name = "sha3", version = "0.10.9", features = [], license = "MIT", place = "build" },
+    { name = "sharded-slab", version = "0.1.7", features = [], license = "MIT", place = "build" },
+    { name = "siphasher", version = "1.0.6", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "smallvec", version = "1.16.7", features = [], license = "MIT", place = "build" },
+    { name = "string_cache", version = "0.8.9", features = [], license = "MIT", place = "build" },
+    { name = "strsim", version = "0.11.1", features = [], license = "MIT", place = "build" },
+    { name = "syn", version = "2.0.119", features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit"], license = "MIT", place = "build" },
+    { name = "syn", version = "3.0.10", features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"], license = "MIT", place = "build" },
+    { name = "term", version = "1.2.1", features = ["default"], license = "MIT", place = "build" },
+    { name = "termcolor", version = "1.4.1", features = [], license = "MIT", place = "build" },
+    { name = "thread_local", version = "1.1.10", features = [], license = "MIT", place = "build" },
+    { name = "tracing", version = "0.1.45", features = ["attributes", "default", "std", "tracing-attributes"], license = "MIT", place = "build" },
+    { name = "tracing-attributes", version = "0.1.32", features = [], license = "MIT", place = "build" },
+    { name = "tracing-core", version = "0.1.37", features = ["default", "std"], license = "MIT", place = "build" },
+    { name = "tracing-log", version = "0.2.0", features = ["log-tracer", "std"], license = "MIT", place = "build" },
+    { name = "tracing-subscriber", version = "0.3.24", features = ["alloc", "ansi", "default", "env-filter", "fmt", "matchers", "nu-ansi-term", "once_cell", "registry", "sharded-slab", "smallvec", "std", "thread_local", "tracing", "tracing-log"], license = "MIT", place = "build" },
+    { name = "unicode-ident", version = "1.0.27", features = [], license = "MIT AND Unicode-3.0", place = "build" },
+    { name = "unicode-width", version = "0.1.14", features = ["cjk", "default"], license = "MIT", place = "build" },
+    { name = "unicode-xid", version = "0.2.6", features = [], license = "MIT", place = "build" },
+    { name = "valuable", version = "0.1.1", features = ["alloc", "std"], license = "MIT", place = "build" },
+    { name = "version_check", version = "0.9.5", features = [], license = "MIT", place = "build" },
+    { name = "walkdir", version = "2.5.1", features = [], license = "MIT", place = "build" },
+    { name = "winapi-util", version = "0.1.11", features = [], license = "MIT", place = "build" },
+    { name = "windows-link", version = "0.2.1", features = [], license = "MIT", place = "build" },
+    { name = "windows-link", version = "0.101.0", features = [], license = "MIT", place = "build" },
+    { name = "windows-sys", version = "0.61.2", features = ["Win32", "Win32_Foundation", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_SystemInformation", "default"], license = "MIT", place = "build" },
+    { name = "zerocopy-derive", version = "0.8.66", features = [], license = "MIT", place = "build" },
+]

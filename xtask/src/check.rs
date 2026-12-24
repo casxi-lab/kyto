@@ -7,11 +7,11 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use crate::repo::{Entry, Tree};
-use crate::{commits, design_tools, docs, files, receipt, workflows};
+use crate::{commits, crates, design_tools, docs, files, firmware, receipt, workflows};
 
 /// The Cargo workspaces that the format, Clippy and test steps cover, as
 /// repository-relative directories.
-pub const WORKSPACES: [&str; 2] = ["xtask", "tools"];
+pub const WORKSPACES: [&str; 3] = ["xtask", "tools", "firmware"];
 
 /// A command run in the repository root.
 #[derive(Debug, Clone)]
@@ -61,7 +61,8 @@ pub struct Outcome {
     pub facts: Facts,
 }
 
-fn cargo() -> OsString {
+/// The Cargo that runs this program.
+pub fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
@@ -82,19 +83,28 @@ fn per_workspace(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
-/// The steps of `cargo xtask check`, in the order they run.
+/// The steps of `cargo xtask check`, in the order they run. The packages of the
+/// firmware are checked before anything that compiles, and so runs, their code.
+/// The images come last, so that CI gives them only when every other step
+/// passed.
 pub fn steps() -> Vec<Step> {
+    let mut clippy = per_workspace(
+        &["clippy", "--workspace", "--all-targets", "--locked"],
+        &["--", "-D", "warnings"],
+    );
+    clippy.extend(firmware::clippy());
     vec![
         Step {
             name: "fmt",
             action: Action::Commands(per_workspace(&["fmt", "--all", "--check"], &[])),
         },
         Step {
+            name: "crates",
+            action: Action::Internal(Box::new(crates::run)),
+        },
+        Step {
             name: "clippy",
-            action: Action::Commands(per_workspace(
-                &["clippy", "--workspace", "--all-targets", "--locked"],
-                &["--", "-D", "warnings"],
-            )),
+            action: Action::Commands(clippy),
         },
         Step {
             name: "test",
@@ -119,6 +129,10 @@ pub fn steps() -> Vec<Step> {
         Step {
             name: "workflows",
             action: Action::Internal(Box::new(check_workflows)),
+        },
+        Step {
+            name: "firmware",
+            action: Action::Internal(Box::new(firmware::run)),
         },
     ]
 }
@@ -260,8 +274,9 @@ mod tests {
 
     use super::*;
 
-    const ORDER: [&str; 8] = [
+    const ORDER: [&str; 10] = [
         "fmt",
+        "crates",
         "clippy",
         "test",
         "docs",
@@ -269,6 +284,7 @@ mod tests {
         "design-tools",
         "commits",
         "workflows",
+        "firmware",
     ];
 
     #[test]
@@ -288,7 +304,16 @@ mod tests {
                         cmd.args[at.expect("each command names a manifest") + 1].as_str()
                     })
                     .collect();
-                assert_eq!(targets, ["xtask/Cargo.toml", "tools/Cargo.toml"]);
+                let mut expected = vec![
+                    "xtask/Cargo.toml",
+                    "tools/Cargo.toml",
+                    "firmware/Cargo.toml",
+                ];
+                if step.name == "clippy" {
+                    // Once more for the code that only the chip has.
+                    expected.push("firmware/Cargo.toml");
+                }
+                assert_eq!(targets, expected);
             }
         }
     }
@@ -402,21 +427,30 @@ mod tests {
     }
 
     #[test]
-    fn a_workflows_failure_fails_the_check_after_every_other_step() {
+    fn a_workflows_failure_stops_the_check() {
         assert_fails_at("workflows");
+    }
+
+    #[test]
+    fn a_crates_failure_stops_the_check() {
+        assert_fails_at("crates");
+    }
+
+    #[test]
+    fn a_firmware_failure_fails_the_check_after_every_other_step() {
+        assert_fails_at("firmware");
     }
 
     #[test]
     fn a_failing_step_keeps_the_facts_it_added() {
         let ran = Rc::new(RefCell::new(Vec::new()));
         let outcomes = run_steps(Path::new("."), &with_failure("docs", &ran));
+        let docs = outcomes.iter().find(|outcome| outcome.step == "docs");
+        let docs = docs.expect("the step has an outcome");
         assert_eq!(
-            outcomes[3].facts,
+            docs.facts,
             [("seen".to_string(), "before failing".to_string())]
         );
-        assert_eq!(
-            outcomes[3].status,
-            Status::Failed("forced failure".to_string())
-        );
+        assert_eq!(docs.status, Status::Failed("forced failure".to_string()));
     }
 }

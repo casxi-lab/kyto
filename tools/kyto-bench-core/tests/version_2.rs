@@ -1307,6 +1307,14 @@ fn a_signal_that_the_tool_sets_needs_a_level() {
     assert_eq!(read(BOARD, INSTANCE, &silent), Ok(()));
     let error = read(BOARD, &tool, &silent).unwrap_err();
     assert!(error.contains("the tool sets radio"), "{error}");
+    // The level that the entry gives comes before the one that every run needs.
+    let own = "{ radio = \"high\", write_protect = \"high\" }";
+    let writes = edited(PLAN, "{ radio = \"high\" }", own);
+    let error = read(BOARD, INSTANCE, &writes).unwrap_err();
+    assert!(error.contains("ties write_protect"), "{error}");
+    let hand = "signal = \"write_protect\"\nset_by = \"hand\"\nstated = \"low\"";
+    let other = edited(INSTANCE, hand, &hand.replace("low", "high"));
+    assert_eq!(read(BOARD, &other, &writes), Ok(()));
 }
 
 #[test]

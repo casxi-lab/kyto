@@ -36,8 +36,10 @@ first one that fails:
    kind that belongs there and holds at most 10 MiB; the paths in KiCad files
    and the third-party models keep to the rules of the
    [design files](#design-files);
-4. `design-tools`: a workflow obtains a design tool, and the documentation
-   states its version, only as `xtask/design-tools.toml` registers it;
+4. `design-tools`: a workflow obtains a design tool, and `README.md`,
+   `AGENTS.md`, `docs/scope.md` and this page state its version, only as
+   `xtask/design-tools.toml` registers it; they name another release by its
+   series, such as `KiCad 9`;
 5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
@@ -210,10 +212,13 @@ directory layout and the rules below apply from the first one.
 | `xtask/design/` | What the [checks of design files](#checking-design-files) use: the check board, the helper programs and the locked Python packages. Nothing in it is a design |
 
 The `files` step of the check accepts only these kinds of file there: KiCad's
-sources and library tables, Python programs, Markdown, SVG, CSV and TOML. It
-refuses images other than SVG, PDF files, archives and exports in the whole
-repository. A new directory at the root of the repository, or a new kind of
-design file, is added to `xtask/src/files.rs` by the change that needs it.
+sources and library tables, Python programs, Markdown, SVG, CSV and TOML, and
+the third-party models that `mechanical/third-party-models.toml` lists with a
+checked license. It refuses submodules, images other than SVG, PDF files,
+archives and exports in the whole repository, and every file outside `tools/`
+that is not UTF-8 text.
+A new directory at the root of the repository, or a new kind of design file,
+is added to `xtask/src/files.rs` by the change that needs it.
 
 - **Tool versions.** Each tool is pinned to one exact version, and
   [`xtask/design-tools.toml`](xtask/design-tools.toml) registers that version
@@ -221,29 +226,30 @@ design file, is added to `xtask/src/files.rs` by the change that needs it.
   runner. KiCad is the versioned macOS disk image with its SHA-256 and, on the
   runner, the official `kicad/kicad` container image pinned by its manifest
   digest; the `full` variant of the image is used because the plain one lacks
-  KiCad's 3D model library. build123d and every package it depends on are
-  exact PyPI versions with file hashes in
+  KiCad's 3D model library. build123d and every package it depends on are exact
+  PyPI versions with file hashes in
   [`xtask/design/requirements.txt`](xtask/design/requirements.txt), installed
   with `pip install --require-hashes` on Python 3.12. The `design-tools` step
-  of the check compares the workflows, the documentation and that list with
-  the registered versions and digests. Sources that keep
-  only the latest version, such as KiCad's Ubuntu PPA, and development
-  snapshots are not used for pinning. Upgrading a tool is a change of its own
-  that updates both digests; the outputs of released revisions are then
-  generated again and kept as described under released outputs below. The
-  symbol, footprint and 3D model libraries of KiCad come from the same
-  container image, so its digest pins them too; a library made for kyto is a
-  file of this repository.
+  of the check compares the workflows, the documentation and that list with the
+  registered versions and digests. Sources that keep only the latest version,
+  such as KiCad's Ubuntu PPA, and development snapshots are not used for
+  pinning. Upgrading a tool is a change of its own that updates both digests;
+  the outputs of released revisions are then generated again and kept as
+  described under released outputs below. The symbol, footprint and 3D model
+  libraries of KiCad come from the same container image, so its digest pins
+  them too; a library made for kyto is a file of this repository.
 - **Sources.** Each electrical module (for example the screen connection, the
   keyboard or the power circuit) keeps its editable schematic and board layout
   as KiCad files: `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`,
   `.kicad_pro` and `.kicad_dru`, and `.kicad_jobset` when output jobs are
-  used. `.kicad_prl`, `fp-info-cache` and the `.history` directory are local
-  files, not sources, and are not tracked. A library or a 3D model is named
-  relative to the project, as `${KIPRJMOD}/../lib/...`, or through the variable
-  of one of KiCad's own libraries, such as
-  `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. No KiCad file names a path on
-  one machine or has another file embedded in it.
+  used. `.kicad_prl`, `fp-info-cache`, the automatic saves `_autosave-*` and
+  the `.history` directory are local files, not sources, and are not tracked. A
+  library or a 3D model is named relative to the project, as
+  `${KIPRJMOD}/../lib/...`, or through the variable of one of KiCad's own
+  libraries, such as `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. The
+  directory of the plots is relative to the board, and no path in a project
+  file leaves the repository. No KiCad file names a path on one machine or has
+  another file or an image embedded in it.
 - **Models.** Each part (for example the enclosure, the keycaps or a bracket)
   is a build123d model: a Python program (`.py`) that builds the part and its
   assembly. Sources and models are the only design files that are edited by
@@ -284,10 +290,12 @@ design file, is added to `xtask/src/files.rs` by the change that needs it.
   are attached to the release, and the repository keeps a list of them with
   their file names, sizes, SHA-256 digests and the commit and tool versions
   they were generated with. No large-file extension is used. Until the first
-  revision is released, the `files` step refuses every such output; the change
-  that releases it fixes where they are kept. Design sources and models are
-  always committed. Creating a release, and ordering boards, parts or prints,
-  are separate authorized actions.
+  revision is released, none of these outputs is committed; the change that
+  releases it fixes where they are kept. The `files` step refuses the Gerber,
+  drill, STEP and print files by their extensions; a bill of materials and a
+  placement file are CSV files, which it cannot tell from other tables. Design
+  sources and models are always committed. Creating a release, and ordering
+  boards, parts or prints, are separate authorized actions.
 - **Third-party models.** Reference models from other makers, such as the
   STEP model of the compute module, are listed in
   [`mechanical/third-party-models.toml`](mechanical/third-party-models.toml)
@@ -611,10 +619,11 @@ characters, for example `docs(scope): describe the fit tests`, and a blank
 line between the header and the body, since Git reads the whole first
 paragraph as the subject. Characters are counted, not bytes. The accepted
 types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
-`build`, `ci`, `chore` and `revert`. Headers that start with `Merge `,
-`Revert `, `fixup! ` or `squash! ` are accepted as they are. The `commits`
-step of the check applies the same rules to the commits of a branch. Do not
-bypass the hook or change global Git configuration.
+`build`, `ci`, `chore` and `revert`. Headers that Git writes itself, which
+start with `Merge `, `Revert `, `Reapply `, `fixup! `, `squash! ` or `amend! `,
+are accepted as they are. The `commits` step of the check applies the same
+rules to the commits of a branch. Do not bypass the hook or change global Git
+configuration.
 
 ## Documentation
 

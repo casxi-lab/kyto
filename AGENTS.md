@@ -112,8 +112,8 @@
   local `.githooks/commit-msg` hook. Preserve history. Do not create remotes,
   tags or releases, and do not order anything, without authorization.
 - kyto has no design files or models of the device yet. Its Cargo workspaces
-  are the repository tasks in `xtask/` and the bench tool in `tools/`, which runs
-  run plans on simulated devices and on a bench of the devices that it has
+  are the repository tasks in `xtask/` and the bench tool in `tools/`, which
+  runs run plans on simulated devices and on a bench of the devices that it has
   drivers for and writes the bench self-test kernel in `tools/self-test/`;
   `cargo xtask check` runs the format, Clippy and test steps in both.
   CI runs `cargo xtask check` on every pull request to `main` and every push

@@ -161,11 +161,11 @@ on it and on its example, how files will be organized and the commit rules.
 
 No design file or model of the device exists yet. Electronic designs will be
 made with KiCad 10.0.9 and mechanical models with build123d 0.13.0, a Python
-library for models in code. The bench tool, written in Rust, is under `tools/`, with the
-[formats](docs/bench/formats.md) of the files it reads and writes, the
+library for models in code. The bench tool, written in Rust, is under `tools/`,
+with the [formats](docs/bench/formats.md) of the files it reads and writes, the
 [requirements](docs/bench/requirements.md) of its rules and their
-[contract](docs/bench/contract.md) under `docs/bench/`. When work on the
-design starts, the repository will keep:
+[contract](docs/bench/contract.md) under `docs/bench/`. When work on the design
+starts, the repository will keep:
 
 - the editable design sources of each electrical module (KiCad schematics and
   board layouts) under `electrical/`, and the parametric models and assemblies

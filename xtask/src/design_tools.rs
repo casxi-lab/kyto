@@ -8,15 +8,26 @@
 //!    version is three numbers with dots between them. The macOS disk image and
 //!    the tag of the container image are those of the version of KiCad, and
 //!    both digests are SHA-256 in lower-case hexadecimal.
-//! 2. A workflow names the container image of KiCad only by the digest of the
-//!    table, as `<image>@<digest>`; a tag is not enough. It names no disk image
-//!    of KiCad but that of the table, and it gives pip no version of build123d
-//!    but `build123d==<version>`.
+//! 2. A workflow, or an action of this repository, names the container image of
+//!    KiCad only by the digest of the table, as `<image>@<digest>`; a tag is
+//!    not enough. It names no disk image of KiCad but that of the table, and it
+//!    gets KiCad neither with an `install` command, as from a package manager,
+//!    nor with an action from elsewhere. An `install` command that names
+//!    build123d, and every requirement of it, has the form
+//!    `build123d==<version>`; `build123d-requirements.txt` is another name.
+//!    Comments, names and descriptions are not read for this rule.
 //! 3. [`LOCK`] gives every Python package one exact version and at least one
 //!    SHA-256 digest, and build123d the version of the table.
-//! 4. In the workflows and in the pages [`PAGES`], a version that follows
-//!    `KiCad` or `build123d` is that of the table. Only three numbers make a
-//!    version, so `KiCad 10` may stand for a release series.
+//! 4. In the same workflows and actions and in the pages [`PAGES`], a version
+//!    that follows `KiCad` or `build123d` is that of the table, and each page
+//!    states both. Only three numbers make a version, so `KiCad 10` may stand
+//!    for a release series.
+//!
+//! The step reads the text of these files, line by line. It finds a slip, such
+//! as an upgrade that misses a place; it does not find a name that is put
+//! together from variables or escapes, that a script holds, or that stands on
+//! another line than the `install` or `uses:` that gets it, unless a backslash
+//! joins the lines.
 
 use std::path::Path;
 
@@ -25,7 +36,6 @@ use toml::Table;
 use crate::check::Facts;
 use crate::fields::{Fields, is_sha256};
 use crate::repo::Tree;
-use crate::workflows;
 
 /// The table of the tools.
 pub const TABLE: &str = "xtask/design-tools.toml";
@@ -55,7 +65,9 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
 pub struct Tools {
     /// The version of KiCad.
     pub kicad: String,
-    /// The file name of KiCad's disk image for macOS.
+    /// The address of KiCad's disk image for macOS.
+    pub disk_image_url: String,
+    /// The file name of that disk image.
     pub disk_image: String,
     /// The name of KiCad's container image, without a registry.
     pub image: String,
@@ -123,6 +135,7 @@ impl Tools {
         fields.finish()?;
         Ok(Tools {
             kicad,
+            disk_image_url: url,
             disk_image,
             image,
             digest,
@@ -142,12 +155,18 @@ impl Tools {
 pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in tree.texts() {
-        let workflow = workflows::is_workflow(path);
-        if workflow {
+        if is_workflow(path) {
             check_workflow(path, text, tools, &mut problems);
-        }
-        if workflow || PAGES.contains(&path) {
             check_versions(path, text, tools, &mut problems);
+        } else if PAGES.contains(&path) {
+            let stated = check_versions(path, text, tools, &mut problems);
+            for (name, expected) in [("KiCad", &tools.kicad), ("build123d", &tools.build123d)] {
+                if !stated.contains(&name) {
+                    problems.push(format!(
+                        "{path}: does not state the version of {name}, as `{name} {expected}`"
+                    ));
+                }
+            }
         }
     }
     match tree.text(LOCK) {
@@ -198,64 +217,150 @@ fn lock_problems(text: &str, tools: &Tools) -> Vec<String> {
     problems
 }
 
+/// Whether GitHub reads the file at `path` as a workflow or an action.
+fn is_workflow(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let yaml = name.ends_with(".yml") || name.ends_with(".yaml");
+    path.starts_with(".github/workflows/") && yaml || matches!(name, "action.yml" | "action.yaml")
+}
+
 /// Rule 2 on one workflow file.
 fn check_workflow(path: &str, text: &str, tools: &Tools, problems: &mut Vec<String>) {
-    let mut report = |at: usize, problem: String| {
-        problems.push(format!("{path}:{}: {problem}", line_of(text, at)));
-    };
     let by_digest = tools.container();
-    for (at, _) in text.match_indices(&tools.image) {
-        let named = text[at..].strip_prefix(&by_digest);
-        if !named.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric())) {
-            report(
-                at,
-                format!(
+    let mut installs = false;
+    for (index, line) in text.lines().enumerate() {
+        let code = code(line);
+        let mut report = |problem: String| {
+            problems.push(format!("{path}:{}: {problem}", index + 1));
+        };
+        for (at, _) in code.match_indices(&tools.image) {
+            // `kicad/kicad-source-mirror` is another name.
+            if code[at + tools.image.len()..].starts_with(is_name) {
+                continue;
+            }
+            let named = code[at..].strip_prefix(&by_digest);
+            if !named.is_some_and(|rest| !rest.starts_with(is_name)) {
+                report(format!(
                     "names the image `{}` other than as `{by_digest}`",
                     tools.image
-                ),
-            );
+                ));
+            }
         }
-    }
-    for (at, _) in text.match_indices(".dmg") {
-        let name = text[..at + 4]
-            .rsplit(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '='))
-            .next()
-            .unwrap_or_default();
-        if name.to_ascii_lowercase().contains("kicad") && name != tools.disk_image {
-            report(
-                at,
-                format!("names the disk image `{name}`, not `{}`", tools.disk_image),
-            );
+        for word in code.split(ends_word) {
+            let lower = word.to_ascii_lowercase();
+            let registered = if word.contains("://") {
+                word == tools.disk_image_url
+            } else {
+                word.rsplit('/').next() == Some(tools.disk_image.as_str())
+            };
+            if lower.contains("kicad") && lower.ends_with(".dmg") && !registered {
+                report(format!(
+                    "names the disk image `{word}`, not `{}`",
+                    tools.disk_image_url
+                ));
+            }
         }
-    }
-    let pinned = format!("=={}", tools.build123d);
-    for (at, name) in text.match_indices("build123d") {
-        let rest = &text[at + name.len()..];
-        let constraint = rest.trim_start_matches([' ', '\t']);
-        if constraint.starts_with(['=', '<', '>', '!', '~'])
-            && !(constraint.starts_with(&pinned)
-                && version_at_start(&constraint[2..]) == Some(tools.build123d.as_str()))
-        {
-            report(
-                at,
-                format!("gives build123d a version other than `{pinned}`"),
-            );
+        let action = code
+            .trim_start_matches([' ', '-'])
+            .strip_prefix("uses:")
+            .is_some_and(|name| !name.trim_start_matches([' ', '"', '\'']).starts_with("./"));
+        for (index, command) in code.split(['&', '|', ';']).enumerate() {
+            // A command goes on after a line that ends in a backslash.
+            installs &= index == 0;
+            installs |= command.split(ends_word).any(|word| word == "install");
+            let gets = installs || action;
+            // What the table registers is checked above.
+            let other = command
+                .replace(&by_digest, "")
+                .replace(&tools.disk_image_url, "")
+                .replace(&tools.disk_image, "")
+                .to_ascii_lowercase();
+            if gets && other.contains("kicad") {
+                report(format!("gets KiCad other than as {TABLE} registers it"));
+            }
+            if names_other_build123d(command, gets, &tools.build123d) {
+                report(format!(
+                    "names build123d other than as `build123d=={}`",
+                    tools.build123d
+                ));
+            }
         }
+        installs &= code.trim_end().ends_with('\\');
     }
 }
 
-/// Rule 3 on one file.
-fn check_versions(path: &str, text: &str, tools: &Tools, problems: &mut Vec<String>) {
+/// Whether `command` names a build123d other than that of `version`. When the
+/// command `gets` what it names, that is every name of the package but the
+/// registered one; otherwise only a requirement, such as `build123d>=0.13`.
+fn names_other_build123d(command: &str, gets: bool, version: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    lower.match_indices("build123d").any(|(at, name)| {
+        let rest = &lower[at + name.len()..];
+        let registered = rest
+            .strip_prefix("==")
+            .and_then(|rest| rest.strip_prefix(version))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(ends_word));
+        let other = rest.starts_with(is_name) || rest.starts_with(".txt");
+        !registered && (gets && !other || is_requirement(rest))
+    })
+}
+
+/// Whether `rest`, which follows the name of a package, asks for a version of
+/// it. A `>` alone may send the output of a command to a file.
+fn is_requirement(rest: &str) -> bool {
+    // The extras of the package.
+    let rest = match rest.strip_prefix('[') {
+        Some(extras) => extras.split_once(']').map_or("", |(_, rest)| rest),
+        None => rest,
+    };
+    let rest = rest.trim_start();
+    ["==", "~=", "!=", ">=", "<="]
+        .iter()
+        .any(|operator| rest.starts_with(operator))
+        || rest
+            .strip_prefix(['<', '>'])
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `c` goes on a name that it follows.
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+/// Whether `c` ends a word of a command or a value of YAML.
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | '(' | ')')
+}
+
+/// What a line of a workflow says, without a comment. The name of a step, a
+/// job or an artifact and the description of an action say nothing.
+fn code(line: &str) -> &str {
+    let start = line.trim_start_matches([' ', '-']);
+    if ["#", "name:", "description:"]
+        .iter()
+        .any(|nothing| start.starts_with(nothing))
+    {
+        return "";
+    }
+    line.split_once(" #").map_or(line, |(code, _)| code)
+}
+
+/// Rule 4 on one file. Gives the tools whose version it states.
+fn check_versions(
+    path: &str,
+    text: &str,
+    tools: &Tools,
+    problems: &mut Vec<String>,
+) -> Vec<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    let mut stated = Vec::new();
     for (name, expected) in [("KiCad", &tools.kicad), ("build123d", &tools.build123d)] {
-        for (at, _) in text.match_indices(name) {
-            let rest = &text[at + name.len()..];
-            let after = rest.trim_start();
-            if after.len() == rest.len() {
+        for (at, _) in lower.match_indices(&name.to_ascii_lowercase()) {
+            let Some(version) = version_after(&lower[at + name.len()..]) else {
                 continue;
-            }
-            if let Some(version) = version_at_start(after)
-                && version != expected
-            {
+            };
+            stated.push(name);
+            if version != expected {
                 problems.push(format!(
                     "{path}:{}: states {name} {version}, but {TABLE} registers {expected}",
                     line_of(text, at)
@@ -263,6 +368,22 @@ fn check_versions(path: &str, text: &str, tools: &Tools, problems: &mut Vec<Stri
             }
         }
     }
+    stated
+}
+
+/// The version that follows the name of a tool in lower case, as in
+/// `KiCad 10.0.9`, `KiCad-10.0.9`, `KiCad version 10.0.9`, `KiCad v10.0.9` or,
+/// in Markdown, with a mark around either.
+fn version_after(rest: &str) -> Option<&str> {
+    let gap = |c: char| c.is_whitespace() || matches!(c, '`' | '*' | '-');
+    let after = rest.trim_start_matches(gap);
+    if after.len() == rest.len() {
+        return None;
+    }
+    let after = after
+        .strip_prefix("version")
+        .map_or(after, |after| after.trim_start_matches(gap));
+    version_at_start(after.strip_prefix('v').unwrap_or(after))
 }
 
 /// The version that `text` starts with: three numbers with dots between them,
@@ -434,12 +555,13 @@ mod tests {
     fn a_workflow_that_agrees_with_the_table_passes() {
         let tools = tools();
         let text = format!(
-            "# KiCad {} and build123d {}.\nimage: docker.io/{}@{}\nrun: pip install build123d=={} # build123d, KiCad 10\nurl: https://example.org/{}\n",
+            "# KiCad {} and build123d {}; not kicad/kicad:10.\nimage: docker.io/{}@{}\n- name: Install KiCad and build123d\n  run: pip install build123d=={} # build123d, KiCad 10\nurl: {}\nrun: hdiutil attach \"$DIR/{}\"\nrun: kicad-cli version\nrun: git clone https://github.com/kicad/kicad-source-mirror\ndescription: Install KiCad and build123d\nbuild123d:\n  uses: ./.github/actions/setup-kicad\n  with:\n    key: build123d-${{{{ hashFiles('build123d.txt') }}}}\n  id: install-kicad\nrun: pip install -r xtask/build123d-requirements.txt -r build123d.txt && kicad-cli version\nrun: |\n  pip install \\\n    pytest && \\\n    kicad-cli version\n  python3 -c 'import build123d; print(build123d.__version__)' > version.txt\n  python3 -m build123d > models.txt\n",
             tools.kicad,
             tools.build123d,
             tools.image,
             tools.digest,
             tools.build123d,
+            tools.disk_image_url,
             tools.disk_image
         );
         assert_eq!(problems(WORKFLOW, &text), Vec::<String>::new());
@@ -464,35 +586,119 @@ mod tests {
                 "names the image `kicad/kicad` other than as",
             ),
             (
-                "url: https://example.org/kicad-unified-universal-10.0.8.dmg".to_string(),
+                "run: hdiutil attach kicad-unified-universal-10.0.8.dmg".to_string(),
                 "names the disk image `kicad-unified-universal-10.0.8.dmg`, not",
             ),
             (
+                "run: hdiutil attach kicad-unified-universal-10.0.8.DMG".to_string(),
+                "names the disk image `kicad-unified-universal-10.0.8.DMG`, not",
+            ),
+            (
+                format!("url: https://example.org/{}", tools.disk_image),
+                "names the disk image `https://example.org/kicad-unified-universal-",
+            ),
+            (
                 "run: pip install build123d==0.12.0".to_string(),
-                "gives build123d a version other than",
+                "names build123d other than as",
             ),
             (
                 format!("run: pip install 'build123d=={}1'", tools.build123d),
-                "gives build123d a version other than",
+                "names build123d other than as",
             ),
             (
                 format!("run: pip install 'build123d >= {}'", tools.build123d),
-                "gives build123d a version other than",
+                "names build123d other than as",
+            ),
+            (
+                format!("run: pip install 'build123d=={}.*'", tools.build123d),
+                "names build123d other than as",
+            ),
+            (
+                format!("run: pip install 'build123d=={}+local'", tools.build123d),
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install Build123d==0.12.0".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install build123d".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                format!(
+                    "run: pip install 'build123d[development]=={}'",
+                    tools.build123d
+                ),
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install git+https://example.org/build123d@dev".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install pytest && pip install build123d".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "- uses: someone/setup-build123d@v1".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "packages: build123d>=0.12".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "packages: build123d[development] <0.13".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "run: sudo apt-get install -y kicad".to_string(),
+                "gets KiCad other than as",
+            ),
+            (
+                "run: brew install --cask KiCad".to_string(),
+                "gets KiCad other than as",
+            ),
+            (
+                "run: sudo apt-get update && sudo apt-get install kicad | cat".to_string(),
+                "gets KiCad other than as",
+            ),
+            (
+                "- uses: someone/setup-kicad@v1".to_string(),
+                "gets KiCad other than as",
             ),
             (
                 "# The image of KiCad 10.0.8.".to_string(),
                 "states KiCad 10.0.8, but xtask/design-tools.toml registers",
             ),
         ] {
-            let found = problems(WORKFLOW, &format!("name: check\n{line}\n"));
-            assert_eq!(found.len(), 1, "{line}: {found:?}");
-            assert!(
-                found[0].starts_with(&format!("{WORKFLOW}:2: {problem}")),
-                "{line}: {found:?}"
-            );
-            // Only workflows and the pages of the tools are compared.
-            assert_eq!(problems("docs/other.md", &line), Vec::<String>::new());
+            for path in [WORKFLOW, ".github/actions/tools/action.yaml"] {
+                let found = problems(path, &format!("name: check\n{line}\n"));
+                assert_eq!(found.len(), 1, "{line}: {found:?}");
+                assert!(
+                    found[0].starts_with(&format!("{path}:2: {problem}")),
+                    "{line}: {found:?}"
+                );
+            }
+            // Only workflows, actions and the pages of the tools are compared.
+            for path in ["docs/other.md", ".github/ISSUE_TEMPLATE/bug.yml"] {
+                assert_eq!(problems(path, &line), Vec::<String>::new());
+            }
         }
+    }
+
+    #[test]
+    fn a_command_that_installs_may_go_on_over_several_lines() {
+        let found = problems(
+            WORKFLOW,
+            "run: |\n  apt-get install \\\n    git \\\n    kicad\n  kicad-cli version\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with(&format!("{WORKFLOW}:4: gets KiCad other than as")),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -504,6 +710,19 @@ mod tests {
                 tools.kicad, tools.build123d
             );
             assert_eq!(problems(page, &text), Vec::<String>::new());
+            assert_eq!(
+                problems(page, "Made with KiCad 10 and build123d.\n"),
+                [
+                    format!(
+                        "{page}: does not state the version of KiCad, as `KiCad {}`",
+                        tools.kicad
+                    ),
+                    format!(
+                        "{page}: does not state the version of build123d, as `build123d {}`",
+                        tools.build123d
+                    ),
+                ]
+            );
             let found = problems(page, "Made with KiCad\n10.0.8, and build123d 0.12.0.\n");
             assert_eq!(
                 found,
@@ -518,6 +737,30 @@ mod tests {
                     ),
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn reads_the_version_after_the_name_of_a_tool() {
+        for text in [
+            " 10.0.9",
+            "-10.0.9",
+            "\n10.0.9.",
+            " v10.0.9",
+            " version 10.0.9",
+            " `10.0.9`",
+            "** 10.0.9",
+        ] {
+            assert_eq!(version_after(text), Some("10.0.9"), "{text:?}");
+        }
+        for text in [
+            "10.0.9",
+            "==10.0.9",
+            " 10",
+            " and 10.0.9",
+            " versions 10.0.9",
+        ] {
+            assert_eq!(version_after(text), None, "{text:?}");
         }
     }
 

@@ -10,4 +10,5 @@ target/
 .history/
 .venv/
 __pycache__/
+_autosave-*
 fp-info-cache

@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use crate::repo::{Entry, Tree};
-use crate::{commits, docs, receipt, workflows};
+use crate::{commits, design_tools, docs, files, receipt, workflows};
 
 /// The Cargo workspaces that the format, Clippy and test steps cover, as
 /// repository-relative directories.
@@ -103,6 +103,14 @@ pub fn steps() -> Vec<Step> {
         Step {
             name: "docs",
             action: Action::Internal(Box::new(|root, _| docs::run(root))),
+        },
+        Step {
+            name: "files",
+            action: Action::Internal(Box::new(files::run)),
+        },
+        Step {
+            name: "design-tools",
+            action: Action::Internal(Box::new(design_tools::run)),
         },
         Step {
             name: "commits",
@@ -251,7 +259,16 @@ mod tests {
 
     use super::*;
 
-    const ORDER: [&str; 6] = ["fmt", "clippy", "test", "docs", "commits", "workflows"];
+    const ORDER: [&str; 8] = [
+        "fmt",
+        "clippy",
+        "test",
+        "docs",
+        "files",
+        "design-tools",
+        "commits",
+        "workflows",
+    ];
 
     #[test]
     fn steps_run_in_the_documented_order() {
@@ -366,6 +383,16 @@ mod tests {
     #[test]
     fn a_docs_failure_stops_the_check() {
         assert_fails_at("docs");
+    }
+
+    #[test]
+    fn a_files_failure_stops_the_check() {
+        assert_fails_at("files");
+    }
+
+    #[test]
+    fn a_design_tools_failure_stops_the_check() {
+        assert_fails_at("design-tools");
     }
 
     #[test]

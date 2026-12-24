@@ -1,0 +1,17 @@
+# Reference models of bought parts from other makers. Each entry records where
+# a model was downloaded from and the SHA-256 of the download. The files step
+# of `cargo xtask check` reads this list.
+#
+# `license` is `unchecked` until someone has read the license of the model;
+# until then the model stays out of this repository. An entry whose license was
+# checked names the license, gives the address it was read at as
+# `license-source`, and may name a copy of the model in this repository as
+# `file`, with the digest of that copy as `file-sha256`.
+
+[[model]]
+name = "Raspberry Pi Compute Module 5"
+maker = "Raspberry Pi Ltd"
+revision = "RP-007222-DD-2"
+url = "https://pip-assets.raspberrypi.com/categories/1096-design-files/documents/RP-007222-DD-2-rpi-cm5%203D_STEP.zip"
+sha256 = "2b4d26c6b30607c68099ad60df6fb8b8c8d04e9461f325c7c77dc421d2855005"
+license = "unchecked"

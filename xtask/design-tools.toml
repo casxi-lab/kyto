@@ -1,0 +1,27 @@
+# The versions of the design tools and how each is obtained, with its digest.
+# This is the only place that registers them: a workflow that names a tool, and
+# the pages that state its version, must agree with this file, which the
+# design-tools step of `cargo xtask check` compares. An upgrade is a change of
+# its own that updates every value of the tool.
+
+[kicad]
+version = "10.0.9"
+
+# The versioned disk image for macOS, from the release of KiCad's source mirror
+# on GitHub.
+[kicad.macos]
+url = "https://github.com/KiCad/kicad-source-mirror/releases/download/10.0.9/kicad-unified-universal-10.0.9.dmg"
+sha256 = "1d4ee0a26649559b257616255f1efbfbf4094ebd3fe493bb72cf7a5a6a8ec742"
+
+# The official container image for the hosted runner. The digest is that of the
+# manifest for `platform`, not of the index that the tag names. The `full` image
+# holds KiCad's libraries of symbols, footprints and 3D models; the plain image
+# has no 3D models. ghcr.io serves the same manifest under the same name.
+[kicad.container]
+image = "kicad/kicad"
+tag = "10.0.9-full"
+platform = "linux/amd64"
+digest = "sha256:84c0217c45469c2b4498aae97e927d784b0325c1b31c3f17a59a0a20417c5372"
+
+[build123d]
+version = "0.13.0"

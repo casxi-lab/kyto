@@ -100,7 +100,12 @@
   manufacturing outputs, exports, print models, the bench hardware under
   `bench/`, the measurement, mockup and fit-test records, the README and the
   other documentation, is released under the CERN Open Hardware Licence
-  Version 2 – Permissive. Put a new file where its license applies.
+  Version 2 – Permissive. Put a new file where its license applies, in the
+  directory that the layout in `CONTRIBUTING.md` gives it.
+- Commit a model from another maker only after its license is checked; list it
+  in `mechanical/third-party-models.toml` in either case. Name libraries and
+  3D models in KiCad files relative to the project or through the variables of
+  KiCad's own libraries, never by a path on one machine.
 - Use English Conventional Commit subjects of at most 72 characters and the
   local `.githooks/commit-msg` hook. Preserve history. Do not create remotes,
   tags or releases, and do not order anything, without authorization.
@@ -115,7 +120,7 @@
   only when the log does not show the cause. Before committing, run
   `git diff --check` and `git diff --cached --check` and review the staged
   diff. The change that adds the first design file or model also adds the
-  checks of the design tools, KiCad 10.0.8 and build123d 0.13.0, as `xtask`
+  checks of the design tools, KiCad 10.0.9 and build123d 0.13.0, as `xtask`
   steps in a separate job on the hosted `ubuntu-24.04` runner, and updates
   `CONTRIBUTING.md` and these instructions; the rules for design files are in
   `CONTRIBUTING.md`.

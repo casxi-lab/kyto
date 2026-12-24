@@ -7,7 +7,45 @@ if [ "$#" -ne 1 ] || [ ! -r "$1" ]; then
   exit 1
 fi
 
-header=$(sed -n '/^#/d; /^[[:space:]]*$/d; p; q' "$1")
+# Read the message as bytes, in every locale.
+LC_ALL=C
+export LC_ALL
+
+# The message as Git is about to store it. Git removes the blank lines at the
+# start and the white space at the end of lines. When an editor opened, it also
+# cuts what `git commit -v` writes below its scissors line, and it strips the
+# comment lines. When none did, as with `git commit -m`, a line that starts with
+# `#` is a line of the message, and Git gives the hook `:` as the editor. The
+# setting `commit.cleanup` keeps the comment lines, or strips them, either way.
+if [ "${GIT_EDITOR-}" = : ]; then
+  edited=
+  text=$(cat "$1")
+else
+  edited=yes
+  text=$(sed '/^[^ ]\{1,\} -\{24\} >8 -\{24\}$/,$d' "$1")
+fi
+case "$(git config --get commit.cleanup)" in
+  strip) comments=--strip-comments ;;
+  whitespace|verbatim|scissors) comments= ;;
+  *) comments=${edited:+--strip-comments} ;;
+esac
+# `git stripspace` knows the comment character of the settings, except for
+# `auto`: Git then takes one that starts no line of the message, and its own
+# comments, which it writes for the editor, end the file.
+case "$(git config --get-regexp '^core\.comment(char|string)$' | tail -n 1)" in
+  *" auto")
+    character=${edited:+$(printf '%s\n' "$text" | sed -n '$s/^\([#;@!$%^&|:]\).*/\1/p')}
+    comments=${character:+$comments}
+    ;;
+  *) character= ;;
+esac
+message=$(printf '%s\n' "$text" |
+  git ${character:+-c "core.commentChar=$character"} stripspace $comments)
+
+# Git reads the whole first paragraph as the subject, so the line after the
+# header must be blank.
+header=$(printf '%s\n' "$message" | sed -n 1p)
+next=$(printf '%s\n' "$message" | sed -n 2p)
 
 case "$header" in
   "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
@@ -34,7 +72,24 @@ EOF
   exit 1
 fi
 
-if [ "${#header}" -gt 72 ]; then
-  printf 'commit-msg: header is %s characters; keep it at most 72.\n' "${#header}" >&2
+# Count characters, not bytes: without the continuation bytes of UTF-8, the
+# bytes of the header are its characters in any shell and locale, as the
+# commits step of `cargo xtask check` counts them.
+length=$(printf '%s' "$header" | tr -d '\200-\277' | wc -c | tr -d ' ')
+if [ "$length" -gt 72 ]; then
+  printf 'commit-msg: header is %s characters; keep it at most 72.\n' "$length" >&2
+  exit 1
+fi
+
+if [ -n "$next" ]; then
+  cat >&2 <<EOF
+commit-msg: the line after the header is not blank.
+
+  Got:      $header
+            $next
+
+  Git reads the whole first paragraph as the subject. Leave a blank line
+  between the header and the body.
+EOF
   exit 1
 fi

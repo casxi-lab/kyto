@@ -37,6 +37,9 @@ const CHECK_BOARD: Project = Project::fixed("xtask/design/check-board", "check-b
 /// The program that measures STEP files.
 const MEASURE: &str = "xtask/design/measure_step.py";
 
+/// The program that writes the model of the check block.
+const BLOCK: &str = "xtask/design/block.py";
+
 /// The layers besides copper that a manufacturer needs.
 const LAYERS: [&str; 7] = [
     "F.Mask",
@@ -70,6 +73,7 @@ pub fn steps() -> Vec<Step> {
         step("negative-cases", check_negative_cases),
         step("exports", check_exports),
         step("board-models", check_board_models),
+        step("part-models", check_part_models),
     ]
 }
 
@@ -196,13 +200,9 @@ impl Session {
         Ok(copy)
     }
 
-    /// Keeps `content` as `name` among the results of `project`.
-    fn keep(&self, project: &Project, name: &str, content: &[u8]) -> Result<(), String> {
-        let path = self
-            .root
-            .join(RESULTS)
-            .join(project.dir.as_ref())
-            .join(name);
+    /// Keeps `content` as `name` among the results, for the design in `dir`.
+    fn keep(&self, dir: &str, name: &str, content: &[u8]) -> Result<(), String> {
+        let path = self.root.join(RESULTS).join(dir).join(name);
         path.parent()
             .map_or(Ok(()), fs::create_dir_all)
             .and_then(|()| fs::write(&path, content))
@@ -459,14 +459,14 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     }
 
     let (electrical, text) = copy.electrical(project)?;
-    session.keep(project, "erc.json", text.as_bytes())?;
+    session.keep(&project.dir, "erc.json", text.as_bytes())?;
     problems.extend(electrical.problems(version));
     if !copy.passes(&["sch", "erc", &project.file("kicad_sch")])? {
         problems.push("the electrical rule check exits with violations".to_string());
     }
 
     let (design, text) = copy.design(project, true)?;
-    session.keep(project, "drc.json", text.as_bytes())?;
+    session.keep(&project.dir, "drc.json", text.as_bytes())?;
     problems.extend(design.problems(version));
     if design.exclusions() != design_exclusions.len() {
         problems.push(format!(
@@ -485,7 +485,7 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     // Once more, with one more rule that every footprint breaks.
     copy.write(&rules, format!("{rules_text}{}", kicad::CANARY).as_bytes())?;
     let (saved, text) = copy.design(project, false)?;
-    session.keep(project, "drc-saved.json", text.as_bytes())?;
+    session.keep(&project.dir, "drc-saved.json", text.as_bytes())?;
     let (canaries, rest): (Vec<Violation>, Vec<Violation>) =
         saved.violations.into_iter().partition(Violation::is_canary);
     if canaries.is_empty() {
@@ -644,7 +644,7 @@ fn check_exports(root: &Path, facts: &mut Facts) -> Result<(), String> {
         let first = export(&copy, project, "export-1")?;
         let second = export(&copy, project, "export-2")?;
         for (name, content) in &first {
-            session.keep(project, &format!("export/{name}"), content)?;
+            session.keep(&project.dir, &format!("export/{name}"), content)?;
         }
         facts.push((project.dir.to_string(), format!("{} files", first.len())));
         problems.extend(
@@ -710,20 +710,7 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
         &schematic,
     ])?;
 
-    let mut files = Files::new();
-    let dir = copy.dir.join(name);
-    for entry in fs::read_dir(&dir).map_err(|error| format!("cannot list {name}: {error}"))? {
-        let path = entry
-            .map_err(|error| format!("cannot list {name}: {error}"))?
-            .path();
-        let content =
-            fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        if content.is_empty() {
-            return Err(format!("{} is empty", path.display()));
-        }
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        files.insert(file.into_owned(), content);
-    }
+    let files = read_files(copy, name)?;
     let count = |extension: &str| {
         files
             .keys()
@@ -745,6 +732,26 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
                 count(extension)
             ));
         }
+    }
+    Ok(files)
+}
+
+/// Reads the files in the directory `name` of the copy, none of which may be
+/// empty.
+fn read_files(copy: &Copy, name: &str) -> Result<Files, String> {
+    let mut files = Files::new();
+    let dir = copy.dir.join(name);
+    for entry in fs::read_dir(&dir).map_err(|error| format!("cannot list {name}: {error}"))? {
+        let path = entry
+            .map_err(|error| format!("cannot list {name}: {error}"))?
+            .path();
+        let content =
+            fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if content.is_empty() {
+            return Err(format!("{} is empty", path.display()));
+        }
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        files.insert(file.into_owned(), content);
     }
     Ok(files)
 }
@@ -785,7 +792,7 @@ fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
         let [first, second] = Geometry::pair(&output)?;
         let content = fs::read(copy.dir.join(models[0]))
             .map_err(|error| format!("cannot read {}: {error}", models[0]))?;
-        session.keep(project, &format!("{}.step", project.name), &content)?;
+        session.keep(&project.dir, &format!("{}.step", project.name), &content)?;
         facts.push((
             project.dir.to_string(),
             format!(
@@ -806,6 +813,52 @@ fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
         Some(problem) => facts.push((MISSING_MODEL.name.to_string(), problem)),
         None => problems.push(format!("{}: was not found", MISSING_MODEL.name)),
     }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// The step `part-models`: two exports of the check block as STEP and STL are
+/// the same byte for byte, and two of a block of random size are not. The
+/// first export stays among the results.
+fn check_part_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
+    let session = Session::open(root)?;
+    let copy = session.copy("part-models")?;
+    let model = |name: &str, options: &[&str]| -> Result<Files, String> {
+        copy.make_dir(name)?;
+        println!("$ python {BLOCK} {name} {}", options.join(" "));
+        output_of(
+            Command::new(session.python())
+                .arg("-I")
+                .arg(root.join(BLOCK))
+                .arg(name)
+                .args(options)
+                .current_dir(&copy.dir),
+        )?;
+        read_files(&copy, name)
+    };
+
+    let first = model("block-1", &[])?;
+    let second = model("block-2", &[])?;
+    for (name, content) in &first {
+        session.keep(crate::repo::parent(BLOCK), name, content)?;
+    }
+    let expected = ["block.step", "block.stl"];
+    if !first.keys().eq(expected) {
+        return Err(format!("{BLOCK} did not write {}", expected.join(" and ")));
+    }
+    let mut problems = exports::differences(&first, &second)?;
+
+    let random = ["--random-size"];
+    let found = exports::differences(&model("random-1", &random)?, &model("random-2", &random)?)?;
+    println!("a block of random size:\n  {}", found.join("\n  "));
+    facts.push(("a block of random size".to_string(), found.join("; ")));
+    if found.len() != expected.len() {
+        problems.push("a block of random size: not every file differs".to_string());
+    }
+    facts.push(("block".to_string(), format!("{} files", first.len())));
     if problems.is_empty() {
         Ok(())
     } else {

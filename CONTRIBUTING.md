@@ -160,7 +160,9 @@ in order and stop at the first one that fails:
 5. `board-models`: two STEP exports of every board describe the same shape,
    as the rule on [generated files](#design-files) below defines it, and no
    part lacks its 3D model. The export of a changed copy of the check board,
-   in which one part does, is refused.
+   in which one part does, is refused;
+6. `part-models`: two exports of the check block as STEP and STL are byte for
+   byte the same, and two exports of a block of random size are not.
 
 The tools work on copies of the tracked files in `xtask/target/design/` and
 have no network while they check. The reports and the exports are written to
@@ -185,7 +187,9 @@ also keeps to these rules:
 [`xtask/design/check-board/`](xtask/design/check-board) is a small KiCad
 project that belongs to these checks: it holds one instance of what they judge.
 It is not a design of the device, and its parts are placeholders that were not
-selected for anything.
+selected for anything. The check block, which
+[`xtask/design/block.py`](xtask/design/block.py) builds with build123d, is not
+a part of the device either.
 
 The checks do not use KiCad's SWIG or IPC scripting interfaces and never call
 build123d's `export_to_pcbway`, which uploads a model to a manufacturer's

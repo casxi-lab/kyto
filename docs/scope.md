@@ -226,7 +226,7 @@ Other parts of casξ work with kyto's hardware:
   0.13.0 for mechanical models, with the directory layout and the rules in
   [Contributing](../CONTRIBUTING.md#design-files), and the
   [checks](../CONTRIBUTING.md#checking-design-files) that run both tools on
-  every KiCad project.
+  every KiCad project and try the export of a model.
 - **Display, input and rendering stack.** krepi's display stack covers RP1 MIPI
   DSI (with RP1 I2C and GPIO control side-channels) and BCM2712 HDMI over the
   HVS, with CPU software rendering and software rotation in kosmo; the screen

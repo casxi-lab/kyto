@@ -36,7 +36,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "design",
-        about: "Run KiCad and build123d on the design files, in the versions of xtask/design-tools.toml: rule checks, their negative cases and repeated exports; needs Docker; with --receipt <path>, also write a JSON receipt of the run",
+        about: "Run KiCad and build123d on the design files, in the versions of xtask/design-tools.toml: rule checks, their negative cases and repeated exports, also of a model that only tries the export; needs Docker; with --receipt <path>, also write a JSON receipt of the run",
     },
     Command {
         name: "help",

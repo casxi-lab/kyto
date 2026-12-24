@@ -348,7 +348,7 @@ pub enum BoardError {
     /// The text is not TOML, or a key or value does not have the form of the
     /// format.
     Syntax(String),
-    /// The document is not a board description of this version.
+    /// The document is not a board description of a version that the tool reads.
     Format(Header),
     /// A value breaks a rule of the format; `at` names the value.
     Invalid { at: String, reason: String },
@@ -534,6 +534,7 @@ impl Builder {
             let same =
                 |other: &Variant| other.field == variant.field && other.value == variant.value;
             check! {
+                &at => is_listed(&identity, variant.field), UNLISTED;
                 &at => variant.field.field.kind() == Kind::Text, TEXT_FIELD;
                 &at => is_known(&variant.value), KNOWN;
                 &at => variant.field.field.takes(&variant.value),
@@ -544,7 +545,7 @@ impl Builder {
             check_payload(&at, &variant.payload)?;
             self.cite(&at, &variant.sources)?;
         }
-        let min_bootloader = self.min_bootloader(raw.min_bootloader)?;
+        let min_bootloader = self.min_bootloader(raw.min_bootloader, &identity)?;
         let mut write_triggers = Vec::with_capacity(raw.write_triggers.len());
         for (index, listed) in raw.write_triggers.into_iter().enumerate() {
             let at = format!("write_triggers[{index}]");
@@ -754,7 +755,11 @@ impl Builder {
         }
     }
 
-    fn min_bootloader(&mut self, rules: MinBootloader) -> Checked<MinBootloader> {
+    fn min_bootloader(
+        &mut self,
+        rules: MinBootloader,
+        identity: &[Read],
+    ) -> Checked<MinBootloader> {
         let releases = &rules.releases;
         let increasing = |pair: &[FirstRelease]| {
             pair[0].version < pair[1].version && pair[0].date < pair[1].date
@@ -770,6 +775,7 @@ impl Builder {
             let at = format!("min_bootloader.bounds[{index}]");
             let mut seen = BTreeSet::new();
             check! {
+                &at => is_listed(identity, bound.field), UNLISTED;
                 &at => bound.field.field.kind() == Kind::Text, TEXT_FIELD;
                 &at => !bound.any_of.is_empty(), "the bound lists at least one value";
                 &at => bound.any_of.iter().all(|value| is_known(value)), KNOWN;
@@ -897,6 +903,13 @@ fn line_form(at: &str, line: String, examples: Examples, groups: &[&str]) -> Che
 
 const TEXT_FIELD: &str = "the field holds a text";
 const KNOWN: &str = "a value is a line of text other than unknown in any ASCII case";
+const UNLISTED: &str = "the description lists no way of reading the field";
+
+/// Whether `identity`, the ways of reading of a description, has one of
+/// `field`. Version 1 has none of the fields that only version 2 has.
+fn is_listed(identity: &[Read], field: FieldRef) -> bool {
+    identity.iter().any(|read| read.field == field.field)
+}
 
 /// Whether `value` is a line of text other than `unknown` in any ASCII case.
 fn is_known(value: &str) -> bool {

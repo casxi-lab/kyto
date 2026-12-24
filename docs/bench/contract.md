@@ -244,11 +244,12 @@ boot is not powered.
     `console.byte_limit` fails exactly when the record ends the cold boot at a
     limit of the capture; and an index of any offsets and times describes the
     bytes exactly when it keeps the rules of an index;
-  - `fuzz_run_plans`, 4000 cases (`PLAN_CASES`): run plans, changed also by
-    lines that only version 2 has, are read or refused with a `PlanError`,
-    never with a panic; a plan that is read keeps its text byte for byte and
-    the limits of a plan, its reference and those of its entries included, and
-    checking it against the board description does not panic; a plan whose
+  - `fuzz_run_plans`, 4000 cases (`PLAN_CASES`): run plans, one with every
+    key of version 2 among them, changed also by lines that only version 2
+    has, are read or refused with a `PlanError`, never with a panic; a plan
+    that is read keeps its text byte for byte and the limits of a plan, its
+    reference and those of its entries included, and checking it against the
+    board description and a bench of either version does not panic; a plan whose
     only change sets a `cold_boots`, `boot_timeout_ms`, `max_capture_bytes`,
     `timeout_ms`, `send` or `reference` at or just past a limit of a run plan
     is read exactly when the limit allows the value;

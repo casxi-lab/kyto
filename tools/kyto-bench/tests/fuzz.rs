@@ -241,6 +241,16 @@ fn instance_text() -> String {
     text(fs::read(tools().join("examples/instance.toml")).unwrap())
 }
 
+/// The synthetic module, whose documents have every key of version 2.
+fn module() -> (Board, Instance) {
+    let board = include_str!("data/version-2/board.toml");
+    let instance = include_str!("data/version-2/instance.toml");
+    (
+        Board::parse(board).unwrap(),
+        Instance::parse(instance).unwrap(),
+    )
+}
+
 /// The example run plan and the run plans of the corpus.
 fn seed_plans() -> Vec<String> {
     let example = fs::read(tools().join("examples/run-plan.toml")).unwrap();
@@ -1440,18 +1450,20 @@ fn reference(text: &str) -> bool {
     text.len() <= 1024 && !text.chars().any(char::is_control)
 }
 
-/// The run plans: the example run plan and those of the corpus, changed
-/// line by line and character by character, are read or refused with a
-/// `PlanError` without a panic; a plan that is read keeps its text byte for
-/// byte and keeps the limits of a run plan, and its check against the board
-/// description and the pinned sets does not panic. A plan whose only change
+/// The run plans: the example run plan, those of the corpus and one with
+/// every key of version 2, changed line by line and character by character,
+/// are read or refused with a `PlanError` without a panic; a plan that is read
+/// keeps its text byte for byte and keeps the limits of a run plan, and its
+/// checks against a board description, the pinned sets and a bench do not
+/// panic. A plan whose only change
 /// sets a value at or just past a limit is read exactly when the limit
 /// allows the value.
 fn run_plans(cases: u64) {
-    let (board, seeds) = (pi5(), seed_plans());
-    let instance = Instance::parse(&instance_text()).unwrap();
-    let pins = &instance.parameters().pins;
-    let (mut read, mut at_limits) = (0, [0; 2]);
+    let mut seeds = seed_plans();
+    seeds.push(include_str!("data/version-2/run-plan.toml").into());
+    let example = Instance::parse(&instance_text()).unwrap();
+    let benches = [(pi5(), example), module()];
+    let (mut read, mut at_limits, mut fits) = (0, [0; 2], [0; 2]);
     fuzz("run_plans", cases, |rng| {
         let mut text = rng.pick(&seeds).clone();
         let changes = rng.within(1..=4);
@@ -1469,13 +1481,20 @@ fn run_plans(cases: u64) {
                 // A plan keeps the text it was read from, byte for byte.
                 assert_eq!(plan.text(), text);
                 assert_plan_limits(&plan);
-                let _ = plan.check(&board, pins);
+                for ((board, instance), fits) in benches.iter().zip(&mut fits) {
+                    let pins = &instance.parameters().pins;
+                    let checked = plan.check(board, pins);
+                    let checked = checked.and_then(|()| plan.check_bench(board, instance));
+                    *fits += usize::from(checked.is_ok());
+                }
                 read += 1;
             }
             Err(PlanError::Invalid { at, reason }) => assert!(!at.is_empty() && !reason.is_empty()),
             Err(error) => assert!(!error.to_string().is_empty()),
         }
     });
+    // Plans of both versions fit their benches.
+    assert!(fits.iter().all(|fits| *fits > 0), "{fits:?} fit");
     // Some of the changed plans are read, but not most.
     assert!(read > cases / 20 && read < cases / 2, "{read} read");
     // Values just past a limit were refused, and values at one read.

@@ -122,8 +122,10 @@ format: `format`, a fixed name, and `format_version`, an integer. Receipts
 and their public versions are JSON; the other documents are TOML. The tool
 reads these two keys first, so a document of another format or version is
 refused with its format and version named. This version of the tool reads
-and writes version 1 of each format and no other; [version 2](#version-2) is
-a draft. A document is checked against exactly the version it declares. Until
+versions 1 and 2 of the TOML documents, and reads and writes version 1 of
+receipts and their public versions; it runs documents of version 1 only, and
+[version 2](#version-2) is a draft. A document is checked against exactly the
+version it declares. Until
 a bench keeps the first record of a run made with a version of a format, that
 version may still change; from then on, any change to the format gives it a
 new version.
@@ -1944,7 +1946,8 @@ of none.
   written, always.** A value that is absent is `null` and a list without
   items is `[]`; a new key that is missing makes the receipt unreadable, as
   any missing key does.
-- Every number is an integer. A float is refused, wherever it stands.
+- Every number is an integer. A float is refused, wherever it stands, but in
+  the settings of a device under `[local]`, whose driver reads them.
 - **Each format is fixed by itself.** A version of a format can change until a
   bench keeps the first record of a run made with a document of that version;
   any later change gives that format a new version, and no other format unless
@@ -2105,7 +2108,8 @@ Each of these values can also be `"unknown"`. All of them are text fields, so
 variants, bounds and the ways of reading a text field can name them; for
 `antenna`, `storage` and `eeprom_config.hmac_sha256`, each of these gives one
 of the words or a digest as above, so `firmware_log` and `firmware_version` do
-not read them. In a receipt, `fields` lists the new fields after the ten, in
+not read them. A variant or a bound names a new field only when its
+description lists it. In a receipt, `fields` lists the new fields after the ten, in
 the order of this table.
 
 For a compute module on a carrier, the ten fields of version 1 describe the
@@ -2206,10 +2210,11 @@ the board or disconnected it.
 
 `bind`, in the table of any device under `[local]`, is `{ by, value }`: `by`
 is `"usb_serial"`, the serial number of the USB device, or `"usb_port"`, the
-place where it is plugged in, and `value`, a string of 8 to 128 characters,
-is that number as the device gives it, or that place, on macOS the location
-ID of the device as 8 lowercase hexadecimal digits. A device whose serial
-number is shorter, or is that of others of its kind, is bound by its place.
+place where it is plugged in, and `value`, a line of text of 8 to 128
+characters, is that number as the device gives it, or that place, on macOS the
+location ID of the device as 8 lowercase hexadecimal digits. A device whose
+serial number is shorter, is no line of text or is that of others of its kind
+is bound by its place.
 `value` is a [value to hide](#values-to-hide); `by`, a word of this format,
 is not.
 

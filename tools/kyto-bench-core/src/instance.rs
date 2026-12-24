@@ -348,7 +348,8 @@ pub struct Instance {
 pub enum InstanceError {
     /// The text is not TOML or does not have the form of the format.
     Syntax(String),
-    /// The document is not an instance configuration of this version.
+    /// The document is not an instance configuration of a version that the
+    /// tool reads.
     Format(Header),
     /// A value breaks a rule of the format; `at` names the value.
     Invalid { at: String, reason: String },
@@ -417,10 +418,15 @@ impl Instance {
             hardware_revision: Sha256::of(json.as_bytes()),
         };
         if version == Version::V2 {
-            // Receipts show both tables as they are written.
-            instance.check_text(&json, IN_DEVICES)?;
+            // Receipts show the strings of both tables as they are written.
+            let mut shown = Vec::new();
+            collect("devices", &raw.devices, &mut shown);
+            let mut shown: Vec<&str> = shown.iter().map(|shown| &shown.value[..]).collect();
             for meter in &instance.parameters.meters {
-                instance.check_text(&meter.at, IN_DEVICES)?;
+                shown.extend([&meter.name[..], &meter.device, &meter.at]);
+            }
+            for text in shown {
+                instance.check_text(text, IN_DEVICES)?;
             }
         }
         Ok(instance)
@@ -773,7 +779,7 @@ impl RawInstance {
             if let Some(bind) = settings.get(BIND) {
                 check! {
                     format!("local.{key}.bind") => is_bind(bind),
-                        "a bind is by, usb_serial or usb_port, and a value of 8 to 128 characters";
+                        "a bind is by, usb_serial or usb_port, and value, a line of text of 8 to 128 characters";
                     format!("local.{key}.bind") => !bound.contains(&settings),
                         "another device has the same bind and no other setting";
                 }

@@ -3,9 +3,9 @@
 //! (`docs/bench/formats.md`, steps of version 2). Only the sends are steps
 //! of version 1.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::digest::Sha256;
 use crate::document::{is_name, named_enum};
@@ -156,27 +156,51 @@ impl Step {
     }
 }
 
+/// The message of `error` in one line, with the key that it is about.
+fn message(error: toml::de::Error) -> String {
+    error.to_string().trim_end().replace('\n', ", ")
+}
+
+/// Reads the steps of an entry; the error says which step it is.
+pub(crate) fn numbered<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Step>>, D::Error> {
+    let Some(tables) = Option::<Vec<toml::Table>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let step = |(index, table): (usize, toml::Table)| {
+        let broken = |broken| D::Error::custom(format!("step {index}: {broken}"));
+        Step::try_from(table).map_err(broken)
+    };
+    let steps: Result<Vec<Step>, D::Error> = tables.into_iter().enumerate().map(step).collect();
+    steps.map(Some)
+}
+
 impl TryFrom<toml::Table> for Step {
     type Error = String;
 
     fn try_from(mut table: toml::Table) -> Result<Self, String> {
-        let raw = |error: toml::de::Error| error.message().to_string();
+        let own = |key: &'static str| move |error| format!("{}, in `{key}`", message(error));
         let after = table.remove("after").map(toml::Value::try_into);
         let wait_ms = table.remove("wait_ms").map(toml::Value::try_into);
         let kinds = ["send", "inject", "expect_region"];
         let action = match kinds.map(|kind| table.contains_key(kind)) {
-            [true, false, false] => Action::Send(table.try_into().map_err(raw)?),
+            [true, false, false] => Action::Send(table.try_into().map_err(message)?),
             [false, true, false] => {
-                Action::Inject(table.try_into::<RawInject>().map_err(raw)?.check()?)
+                Action::Inject(table.try_into::<RawInject>().map_err(message)?.check()?)
             }
             [false, false, true] => {
-                Action::ExpectRegion(table.try_into::<RawRegion>().map_err(raw)?.check()?)
+                Action::ExpectRegion(table.try_into::<RawRegion>().map_err(message)?.check()?)
             }
-            _ => return Err("a step has one of send, inject and expect_region".into()),
+            _ => {
+                return Err(
+                    "a step has one of send and, in version 2, inject and expect_region".into(),
+                );
+            }
         };
         Ok(Self {
-            after: after.transpose().map_err(raw)?,
-            wait_ms: wait_ms.transpose().map_err(raw)?.unwrap_or(0),
+            after: after.transpose().map_err(own("after"))?,
+            wait_ms: wait_ms.transpose().map_err(own("wait_ms"))?.unwrap_or(0),
             action,
         })
     }
@@ -212,7 +236,13 @@ impl RawInject {
             (RawKeys::Release, Some(key), None) => Keys::Release(key),
             (RawKeys::Hold, Some(key), Some(ms)) => Keys::Hold { key, ms },
             (RawKeys::ReleaseAll, None, None) if self.page.is_none() => Keys::ReleaseAll,
-            _ => return Err("press, release and hold have usage, only hold has hold_ms".into()),
+            _ => {
+                return Err(
+                    "press, release and hold have a usage, release_all has neither usage nor page, \
+                     and hold alone has hold_ms"
+                        .into(),
+                );
+            }
         };
         if key.is_some_and(|key| key.page == 0 || key.usage == 0) {
             return Err("a usage and a usage page are 1 to 65535".into());
@@ -454,13 +484,4 @@ impl Comparison {
             }
         }
     }
-}
-
-/// The labels of the `inject` steps of `steps`, with their indexes.
-pub fn labels(steps: &[Step]) -> BTreeMap<&str, usize> {
-    let labelled = steps.iter().enumerate().filter_map(|(index, step)| {
-        let label = step.inject()?.label.as_deref()?;
-        Some((label, index))
-    });
-    labelled.collect()
 }

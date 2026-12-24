@@ -163,7 +163,8 @@ fn capabilities_follow_from_the_documents() {
     let held = capability::of_bench(&board, &Instance::parse(&tied).unwrap());
     assert!(held.contains(&Capability::NetworkBoot) && !held.contains(&Capability::UsbBoot));
     let error = read(BOARD, &tied, PLAN).unwrap_err();
-    assert!(error.contains("usb_boot"), "{error}");
+    let lacks = "cannot do what the entry needs: usb_boot";
+    assert!(error.contains(lacks), "{error}");
 
     // The bench of version 1 does what it always did, and no more. A role
     // gives no way of booting that the board does not have.
@@ -196,7 +197,17 @@ fn documents_of_version_1_work_beside_those_of_version_2() {
         assert_eq!(read(RASPBERRY_PI_5, instance, &plan), Ok(()));
     }
     // An instance configuration of version 1 states no signal, so it serves
-    // no board that lists one, and holds a record of version 1.
+    // no board that lists one.
+    let signal = "[[signals]]\nname = \"boot\"\nlow = \"USB\"\nhigh = \"The network\"\n";
+    let module = RASPBERRY_PI_5.replacen("format_version = 1", "format_version = 2", 1);
+    let module = format!("{module}\n{signal}");
+    let error = read(&module, INSTANCE_1, PLAN_1).unwrap_err();
+    assert!(
+        error.contains("board_state.boot: the board has this signal"),
+        "{error}"
+    );
+    // Its record is one of version 1, which serves no board that lists a
+    // new field.
     let first = INSTANCE_1.replace("raspberry-pi-5", "synthetic-module");
     let error = read(BOARD, &first, PLAN).unwrap_err();
     assert!(error.contains("lists module"), "{error}");
@@ -231,6 +242,24 @@ fn version_1_has_none_of_the_new_keys_and_words() {
             .to_string()
             .contains("version 1 has no")
     );
+    // A variant or a bound names a field that the description lists.
+    let bound = "field = \"storage.emmc\"\nany_of = [\"absent\"]\nat_least = \"2026/01/01\"";
+    let bound = format!("[[min_bootloader.bounds]]\n{bound}\nsource = \"s\"\n");
+    for text in [
+        edited(
+            BOARD_1,
+            "field = \"soc_stepping\"\nvalue = \"A\"",
+            "field = \"storage.emmc\"\nvalue = \"absent\"",
+        ),
+        edited(
+            BOARD_1,
+            "[min_bootloader]\n",
+            &format!("[min_bootloader]\n{bound}"),
+        ),
+    ] {
+        let error = Board::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("no way of reading the field"), "{error}");
+    }
     let recorded = edited(
         BOARD_1,
         "from = \"visual\", how = \"The marking on the network chip\"",
@@ -252,12 +281,35 @@ fn version_1_has_none_of_the_new_keys_and_words() {
         "[local.meters.a]",
         "[[devices.meters]]",
         "[devices.input]\nkind = \"simulated\"",
+        "[devices.capture]\nkind = \"simulated\"",
+        "[devices.boot_control]\nkind = \"simulated\"",
+        "[devices.usb_loader]\nkind = \"simulated\"",
+        "[local.capture]",
+        "[local.boot_control]",
+        "[local.usb_loader]",
         "[local.console.bind]",
     ] {
         let error = Instance::parse(&format!("{INSTANCE_1}\n{line}\n"))
             .unwrap_err()
             .to_string();
         assert!(error.contains("version 1 has no"), "{line}: {error}");
+    }
+
+    let console = "console = { kind = \"simulated\", model = \"simulated\" }";
+    let firmware =
+        "console = { kind = \"simulated\", model = \"simulated\", firmware = { version = \"1\" } }";
+    let inventory = format!("{console}\ninventory_sha256 = \"\"");
+    for (to, new) in [
+        (firmware, "devices.*.firmware"),
+        (inventory.as_str(), "devices.inventory_sha256"),
+    ] {
+        let error = Instance::parse(&edited(INSTANCE_1, console, to))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("version 1 has no {new}")),
+            "{error}"
+        );
     }
 
     let step = "steps = [{ after = \"ready\", ";
@@ -304,21 +356,29 @@ fn version_1_has_none_of_the_new_keys_and_words() {
             .contains("version 1 has no")
     );
     let module = format!("{record_1}\n[module.part]\nvalue = \"a\"\nread = \"visual\"\n");
-    assert!(IdentityRecord::parse(&module).is_err());
+    let error = IdentityRecord::parse(&module).unwrap_err().to_string();
+    assert!(error.contains("module"), "{error}");
 }
 
 #[test]
 fn a_version_that_the_tool_does_not_know_is_refused() {
-    for version in ["0", "3", "2.0", "\"2\""] {
+    let other = "version 1 or 2";
+    for (version, message) in [
+        ("0", other),
+        ("3", other),
+        ("2.0", "floating point `2.0`"),
+        ("\"2\"", "string \"2\""),
+    ] {
         let to = format!("format_version = {version}\nboard = \"synthetic-module\"\n\n");
         let from = "format_version = 2\nboard = \"synthetic-module\"\n\n";
-        refused(INSTANCE, &[(from, &to, "")]);
-        refused(PLAN, &[(from, &to, "")]);
+        refused(INSTANCE, &[(from, &to, message)]);
+        refused(PLAN, &[(from, &to, message)]);
         let to = format!("format_version = {version}\nid");
-        refused(BOARD, &[("format_version = 2\nid", &to, "")]);
+        refused(BOARD, &[("format_version = 2\nid", &to, message)]);
         let text = record(INSTANCE);
         let text = text.replace("format_version = 2", &format!("format_version = {version}"));
-        assert!(IdentityRecord::parse(&text).is_err(), "{version}");
+        let error = IdentityRecord::parse(&text).unwrap_err().to_string();
+        assert!(error.contains(message), "{version}: {error}");
     }
 }
 
@@ -348,6 +408,7 @@ fn a_board_description_that_breaks_a_rule_is_refused() {
                 "\"set_signals\", \"set_signals\", ",
                 "cold_boot.order",
             ),
+            ("\"open_console\", ", "", "cold_boot.order"),
             ("\"set_signals\", ", "", "no step that sets signals"),
             (
                 "name = \"network\"\ndelivery = \"tftp\"",
@@ -421,15 +482,38 @@ fn a_board_description_that_breaks_a_rule_is_refused() {
                 "field = \"storage.sd\"\nvalue = \"empty\"",
                 "no value of storage",
             ),
+            (
+                "high = \"The module boots over the network\"\nsources = [\"carrier\"]",
+                "high = \"The module boots over the network\"\nsources = [\"other\"]",
+                "other is not listed in sources",
+            ),
+            (
+                "release = [\"usb_boot\"]\nsources = [\"carrier\"]",
+                "release = [\"usb_boot\"]\nsources = [\"other\"]",
+                "other is not listed in sources",
+            ),
         ],
     );
     let bound = |value: &str| {
         format!(
-            "[[sources]]\nid = \"s\"\ntitle = \"t\"\nurl = \"https://example.com/\"\nversion = \"1\"\n\n\
-             [min_bootloader]\n[[min_bootloader.bounds]]\nfield = \"antenna\"\n\
-             any_of = [\"{value}\"]\nat_least = \"2026/01/01\"\nsource = \"s\"\n"
+            "[min_bootloader]\n[[min_bootloader.bounds]]\nfield = \"antenna\"\n\
+             any_of = [\"{value}\"]\nat_least = \"2026/01/01\"\nsource = \"carrier\"\n"
         )
     };
+    // A variant and a bound name no field that the description leaves out.
+    let antenna = "[identity.antenna]\nread = [{ from = \"visual\", how = \"Whether a cable is plugged into the module\" }]\n";
+    let without = edited(BOARD, antenna, "");
+    for text in [
+        edited(&without, "[min_bootloader]\n", &bound("external")),
+        edited(
+            &without,
+            "field = \"soc_stepping\"\nvalue = \"A\"",
+            "field = \"antenna\"\nvalue = \"none\"",
+        ),
+    ] {
+        let error = Board::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("no way of reading the field"), "{error}");
+    }
     refused(
         BOARD,
         &[(
@@ -651,6 +735,16 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
                 "at = \"behind syn-relay-0001\"",
                 "value to hide",
             ),
+            (
+                "name = \"core\"\n",
+                "name = \"syn-relay-0001\"\n",
+                "value to hide",
+            ),
+            (
+                "by = \"usb_serial\", value = \"SYN-INPUT-0001\"",
+                "by = \"usb_serial\", value = \"SYN INPUT 0001 \"",
+                "a line of text of 8 to 128 characters",
+            ),
         ],
     );
     taken(
@@ -806,7 +900,11 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             ),
             (release, "{ usage = 0x1E }", "has one of"),
             ("wait_ms = 17", "wait_ms = 3600001", "at most 1 h"),
-            ("wait_ms = 17", "wait_ms = 17.0", "floating point"),
+            (
+                "wait_ms = 17",
+                "wait_ms = 17.0",
+                "step 2: invalid type: floating point `17.0`, expected u64, in `wait_ms`",
+            ),
             (
                 "expect_region = \"code\"",
                 "expect_region = \"other\"",
@@ -876,6 +974,26 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             ),
             ("label = \"one\"", "label = \"none\"", "other than none"),
             (
+                release,
+                "{ inject = \"release\", usage = 0x1E, label = \"one\", taken_within_ms = 100 }",
+                "step 4: the labels are distinct names",
+            ),
+            (
+                release,
+                "{ inject = \"release\", usage = 0x1E, taken_within_ms = 1.0 }",
+                "step 4: invalid type: floating point `1.0`, expected u64, in `taken_within_ms`",
+            ),
+            (
+                release,
+                "{ inject = \"release_all\", page = 7, taken_within_ms = 100 }",
+                "release_all has neither",
+            ),
+            (
+                hold,
+                "inject = \"hold\", usage = 0x1E, taken_within_ms = 100",
+                "hold alone has hold_ms",
+            ),
+            (
                 "trace = '^key seq=(?P<value>[0-9]+)$'",
                 "trace = '^key seq=[0-9]+$'",
                 "the group value",
@@ -898,7 +1016,7 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             (
                 release,
                 "{ inject = \"release\", taken_within_ms = 100 }",
-                "have usage",
+                "have a usage",
             ),
             (
                 release,
@@ -908,7 +1026,7 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             (
                 release,
                 "{ inject = \"release\", usage = 0x1E, hold_ms = 1, taken_within_ms = 1 }",
-                "only hold has hold_ms",
+                "hold alone has hold_ms",
             ),
             (
                 hold,
@@ -1059,4 +1177,73 @@ fn the_pictures_of_a_plan_have_at_most_16_mib() {
     // The plan has a picture of 57600 bytes already.
     assert!(plan(21).is_ok());
     assert!(plan(22).unwrap_err().to_string().contains("16 MiB"));
+}
+
+#[test]
+fn the_lists_of_a_plan_have_their_limits() {
+    let refused = |plan: &str, message: &str| {
+        let error = RunPlan::parse(plan).unwrap_err().to_string();
+        assert!(error.contains(message), "{error:?} has {message:?}");
+    };
+    let picture = |index: usize| {
+        let digest = "0".repeat(64);
+        format!(
+            "[[pictures]]\nname = \"p{index}\"\nfile = \"p\"\nsha256 = \"{digest}\"\nwidth = 1\nheight = 1\n"
+        )
+    };
+    let pictures = |count: usize| {
+        let all: String = (0..count).map(picture).collect();
+        edited(PLAN, "[[entries]]", &format!("{all}[[entries]]"))
+    };
+    // The plan has one picture, two regions and two stretches already.
+    assert!(RunPlan::parse(&pictures(99)).is_ok());
+    refused(&pictures(100), "at most 100 pictures");
+    let region = |index: usize| {
+        format!("  {{ name = \"r{index}\", x = 0, y = 0, width = 1, height = 1 }},\n")
+    };
+    let stretch = |_| "  { meter = \"core\", period_ms = 10 },\n".to_string();
+    let more = |list: &str, items: String| edited(PLAN, list, &format!("{list}{items}"));
+    let regions = |count: usize| more("regions = [\n", (0..count).map(region).collect());
+    let stretches = |count: usize| more("measure = [\n", (0..count).map(stretch).collect());
+    for (list, within) in [
+        (regions(98), true),
+        (stretches(98), true),
+        (regions(99), false),
+        (stretches(99), false),
+    ] {
+        match within {
+            true => assert!(RunPlan::parse(&list).is_ok()),
+            false => refused(&list, "a list has at most 100 items"),
+        }
+    }
+    // The pattern of a trace counts beside those of the four markers.
+    let trace = "taken_within_ms = 1, trace = '(?P<value>a)'";
+    let traced = |pairs: usize| presses(pairs).replace("taken_within_ms = 1", trace);
+    assert!(RunPlan::parse(&traced(498)).is_ok());
+    refused(&traced(499), "at most 1000 line patterns");
+}
+
+#[test]
+fn a_signal_that_the_tool_sets_needs_a_level() {
+    let hand = "signal = \"radio\"\nset_by = \"hand\"\nstated = \"high\"";
+    let tool = edited(INSTANCE, hand, "signal = \"radio\"\nset_by = \"tool\"");
+    assert_eq!(read(BOARD, &tool, PLAN), Ok(()));
+    let silent = edited(PLAN, "board_state = { radio = \"high\" }\n", "");
+    // The hand can leave it at either level.
+    assert_eq!(read(BOARD, INSTANCE, &silent), Ok(()));
+    let error = read(BOARD, &tool, &silent).unwrap_err();
+    assert!(error.contains("the tool sets radio"), "{error}");
+}
+
+#[test]
+fn only_an_entry_that_presses_keys_asks_for_the_record() {
+    let start = PLAN.find("steps = [").unwrap();
+    let end = PLAN.find("system_log").unwrap();
+    let send = "steps = [{ after = \"ready\", send = \"?\", expect = '^STATS', timeout_ms = 1 }]\n";
+    let plan = format!("{}{send}{}", &PLAN[..start], &PLAN[end..]);
+    let error = RunPlan::parse(&plan).unwrap_err().to_string();
+    assert!(
+        error.contains("only an entry with inject steps has it"),
+        "{error}"
+    );
 }

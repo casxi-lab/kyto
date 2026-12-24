@@ -261,7 +261,7 @@ pub enum IdentityError {
     /// The text is not TOML, or a key or value does not have the form of the
     /// format.
     Syntax(String),
-    /// The document is not an identity record of this version.
+    /// The document is not an identity record of a version that the tool reads.
     Format(Header),
     /// A value has a form its field does not take.
     Value { field: FieldRef, reason: String },

@@ -131,6 +131,7 @@ pub struct Entry {
     #[serde(default)]
     pub before_first_send: Vec<String>,
     /// `None` when the entry has no steps; see [`Entry::steps`].
+    #[serde(default, deserialize_with = "steps::numbered")]
     pub steps: Option<Vec<Step>>,
     /// `false` when the entry has no steps.
     pub sends: Option<bool>,
@@ -167,7 +168,7 @@ pub struct Region {
     pub height: u32,
 }
 
-/// What follows a step that failed; the cold boot fails either way.
+/// What follows a step that failed; the cold boot does not pass either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AfterFailedStep {
@@ -705,8 +706,8 @@ fn check_sizes(table: &toml::Table, version: Version) -> Result<(), PlanError> {
         let at = format!("entries.{}", at.unwrap_or_default());
         check! {
             &at => lists.all(|(_, value)| bounded(value)), "a list has at most 100 items";
-            &at => steps.len() <= MAX_STEPS && steps.iter().all(bounded),
-                "an entry has at most 1000 steps";
+            &at => steps.len() <= MAX_STEPS, "an entry has at most 1000 steps";
+            &at => steps.iter().all(bounded), "a list of a step has at most 100 items";
         }
     }
     check! { "entries" => patterns <= MAX_PATTERNS, "a plan has at most 1000 line patterns"; }

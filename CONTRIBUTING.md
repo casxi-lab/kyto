@@ -164,11 +164,13 @@ required check. Its steps run in order and stop at the first one that fails:
    as the rule on [generated files](#design-files) below defines it, and KiCad
    finds every 3D model that a footprint names. The export of a changed copy
    of the check board, in which one is missing, is refused. A footprint that
-   names no 3D model is not reported.
+   names no 3D model is not reported;
+6. `part-models`: two exports of the check block as STEP and STL are byte for
+   byte the same, and two exports of a block of random size are not.
 
 The tools work on copies of the tracked files in `xtask/target/design/`.
-KiCad's container has no network; the program that reads the STEP files with
-build123d runs on the machine itself. The reports and the exports are written to
+KiCad's container has no network; the programs that use build123d run on the
+machine itself. The reports and the exports are written to
 `artifacts/design/`, which Git ignores.
 
 The rule checks run with `--exit-code-violations` and are also judged by their
@@ -190,7 +192,9 @@ also keeps to these rules:
 [`xtask/design/check-board/`](xtask/design/check-board) is a small KiCad
 project that belongs to these checks: it holds one instance of what they judge.
 It is not a design of the device, and its parts are placeholders that were not
-selected for anything.
+selected for anything. The check block, which
+[`xtask/design/block.py`](xtask/design/block.py) builds with build123d, is not
+a part of the device either.
 
 The checks do not use KiCad's SWIG or IPC scripting interfaces and never call
 build123d's `export_to_pcbway`, which uploads a model to a manufacturer's

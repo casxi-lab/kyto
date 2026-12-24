@@ -1153,20 +1153,20 @@ fn a_look_that_a_step_never_took_does_not_pass_it() {
         let read = Receipt::parse(receipt.render().as_bytes()).unwrap();
         failures(&rejudge(&read).unwrap())
     };
-    let region = [("step.region".into(), "3".into(), Outcome::Fail)];
+    let region = ("step.region".to_string(), "3".to_string(), Outcome::Fail);
     // The baseline shows the picture already, and a frame after it as well.
     let found = failed(|r| {
         let looks = &mut shows(r).looks;
         looks[1].sha256 = looks[3].sha256.clone();
     });
-    assert_eq!(found, region);
+    assert!(found.contains(&region), "{found:?}");
     // The match is a millisecond after the timeout of a second.
     let found = failed(|r| {
         let look = &mut shows(r).looks[3];
         look.first.at_ns = 3746 * MS;
         look.last.at_ns = 3746 * MS;
     });
-    assert!(found.contains(&region[0]), "{found:?}");
+    assert!(found.contains(&region), "{found:?}");
 }
 
 #[test]

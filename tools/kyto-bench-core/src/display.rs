@@ -621,16 +621,15 @@ impl<'a> Watcher<'a> {
     }
 
     /// Takes `frame` as the baseline of each step whose key was sent after it
-    /// arrived, when the capture device gave it only then: it is the last one
-    /// before the key while the step has looked at none after it.
+    /// arrived, when the capture device gave it only then. Frames come in the
+    /// order in which they arrived, so the step has looked at none after it.
     fn renew_baselines(&mut self, frame: FrameSeen, bytes: &[u8]) {
         if self.full {
             return;
         }
         let steps = self.entry.steps();
         let late = |(step, watch): &(&usize, &mut Watch)| {
-            let after = watch.looks.iter().any(|look| !look.baseline);
-            frame.at_ns < watch.from && !after && !watch.settled && key_of(steps, **step).is_some()
+            frame.at_ns < watch.from && !watch.settled && key_of(steps, **step).is_some()
         };
         let late = self.watches.iter_mut().filter(late);
         let mut renewed = Vec::new();
@@ -885,5 +884,41 @@ impl Watch {
             last.set_reading(reading.clone());
         }
         looks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instance::Instance;
+    use crate::plan::RunPlan;
+
+    const INSTANCE: &str = include_str!("../../kyto-bench/tests/data/version-2/instance.toml");
+    const PLAN: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
+
+    /// The baselines of steps 3 and 6, whose key is that of step 2.
+    #[test]
+    fn a_baseline_that_is_read_late_counts_once_and_not_for_a_step_that_is_done() {
+        let (plan, instance) = (
+            RunPlan::parse(PLAN).unwrap(),
+            Instance::parse(INSTANCE).unwrap(),
+        );
+        let parameters = instance.parameters();
+        let capture = parameters.capture.as_ref().unwrap();
+        let pictures = BTreeMap::from([("field-one".to_string(), vec![203; 3 * 400 * 48])]);
+        let frame = || vec![60; 3 * 640 * 480];
+        let mut watcher = Watcher::new(&plan.entries[0], capture, &pictures);
+        let seen = |watcher: &Watcher<'_>| {
+            let baselines = [3, 6].map(|step| watcher.watches[&step].looks[0].first.sequence);
+            (baselines, watcher.taken)
+        };
+        watcher.frame(1, 1, frame());
+        watcher.key_sent(2, 10);
+        assert_eq!(seen(&watcher), ([1, 1], 2));
+        watcher.frame(2, 5, frame());
+        assert_eq!(seen(&watcher), ([2, 2], 2));
+        watcher.settle(3, &plan.pictures, parameters, &[]);
+        watcher.frame(3, 7, frame());
+        assert_eq!(seen(&watcher), ([2, 3], 2));
     }
 }

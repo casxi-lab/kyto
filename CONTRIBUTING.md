@@ -137,13 +137,13 @@ cargo test --release --locked --manifest-path tools/Cargo.toml --test fuzz -- --
 ### Checking design files
 
 `cargo xtask design` runs the design tools on every KiCad project of the
-repository. It needs Docker, Python 3.12 and a network connection to get the
-tools. CI runs it as the job `design files` of `.github/workflows/check.yml`
-on a hosted `ubuntu-24.04` (x86_64) runner, because KiCad's container image is
-for x86_64 only, and uploads the reports, the exports and a receipt in the
-format above as the artifact `design-files-<commit>-<attempt>`. The job is not
-a required check yet. Its steps run in order and stop at the first one that
-fails:
+repository and tries the export of a model. It needs Docker, Python 3.12 and a
+network connection to get the tools. CI runs it as the job `design files` of
+`.github/workflows/check.yml` on a hosted `ubuntu-24.04` (x86_64) runner,
+because KiCad's container image is for x86_64 only, and uploads the reports,
+the exports and a receipt in the format above as the artifact
+`design-files-<commit>-<attempt>`. The job is a required check. Its steps run
+in order and stop at the first one that fails:
 
 1. `tools`: gets the container image of KiCad by its digest, installs the
    Python packages of
@@ -165,11 +165,14 @@ fails:
    as the rule on [generated files](#design-files) below defines it, and KiCad
    finds every 3D model that a footprint names. The export of a changed copy
    of the check board, in which one is missing, is refused. A footprint that
-   names no 3D model is not reported.
+   names no 3D model is not reported;
+6. `part-models`: two exports of the check block as STEP and STL are byte for
+   byte the same, and two exports of a block of random size are not. The
+   models under `mechanical/` are not exported here yet.
 
 The tools work on copies of the tracked files in `xtask/target/design/`.
-KiCad's container has no network; the program that reads the STEP files with
-build123d runs on the machine itself. The reports and the exports are written to
+KiCad's container has no network; the programs that use build123d run on the
+machine itself. The reports and the exports are written to
 `artifacts/design/`, which Git ignores.
 
 The rule checks run with `--exit-code-violations` and are also judged by their
@@ -191,7 +194,9 @@ also keeps to these rules:
 [`xtask/design/check-board/`](xtask/design/check-board) is a small KiCad
 project that belongs to these checks: it holds one instance of what they judge.
 It is not a design of the device, and its parts are placeholders that were not
-selected for anything.
+selected for anything. The check block, which
+[`xtask/design/block.py`](xtask/design/block.py) builds with build123d, is not
+a part of the device either.
 
 The checks do not use KiCad's SWIG or IPC scripting interfaces and never call
 build123d's `export_to_pcbway`, which uploads a model to a manufacturer's
@@ -210,6 +215,7 @@ released.
 | --- | --- |
 | `electrical/<module>/` | The KiCad project of one electrical module and its bill of materials |
 | `electrical/lib/` | The symbol and footprint libraries that the modules share |
+| `electrical/trial-board/` | A board that only [tries the layout work](electrical/trial-board/README.md). It is not a module of the device and has no revision |
 | `mechanical/dimensions/` | The nominal dimensions that board designs and models share, with their sources |
 | `mechanical/shared/<part>/` | The model of a part that both forms use |
 | `mechanical/landscape/<part>/`, `mechanical/clamshell/<part>/` | The model of a part of one form |

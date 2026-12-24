@@ -1,0 +1,2 @@
+(fp_lib_table (version 7)
+  (lib (name "Connector_Trial") (type "KiCad") (uri "${KIPRJMOD}/Connector_Trial.pretty") (options "") (descr "")))

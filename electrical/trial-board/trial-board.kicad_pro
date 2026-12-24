@@ -1,0 +1,159 @@
+{
+  "board": {
+    "design_settings": {
+      "drc_exclusions": [],
+      "meta": {
+        "version": 2
+      },
+      "rule_severities": {
+        "missing_courtyard": "error",
+        "footprint_filters_mismatch": "error",
+        "footprint_type_mismatch": "error"
+      },
+      "rules": {
+        "max_error": 0.005,
+        "min_clearance": 0.125,
+        "min_connection": 0.0,
+        "min_copper_edge_clearance": 0.3,
+        "min_hole_clearance": 0.19,
+        "min_hole_to_hole": 0.24,
+        "min_microvia_diameter": 0.2,
+        "min_microvia_drill": 0.1,
+        "min_resolved_spokes": 2,
+        "min_silk_clearance": 0.0,
+        "min_text_height": 0.8,
+        "min_text_thickness": 0.08,
+        "min_through_hole_diameter": 0.2,
+        "min_track_width": 0.127,
+        "min_via_annular_width": 0.1,
+        "min_via_diameter": 0.45,
+        "solder_mask_to_copper_clearance": 0.0
+      }
+    }
+  },
+  "erc": {
+    "erc_exclusions": [],
+    "meta": {
+      "version": 0
+    },
+    "rule_severities": {
+      "footprint_filter": "error",
+      "single_global_label": "error"
+    }
+  },
+  "meta": {
+    "filename": "trial-board.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "priority": 2147483647,
+        "clearance": 0.13,
+        "track_width": 0.13,
+        "via_diameter": 0.45,
+        "via_drill": 0.2,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "diff_pair_width": 0.147,
+        "diff_pair_gap": 0.253,
+        "diff_pair_via_gap": 0.253,
+        "wire_width": 6,
+        "bus_width": 12,
+        "line_style": 0,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "tuning_profile": ""
+      },
+      {
+        "name": "USB90",
+        "priority": 0,
+        "clearance": 0.13,
+        "track_width": 0.147,
+        "via_diameter": 0.45,
+        "via_drill": 0.2,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "diff_pair_width": 0.147,
+        "diff_pair_gap": 0.253,
+        "diff_pair_via_gap": 0.253,
+        "wire_width": 6,
+        "bus_width": 12,
+        "line_style": 0,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "tuning_profile": ""
+      },
+      {
+        "name": "Power",
+        "priority": 1,
+        "clearance": 0.13,
+        "track_width": 0.3,
+        "via_diameter": 0.45,
+        "via_drill": 0.2,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "diff_pair_width": 0.147,
+        "diff_pair_gap": 0.253,
+        "diff_pair_via_gap": 0.253,
+        "wire_width": 6,
+        "bus_width": 12,
+        "line_style": 0,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "tuning_profile": ""
+      }
+    ],
+    "meta": {
+      "version": 5
+    },
+    "netclass_assignments": {},
+    "netclass_patterns": [
+      {
+        "netclass": "USB90",
+        "pattern": "/USB_*"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "GND"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "+3V3"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "+1V1"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "VBUS"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "/SW"
+      }
+    ]
+  },
+  "schematic": {
+    "connection_grid_size": 50.0,
+    "meta": {
+      "version": 1
+    },
+    "top_level_sheets": [
+      {
+        "filename": "trial-board.kicad_sch",
+        "name": "Root",
+        "uuid": "ce088b87-2874-5355-9cfb-fa7f75565b72"
+      }
+    ]
+  },
+  "sheets": [
+    [
+      "ce088b87-2874-5355-9cfb-fa7f75565b72",
+      "Root"
+    ]
+  ],
+  "text_variables": {}
+}

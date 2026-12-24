@@ -184,6 +184,15 @@ pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
 fn lock_problems(text: &str, tools: &Tools) -> Vec<String> {
     let mut problems = Vec::new();
     let mut locked = None;
+    // A comment ends with its line, even if that ends in a backslash.
+    let lines = text.lines().map(|line| {
+        if line.trim_start().starts_with('#') {
+            line.trim_end_matches('\\')
+        } else {
+            line
+        }
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
     for entry in text.replace("\\\n", " ").lines() {
         let entry = entry.trim();
         if entry.is_empty() || entry.starts_with('#') {
@@ -464,6 +473,11 @@ mod tests {
             assert_eq!(found.len(), 1, "{to}: {found:?}");
             assert!(found[0].contains("is not one exact version"), "{found:?}");
         }
+        // A backslash at the end of a comment does not hide the next line.
+        let hidden = lock
+            .replace("# Packages.\n\n", "# Packages. \\\n")
+            .replacen(&format!("2.13.0{hash}"), "2.13.0", 1);
+        assert_eq!(lock_problems(&hidden, &tools).len(), 1, "{hidden}");
         for other in [
             lock.replace(
                 &format!("build123d=={}", tools.build123d),

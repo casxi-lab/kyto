@@ -1913,9 +1913,10 @@ identity records, instance configurations and run plans of version 2, but it
 runs none of them yet, and it reads and writes receipts and public versions
 of version 1 only.** The section describes version 2 of the six formats,
 which adds what a bench needs to press keys, look at the board's display,
-choose how a board boots and measure its supply. Everything that this page says of version 1 holds for
-version 2 too, unless this section says otherwise. Version 2 takes no key of
-version 1 away and changes the meaning of none.
+choose how a board boots and measure its supply. Everything that this page
+says of version 1 holds for version 2 too, unless this section says
+otherwise. Version 2 takes no key of version 1 away and changes the meaning
+of none.
 
 ### Versions together
 
@@ -2371,7 +2372,8 @@ left the board after the board took the key, so the picture did too, and the
 missing frames only make the range of the latency wider. When it is negative,
 or the step has no `latency`, nothing tells whether the picture came before
 the key. That is a fault of the bench, and the cold boot goes on or ends as
-after a step that failed.
+after a step that failed. It is none for a key that the board did not take:
+`step.taken` tells why that step shows nothing.
 
 Without a key, a step has no baseline and looks at the frames that arrive once
 it has started, and missing frames change nothing for it. No step looks at a
@@ -2693,7 +2695,7 @@ role `input` and without a signal that the tool sets:
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |
-| `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but it has a key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
+| `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
 | `step.latency` | after the `step.region` of the step | the index of the step | fail | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not |
 | `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
 

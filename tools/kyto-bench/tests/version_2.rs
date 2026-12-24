@@ -727,7 +727,8 @@ fn a_picture_of_the_capture_device_itself_is_no_frame_of_the_board() {
 
 #[test]
 fn a_device_that_is_not_ready_before_the_power_on_keeps_the_supply_off() {
-    let set: [(&str, fn(&mut Knobs), &str); 6] = [
+    type Break = fn(&mut Knobs);
+    let set: [(&str, Break, &str); 6] = [
         (
             "closed",
             |knobs| knobs.capture.open_fails = true,

@@ -212,7 +212,7 @@ impl KeyInjector for SimInjector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::{PowerState, PowerSwitch};
+    use crate::device::{Clock, PowerState, PowerSwitch};
     use crate::sim::SimRelay;
 
     const fn ms(ms: u64) -> Nanos {

@@ -105,7 +105,9 @@ its boot timeout, which fails `boot.network` alone, and a boot that falls
 back to the SD card after its TFTP requests go unanswered, which fails
 `boot.fallback` alone. A receipt of version 2 whose payload is handed over
 USB: without the hand-over, with no board that waited, without the line of
-its marker, and with a boot mode line after it.
+its marker, and with a boot mode line after it. Runs on simulated devices in
+which no board waits for the payload, one does not get all of it before the
+boot timeout, or the program that hands it over fails.
 
 ### VERD-R06
 
@@ -271,7 +273,8 @@ not come in time, or when a key was pressed after the last request.
 keyboard configured, in an unknown state and detached, one of which the
 injector lost track, a step without its report and a hold with one of its two;
 and a record without its last line, without a request, and with a key pressed
-after the only request.
+after the only request; and runs on simulated devices whose board takes every
+key, which pass, and takes none, which fail.
 
 ### VERD-R14
 
@@ -292,7 +295,9 @@ the baseline, never, too late, after a lost signal and before the key was
 taken; missing frames on either side of the instant from which the frame
 before them is known to be later than the key, and after a key that was not
 taken; a latency at its limit and a millisecond above it, with and without
-missing frames; and a cold boot that ended at its limit of looks.
+missing frames; and a cold boot that ended at its limit of looks. Runs on
+simulated devices whose display shows what the key does, never shows it,
+showed it before the key, or fills the limit of looks.
 
 ## Payload digests and the tool's revision
 
@@ -508,7 +513,11 @@ confirmed, which is `BENCH FAULT` with the exit status 3 and no verdict
 cold boot is not confirmed, which is `BENCH FAULT` with the exit status 3
 and leaves the next entry `NOT RUN`, or whose power device fails. Receipts
 of version 2 built in code, one for each fault of its devices, and one whose
-second cold boot has no signal after the first had it.
+second cold boot has no signal after the first had it; and runs on simulated
+devices in which each of these comes about: a capture device that does not
+open, is late or delivers another format, or stops, a signal that cannot be
+set, and an injector that does not answer, whose supply is switched off all
+the same.
 
 ### POWER-R04
 
@@ -548,7 +557,8 @@ power command, 5 when the receipt was written but not its public version,
 101 for an error of the tool itself and 130 for an interrupt.
 `kyto-bench power-off` exits with 0 when readings confirmed the power off, 2
 for a usage or input error, 3 for `BENCH FAULT`, when readings did not
-confirm the power off or a device failed, and 101 for an error of the tool.
+confirm the power off or a device failed, an injector that did not say that
+it disconnected its keyboard among them, and 101 for an error of the tool.
 `kyto-bench publish` exits with 0 when the board is served the new
 generation and its copy has the digests of the run plan, 2 for a usage or
 input error, 3 for `BENCH FAULT`, when the meter, the switch or the read of

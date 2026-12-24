@@ -24,7 +24,7 @@ macro_rules! sources {
 /// Every source of the library and of the command, and the test files that
 /// the contract may name. The modules that any source of the crates
 /// declares are checked against this list, so a new module joins it.
-const SOURCES: [(&str, &str); 68] = sources![
+const SOURCES: [(&str, &str); 69] = sources![
     "tools/kyto-bench-core/src/board.rs",
     "tools/kyto-bench-core/src/bootloader.rs",
     "tools/kyto-bench-core/src/capability.rs",
@@ -93,13 +93,14 @@ const SOURCES: [(&str, &str); 68] = sources![
     "tools/kyto-bench/tests/manifest.rs",
     "tools/kyto-bench/tests/release.rs",
     "tools/kyto-bench/tests/run.rs",
+    "tools/kyto-bench/tests/version_2.rs",
 ];
 
 /// The number of requirements of each prefix, of rows of the requirement
 /// tests and of rule names. A change that adds or removes a requirement, a
 /// row or a rule changes these in the same change.
 const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 8), ("VERD", 14)];
-const REQUIREMENT_TEST_ROWS: usize = 145;
+const REQUIREMENT_TEST_ROWS: usize = 156;
 const RULE_ROWS: usize = 42;
 
 /// The constructors that name a rule as their first argument, called in

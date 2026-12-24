@@ -453,9 +453,8 @@ fn a_command_from_before_a_reset_is_refused() {
     // The watchdog, which leaves the number of starts, and a loss of power,
     // after which it is one again.
     for (starts, reset) in [(2, Reset::Watchdog), (1, Reset::PowerOn)] {
-        let before = Bench::configured();
-        assert_eq!(before.state().session, SESSION);
-        drop(before);
+        // The session before the reset.
+        assert_eq!(Bench::configured().state().session, SESSION);
         let mut bench = Bench::started(starts, reset);
         bench.now = OFF_US;
         for (sequence, command) in [(3, ATTACH), (4, keys(A)), (5, BEAT)] {

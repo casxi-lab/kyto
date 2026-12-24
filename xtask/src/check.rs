@@ -445,13 +445,12 @@ mod tests {
     fn a_failing_step_keeps_the_facts_it_added() {
         let ran = Rc::new(RefCell::new(Vec::new()));
         let outcomes = run_steps(Path::new("."), &with_failure("docs", &ran));
+        let docs = outcomes.iter().find(|outcome| outcome.step == "docs");
+        let docs = docs.expect("the step has an outcome");
         assert_eq!(
-            outcomes[3].facts,
+            docs.facts,
             [("seen".to_string(), "before failing".to_string())]
         );
-        assert_eq!(
-            outcomes[3].status,
-            Status::Failed("forced failure".to_string())
-        );
+        assert_eq!(docs.status, Status::Failed("forced failure".to_string()));
     }
 }

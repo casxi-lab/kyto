@@ -141,9 +141,8 @@ repository. It needs Docker, Python 3.12 and a network connection to get the
 tools. CI runs it as the job `design files` of `.github/workflows/check.yml`
 on a hosted `ubuntu-24.04` (x86_64) runner, because KiCad's container image is
 for x86_64 only, and uploads the reports, the exports and a receipt in the
-format above as the artifact `design-files-<commit>-<attempt>`. The job is not
-a required check yet. Its steps run in order and stop at the first one that
-fails:
+format above as the artifact `design-files-<commit>-<attempt>`. The job is a
+required check. Its steps run in order and stop at the first one that fails:
 
 1. `tools`: gets the container image of KiCad by its digest, installs the
    Python packages of
@@ -210,6 +209,7 @@ released.
 | --- | --- |
 | `electrical/<module>/` | The KiCad project of one electrical module and its bill of materials |
 | `electrical/lib/` | The symbol and footprint libraries that the modules share |
+| `electrical/trial-board/` | A board that only [tries the layout work](electrical/trial-board/README.md). It is not a module of the device and has no revision |
 | `mechanical/dimensions/` | The nominal dimensions that board designs and models share, with their sources |
 | `mechanical/shared/<part>/` | The model of a part that both forms use |
 | `mechanical/landscape/<part>/`, `mechanical/clamshell/<part>/` | The model of a part of one form |

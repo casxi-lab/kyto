@@ -55,7 +55,7 @@ const CANARY_NAME: &str = "every footprint fails this";
 /// a file with an error in a rule or in a condition, so the violation of this
 /// one shows that it read the file. The expression of an assertion is not
 /// covered: KiCad does not say when it is wrong.
-pub const CANARY: &str = "
+const CANARY: &str = "
 (rule \"every footprint fails this\"
   (constraint assertion \"A.Type == 'no such type'\")
   (condition \"A.Type == 'Footprint'\"))
@@ -100,6 +100,8 @@ pub struct Report {
     pub ignored: BTreeSet<String>,
     /// The violations, sorted.
     pub violations: Vec<Violation>,
+    /// The kind of every excluded violation, with the UUIDs of its objects.
+    excluded: Vec<(String, Vec<String>)>,
 }
 
 impl Report {
@@ -133,6 +135,17 @@ impl Report {
                 return Err(format!("the report leaves out the severity `{severity}`"));
             }
         }
+        let excluded = violations
+            .iter()
+            .filter(|violation| violation["excluded"] == true)
+            .map(|violation| {
+                let uuids = list(violation, "items")?
+                    .iter()
+                    .map(|item| string(item, "uuid"))
+                    .collect::<Result<_, _>>()?;
+                Ok((string(violation, "type")?, uuids))
+            })
+            .collect::<Result<_, String>>()?;
         let mut violations = violations
             .into_iter()
             .map(violation)
@@ -145,6 +158,7 @@ impl Report {
                 .map(|check| string(check, "key"))
                 .collect::<Result<_, _>>()?,
             violations,
+            excluded,
         })
     }
 
@@ -174,12 +188,22 @@ impl Report {
         problems
     }
 
-    /// The number of excluded violations.
-    pub fn exclusions(&self) -> usize {
-        self.violations
+    /// Those of the `exclusions` of a project file that match no violation of
+    /// the report. An exclusion names the kind of the violation, its position
+    /// and the UUIDs of its objects, with a `|` between them. It may match
+    /// more than one violation: KiCad reports two vias that are too close to
+    /// each other once for every copper layer.
+    pub fn stale<'a>(&self, exclusions: &'a [(String, String)]) -> Vec<&'a str> {
+        exclusions
             .iter()
-            .filter(|violation| violation.excluded.is_some())
-            .count()
+            .map(|(what, _)| what.as_str())
+            .filter(|what| {
+                let fields: Vec<&str> = what.split('|').collect();
+                !self.excluded.iter().any(|(kind, uuids)| {
+                    fields[0] == kind && uuids.iter().all(|uuid| fields.contains(&uuid.as_str()))
+                })
+            })
+            .collect()
     }
 }
 
@@ -258,6 +282,14 @@ pub fn exclusions(text: &str) -> Result<[Vec<(String, String)>; 2], String> {
         read(&json["board"]["design_settings"]["drc_exclusions"])?,
         read(&json["erc"]["erc_exclusions"])?,
     ])
+}
+
+/// The custom rules `text` with [`CANARY`] after them. A file of rules starts
+/// with its version, but one that holds no rule may be empty.
+pub fn with_canary(text: &str) -> String {
+    let empty = sexpr::parse(text).is_ok_and(|nodes| nodes.is_empty());
+    let version = if empty { "\n(version 1)" } else { "" };
+    format!("{text}{version}{CANARY}")
 }
 
 /// What is wrong with the custom rules `text` under rule 3.
@@ -389,7 +421,6 @@ mod tests {
     fn an_exclusion_needs_a_reason() {
         let with = design(&excluded(r#""comment": "a test point","#));
         assert_eq!(with.problems(VERSION), Vec::<String>::new());
-        assert_eq!(with.exclusions(), 1);
         for comment in ["", r#""comment": "","#, r#""comment": " ","#] {
             let found = design(&excluded(comment)).problems(VERSION);
             assert_eq!(
@@ -397,6 +428,39 @@ mod tests {
                 ["excluded without a reason: via_dangling: Via is not connected"]
             );
         }
+    }
+
+    #[test]
+    fn an_exclusion_matches_a_violation_that_is_still_there() {
+        let clearance = r#"{
+            "comment": "one net in the product",
+            "description": "Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.1000 mm)",
+            "excluded": true,
+            "items": [
+                { "description": "Via [A] on F.Cu - B.Cu", "pos": { "x": 1.0, "y": 1.0 }, "uuid": "u-1" },
+                { "description": "Via [B] on F.Cu - B.Cu", "pos": { "x": 1.5, "y": 1.0 }, "uuid": "u-2" }
+            ],
+            "severity": "error",
+            "type": "clearance"
+        }"#;
+        let exclusion = |what: &str| (what.to_string(), "a reason".to_string());
+        let matching = exclusion("clearance|1250000|1000000|u-1|u-2");
+        // Once for each of the two copper layers.
+        let report = design(&format!("{clearance}, {clearance}"));
+        assert_eq!(
+            report.stale(std::slice::from_ref(&matching)),
+            Vec::<&str>::new()
+        );
+        for stale in [
+            "clearance|1250000|1000000|u-1|u-3",
+            "hole_clearance|1250000|1000000|u-1|u-2",
+        ] {
+            let exclusions = [matching.clone(), exclusion(stale)];
+            assert_eq!(report.stale(&exclusions), [stale]);
+        }
+        // A violation that is not excluded does not count.
+        let report = design(&clearance.replace("true", "false"));
+        assert_eq!(report.stale(&[matching]).len(), 1);
     }
 
     #[test]
@@ -455,6 +519,23 @@ mod tests {
         };
         assert!(found.is_canary());
         assert!(!design(WIDTH).violations[0].is_canary());
+    }
+
+    #[test]
+    fn the_canary_follows_the_version_of_the_rules() {
+        let start = |rules: &str| {
+            let nodes = sexpr::parse(&with_canary(rules)).expect("it is valid");
+            let names: Vec<_> = nodes
+                .iter()
+                .map(|node| node.name().map(str::to_string))
+                .collect();
+            names
+        };
+        let expected = ["version", "rule"].map(|name| Some(name.to_string()));
+        for rules in ["", "# No custom rules.", "(version 1)", "(version 1)\n"] {
+            assert_eq!(start(rules), expected, "{rules:?}");
+        }
+        assert_eq!(start("(version 1)\n(rule \"a\")\n").len(), 3);
     }
 
     #[test]

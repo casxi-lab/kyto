@@ -214,27 +214,28 @@ fn run_command(root: &Path, cmd: &Cmd) -> Result<(), String> {
     }
 }
 
-/// Entry point of `cargo xtask check`. With `receipt`, the run is recorded
-/// there whether it passes or fails.
-pub fn run(root: PathBuf, receipt: Option<PathBuf>) -> ExitCode {
+/// Runs the `steps` of `cargo xtask <name>`. With `receipt`, the run is
+/// recorded there whether it passes or fails.
+pub fn run(name: &str, steps: &[Step], root: PathBuf, receipt: Option<PathBuf>) -> ExitCode {
     let start = receipt
         .as_ref()
         .map(|_| (receipt::GitState::read(&root), receipt::Tools::read(&root)));
-    let outcomes = run_steps(&root, &steps());
+    let outcomes = run_steps(&root, steps);
     let mut code = match failure(&outcomes) {
         None => {
-            println!("check passed");
+            println!("{name} passed");
             ExitCode::SUCCESS
         }
         Some((step, detail)) => {
             eprintln!("{detail}");
-            eprintln!("check failed at step {step}");
+            eprintln!("{name} failed at step {step}");
             ExitCode::FAILURE
         }
     };
     if let (Some(path), Some((before, tools))) = (receipt, start) {
         let after = receipt::GitState::read(&root);
         let text = receipt::render(
+            name,
             &before,
             &after,
             &outcomes,

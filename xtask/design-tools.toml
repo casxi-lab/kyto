@@ -25,3 +25,8 @@ digest = "sha256:84c0217c45469c2b4498aae97e927d784b0325c1b31c3f17a59a0a20417c537
 
 [build123d]
 version = "0.13.0"
+
+# The minor version of Python that runs build123d. xtask/design/requirements.txt
+# lists the packages for it, each with its digests.
+[python]
+version = "3.12"

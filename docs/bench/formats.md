@@ -2359,7 +2359,7 @@ expects. It has `method` and its keys, as
   `display_latency`. The step meets it only when `max_ns` of
   its [`latency`](#steps-in-a-receipt) does, so that a pass shows the bound.
   A step that misses only this limit is done all the same, and the cold boot
-  goes on and fails.
+  goes on and does not pass.
 
 The **baseline** of a step with a key is the last frame that arrived before
 that key was sent. The step looks at the baseline and then at every frame
@@ -2377,14 +2377,17 @@ as their numbers show. The capture device or the host lost them, not the
 board. When `min_ns` of the step's [`latency`](#steps-in-a-receipt) is 0 or
 more, the step is judged like any other: the last frame that did not match
 left the board after the board took the key, so the picture did too, and the
-missing frames only make the range of the latency wider. When it is negative,
-or the step has no `latency`, nothing tells whether the picture came before
-the key. That is a fault of the bench, and the cold boot goes on or ends as
-after a step that failed. It is no fault, but a failure with or without
-missing frames, when the picture is known to have left the board before it
-took the key: `max_ns` is negative, or without a `latency` the frame arrived
-too early, as [below](#steps-in-a-receipt). Nor is it one for a key that the
-board did not take: `step.taken` judges that.
+missing frames only make the range of the latency wider. When that alone can
+be why `max_ns` is above the step's `max_latency_ns`, since `min_ns` is not,
+nothing tells whether the picture came in time, and that is a fault of the
+bench. When `min_ns` is negative, or the step has no `latency`, nothing tells
+whether the picture came before the key. That is a fault of the bench too, and
+the cold boot goes on or ends as after a step that failed. Missing frames are
+no fault when the picture is known to have left the board before it took the
+key, which is a failure with or without them: `max_ns` is negative, or without
+a `latency` the frame arrived too early, as [below](#steps-in-a-receipt). They
+are no fault either when the board did not take the key: `step.taken` judges
+that.
 
 Without a key, a step has no baseline and looks at the frames that arrive once
 it has started, and missing frames change nothing for it. No step looks at a
@@ -2702,12 +2705,12 @@ role `input` and without a signal that the tool sets:
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
 | `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
 | `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited for at least ten frame periods, or until a shorter `timeout_ms` was over, and no frame arrived in the last ten periods of its wait, or in all of a shorter one, though the signal was locked all through them. Its wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait. The device stalled too when a step with a key has no baseline though the signal was locked all through the ten frame periods before its key was sent. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none |
+| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited for at least ten frame periods, or until a shorter `timeout_ms` was over, and no frame arrived in the last ten periods of its wait, or in all of a shorter one, though the signal was locked all through them. Its wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |
 | `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
-| `step.latency` | after the `step.region` of the step | the index of the step | fail | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not |
+| `step.latency` | after the `step.region` of the step | the index of the step | fail, or fault | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not. It is a fault when `min_ns` is not and the numbers of `before` and `match` do not follow each other |
 | `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
 
 On a bench with the role `input`, the checks of the first entry have

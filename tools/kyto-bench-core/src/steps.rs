@@ -156,9 +156,13 @@ impl Step {
     }
 }
 
-/// The message of `error` in one line, with the key that it is about.
-fn message(error: toml::de::Error) -> String {
-    error.to_string().trim_end().replace('\n', ", ")
+/// The message of `error`, with the key that it is about on its last line.
+pub(crate) fn message(error: toml::de::Error) -> String {
+    let text = error.to_string();
+    match text.trim_end().rsplit_once("\nin `") {
+        Some((message, key)) => format!("{message}, in `{key}"),
+        None => text.trim_end().to_string(),
+    }
 }
 
 /// Reads the steps of an entry; the error says which step it is.

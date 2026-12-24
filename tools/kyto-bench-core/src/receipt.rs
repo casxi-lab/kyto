@@ -22,7 +22,7 @@ use crate::instance::{Parameters, Quantity, Role};
 use crate::lines;
 use crate::names::{GenerationName, PayloadName};
 use crate::observe::Observations;
-use crate::plan::RunPlan;
+use crate::plan::{self, RunPlan};
 
 /// The `format` of a receipt.
 pub const FORMAT: &str = "kyto-bench receipt";
@@ -543,8 +543,8 @@ impl Receipt {
         Ok(receipt)
     }
 
-    /// Checks that the receipt, whose board description is `board`, has no
-    /// identity record, description or device role of version 2.
+    /// Checks that the receipt, whose board description is `board`, holds no
+    /// document and no device role of version 2.
     pub(crate) fn check_version_1(&self, board: &Board) -> Result<(), ReceiptError> {
         let identity = &self.inputs.instance.parameters.identity;
         let mut events = self.entries.iter().flat_map(|entry| {
@@ -553,7 +553,9 @@ impl Receipt {
             own.chain(cold_boots.flat_map(|cold_boot| &cold_boot.events))
         });
         let newer = |event: &Event| event.event.role().is_some_and(Role::is_new);
+        let plan = plan::version_of(&self.inputs.run_plan.text);
         check! {
+            "/inputs/run_plan/text" => plan == Some(Version::V1), HOLDS_V1;
             "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
             "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
             "/start/events" => !self.start.events.iter().any(newer), FOUR_ROLES;
@@ -586,7 +588,6 @@ impl Receipt {
             .map_err(fails("/inputs/instance/parameters"))?;
         let pins = &parameters.pins;
         plan.check(&read, pins).map_err(fails(plan_at))?;
-        check! { plan_at => plan.version() == Version::V1, HOLDS_V1; }
         self.check_version_1(&read)?;
         let applies = [
             tool.commit.is_none(),

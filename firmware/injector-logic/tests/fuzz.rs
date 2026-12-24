@@ -412,10 +412,11 @@ impl Model {
                 _ => {}
             }
         }
-        // The host was silent for so long.
+        // The host was silent for so long. A command at the time of the lapse
+        // comes after it.
         for lapse in lapses {
             let mut signs = self.signs.iter();
-            assert!(!signs.any(|&sign| sign <= lapse && lapse < sign + LAPSE_US));
+            assert!(!signs.any(|&sign| sign < lapse && lapse < sign + LAPSE_US));
         }
     }
 

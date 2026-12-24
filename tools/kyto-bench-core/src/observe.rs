@@ -212,8 +212,8 @@ impl<'a> Matcher<'a> {
     /// while it has not appeared.
     pub fn deadline(&self) -> Option<u64> {
         let (at_ns, _) = self.waiting?;
-        let step = &self.entry.steps()[self.seen.steps.len() - 1];
-        Some(at_ns.saturating_add(step.timeout_ms.saturating_mul(1_000_000)))
+        let send = self.entry.steps()[self.seen.steps.len() - 1].send()?;
+        Some(at_ns.saturating_add(send.timeout_ms.saturating_mul(1_000_000)))
     }
 
     /// Whether the cold boot has ended: the entry ends at a marker, which has
@@ -372,7 +372,9 @@ impl<'a> Matcher<'a> {
         let steps = self.entry.steps();
         if let (Some((_, received)), Some(seen)) = (self.waiting, self.seen.steps.last_mut())
             && line.offset >= received
-            && steps[seen.step].expect.is_match(&line.content)
+            && steps[seen.step]
+                .send()
+                .is_some_and(|send| send.expect.is_match(&line.content))
         {
             seen.response_line = Some(line.offset);
             self.waiting = None;
@@ -390,7 +392,7 @@ impl<'a> Matcher<'a> {
         if ready
             && steps
                 .get(next)
-                .is_some_and(|step| marks.any(|m| m.name == step.after))
+                .is_some_and(|step| marks.any(|m| Some(&m.name) == step.after.as_ref()))
         {
             self.seen.steps.push(StepSeen {
                 step: next,

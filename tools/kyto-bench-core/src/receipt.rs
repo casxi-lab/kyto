@@ -16,7 +16,7 @@ use serde_json::Value as Json;
 
 use crate::board::Board;
 use crate::digest::{Sha256, is_lower_hex};
-use crate::document::{Header, check};
+use crate::document::{Header, Version, check};
 use crate::identity::{self, IdentityError, IdentityRecord, ReadMethod, UNKNOWN, Value};
 use crate::instance::{Parameters, Quantity, Role};
 use crate::lines;
@@ -343,6 +343,16 @@ pub enum EventKind {
     DeviceError { role: Role, detail: String },
 }
 
+impl EventKind {
+    /// The role of the device that failed, for such an event.
+    fn role(&self) -> Option<Role> {
+        match self {
+            EventKind::DeviceError { role, .. } => Some(*role),
+            _ => None,
+        }
+    }
+}
+
 /// A power command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -442,7 +452,7 @@ impl From<IdentityRecord> for RecordedIdentity {
         };
         Self {
             format: identity::FORMAT.into(),
-            format_version: identity::FORMAT_VERSION,
+            format_version: record.version().number(),
             board: record.board().into(),
             fields: record.entries().iter().map(value).collect(),
         }
@@ -557,6 +567,21 @@ impl Receipt {
             .map_err(fails("/inputs/instance/parameters"))?;
         let pins = &parameters.pins;
         plan.check(&read, pins).map_err(fails(plan_at))?;
+        let entries = self.entries.iter();
+        let events = entries.flat_map(|entry| {
+            let cold_boots = entry.cold_boots.iter();
+            let own = entry.events.iter();
+            own.chain(cold_boots.flat_map(|cold_boot| &cold_boot.events))
+        });
+        let mut events = self.start.events.iter().chain(events);
+        check! {
+            plan_at => plan.version() == Version::V1, HOLDS_V1;
+            "/inputs/board_description/text" => read.version() == Version::V1, HOLDS_V1;
+            "/inputs/instance/parameters/identity" =>
+                parameters.identity.version() == Version::V1, HOLDS_V1;
+            "/entries" => !events.any(|event| event.event.role().is_some_and(Role::is_new)),
+                "version 1 has four device roles";
+        }
         let applies = [
             tool.commit.is_none(),
             tool.clean != Some(true),
@@ -722,6 +747,7 @@ pub(crate) fn decoded(at: &str, text: &str) -> Option<Vec<u8>> {
 }
 
 const DIGEST: &str = "the SHA-256 of the recorded text";
+const HOLDS_V1: &str = "a receipt of version 1 holds documents of version 1 only";
 const NOT_RUN: &str = "only an entry is NOT RUN";
 const BETWEEN_CHUNKS: &str =
     "a send comes between two chunks: at the offset of a chunk or the length";

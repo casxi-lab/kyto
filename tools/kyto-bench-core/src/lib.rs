@@ -1,6 +1,6 @@
 //! The part of the kyto bench tool that has no input or output: names,
-//! digests, lines, patterns, roles, the documents it reads and writes, the
-//! write and bootloader rules, what a cold boot shows, payload checks, the
+//! digests, lines, patterns, roles, the documents it reads and writes, what a
+//! bench can do, the write and bootloader rules, what a cold boot shows, payload checks, the
 //! rules of the supply, checks and verdicts, evidence, the re-derivation of
 //! a receipt's judgement and public receipts. It reaches no device, clock,
 //! file, network or environment variable, so all it decides can be decided
@@ -11,6 +11,7 @@
 
 pub mod board;
 pub mod bootloader;
+pub mod capability;
 pub mod digest;
 pub mod document;
 pub mod evidence;
@@ -27,5 +28,6 @@ pub mod public;
 pub mod receipt;
 pub mod rejudge;
 pub mod roles;
+pub mod steps;
 pub mod verdict;
 pub mod write;

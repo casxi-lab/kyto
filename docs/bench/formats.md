@@ -1908,10 +1908,12 @@ plan. Re-deriving gives:
 
 ## Version 2
 
-**This section is a draft: the tool reads and writes version 1 only.** It
-describes version 2 of the six formats, which adds what a bench needs to
-press keys, look at the board's display, choose how a board boots and
-measure its supply. Everything that this page says of version 1 holds for
+**This section is a draft: the tool reads and checks the board descriptions,
+identity records, instance configurations and run plans of version 2, but it
+runs none of them yet, and it reads and writes receipts and public versions
+of version 1 only.** The section describes version 2 of the six formats,
+which adds what a bench needs to press keys, look at the board's display,
+choose how a board boots and measure its supply. Everything that this page says of version 1 holds for
 version 2 too, unless this section says otherwise. Version 2 takes no key of
 version 1 away and changes the meaning of none.
 

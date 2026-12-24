@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kyto_bench_core::board::Board;
 use kyto_bench_core::digest::Sha256;
+use kyto_bench_core::document::Version;
 use kyto_bench_core::instance::{Instance, PinnedFile};
 use kyto_bench_core::plan::{Entry, RunPlan};
 
@@ -27,6 +28,10 @@ pub struct Inputs {
     /// The directory that holds the payload directory of each entry.
     pub payload_root: PathBuf,
 }
+
+/// The reason given for a document of version 2, which the tool reads but
+/// cannot run yet: its receipts are of version 1, which hold none.
+const NOT_RUN_YET: &str = "this build runs documents of version 1 only";
 
 /// The reason given when a run plan holds a value to hide.
 const IN_PLAN: &str = "the run plan holds this value to hide; choose another";
@@ -49,6 +54,10 @@ impl Inputs {
         let (instance_sha256, text) = read_text(instance)?;
         let config = Instance::parse(&text).map_err(|error| at(instance, error))?;
         let board = board(boards, &run_plan.board)?;
+        if run_plan.version() != Version::V1 {
+            return Err(at(plan, NOT_RUN_YET));
+        }
+        only_v1(instance, &config, &board)?;
         config
             .check_board(&board)
             .map_err(|error| at(instance, error))?;
@@ -105,6 +114,7 @@ pub fn read_instance(instance: &Path, boards: &[&str]) -> Result<InstanceInputs,
     let (instance_sha256, text) = read_text(instance)?;
     let config = Instance::parse(&text).map_err(|error| at(instance, error))?;
     let board = board(boards, config.board())?;
+    only_v1(instance, &config, &board)?;
     config
         .check_board(&board)
         .map_err(|error| at(instance, error))?;
@@ -114,6 +124,17 @@ pub fn read_instance(instance: &Path, boards: &[&str]) -> Result<InstanceInputs,
         instance_dir: instance.parent().map(Path::to_path_buf).unwrap_or_default(),
         board,
     })
+}
+
+/// Refuses an instance configuration or a board description of version 2.
+fn only_v1(path: &Path, instance: &Instance, board: &Board) -> Result<(), String> {
+    if instance.version() != Version::V1 {
+        return Err(at(path, NOT_RUN_YET));
+    }
+    match board.version() {
+        Version::V1 => Ok(()),
+        Version::V2 => Err(format!("the description of {}: {NOT_RUN_YET}", board.id)),
+    }
 }
 
 /// The description in `boards` of the board `id`.

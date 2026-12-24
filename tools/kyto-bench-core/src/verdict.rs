@@ -221,13 +221,17 @@ impl Judging<'_> {
             self.fail("step.declared_none", "sends", failure);
         }
         for (number, step) in entry.steps().iter().enumerate() {
+            let Some(send) = step.send() else { continue };
             let seen = self.seen.steps.get(number);
             let sent = seen.and_then(|seen| Some(events[seen.send_event?].at_ns));
             let answered = seen.and_then(|seen| Some(lines[self.line(seen.response_line?)?].at_ns));
             let failure = match (seen, sent, answered) {
-                (None, _, _) => Some(format!("{} did not arm it", step.after)),
+                (None, _, _) => {
+                    let after = step.after.as_deref().unwrap_or("the step before");
+                    Some(format!("{after} did not arm it"))
+                }
                 (_, None, _) => Some("not sent".into()),
-                (_, Some(at), Some(by)) if by <= at.saturating_add(nanos(step.timeout_ms)) => None,
+                (_, Some(at), Some(by)) if by <= at.saturating_add(nanos(send.timeout_ms)) => None,
                 _ => Some("no response in time".into()),
             };
             self.fail("step.response", &number.to_string(), failure);

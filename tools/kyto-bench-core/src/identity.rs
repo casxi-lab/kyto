@@ -1,8 +1,8 @@
 //! Identity records: what is known about one board under test.
 //!
-//! A board description says how each of ten identity fields can be read. An
-//! identity record gives the values of one board, each with the way it was
-//! read; a value that cannot be read is `unknown`, never an estimate. The
+//! A board description says how each of ten identity fields can be read, and
+//! in version 2 how the fields of a module and its carrier can. An identity
+//! record gives the values of one board, each with the way it was read; a value that cannot be read is `unknown`, never an estimate. The
 //! record is the `[identity]` table of a bench's instance configuration;
 //! `tools/templates/identity.toml` is its blank form. The board's serial
 //! number is not part of it.
@@ -13,21 +13,23 @@ use serde::de::{self, DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::board::{Board, Method};
-use crate::document::{Header, is_line_text, named_enum};
+use crate::digest::is_lower_hex;
+use crate::document::{Header, Version, first_new, is_line_text, named_enum};
 use crate::names::{self, PayloadName};
 use crate::receipt::RecordedIdentity;
 
 /// The `format` of an identity record.
 pub const FORMAT: &str = "kyto-bench board identity";
 
-/// The `format_version` of an identity record that this tool reads.
-pub const FORMAT_VERSION: i64 = 1;
+/// The words that only version 2 has.
+const NEW: [&str; 2] = ["*.read=record", "*.*.read=record"];
 
 /// The value that stands for a value that could not be read.
 pub const UNKNOWN: &str = "unknown";
 
 named_enum! {
-    /// An identity field.
+    /// An identity field: the ten of version 1, which every description and
+    /// every record has, then those that only version 2 has.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Field {
         /// The board revision code.
@@ -50,6 +52,18 @@ named_enum! {
         MinBootVersion = "min_boot_version",
         /// The device tree files the board reads at boot.
         BootFiles = "boot_files",
+        /// The compute module: `part`, its order number.
+        Module = "module",
+        /// The board that the module sits on: `name` and `revision`.
+        Carrier = "carrier",
+        /// The kyto core circuits on the carrier: `revision`.
+        Core = "core",
+        /// The antenna: on the module, on its connector, or none.
+        Antenna = "antenna",
+        /// Whether there is storage: `emmc` and `sd`.
+        Storage = "storage",
+        /// The configuration in the EEPROM: `hmac_sha256`, keyed by the salt.
+        EepromConfig = "eeprom_config",
     }
 }
 
@@ -68,7 +82,42 @@ impl Field {
         match self {
             Field::Memory => &["vendor", "part"],
             Field::SpiFlash => &["jedec_id", "part"],
+            Field::Module => &["part"],
+            Field::Carrier => &["name", "revision"],
+            Field::Core => &["revision"],
+            Field::Storage => &["emmc", "sd"],
+            Field::EepromConfig => &["hmac_sha256"],
             _ => &[],
+        }
+    }
+
+    /// Whether only version 2 has the field, which a board description lists
+    /// or leaves out.
+    pub fn is_new(self) -> bool {
+        self >= Field::Module
+    }
+
+    /// The words of which the value is one; empty for a field that takes any
+    /// value of its kind.
+    pub fn words(self) -> &'static [&'static str] {
+        match self {
+            Field::Antenna => &["module", "external", "none"],
+            Field::Storage => &["present", "absent"],
+            _ => &[],
+        }
+    }
+
+    /// Whether the field takes only some lines of text, which what the
+    /// firmware prints are not.
+    pub(crate) fn is_closed(self) -> bool {
+        self == Field::EepromConfig || !self.words().is_empty()
+    }
+
+    /// Whether `text`, a line of text, is a value of the field.
+    pub(crate) fn takes(self, text: &str) -> bool {
+        match self {
+            Field::EepromConfig => is_lower_hex(text, 64),
+            _ => !self.is_closed() || self.words().contains(&text),
         }
     }
 
@@ -159,6 +208,8 @@ named_enum! {
         Visual = "visual",
         /// Software running on the board.
         Software = "software",
+        /// A file that the bench keeps about the board; only in version 2.
+        Record = "record",
     }
 }
 
@@ -199,6 +250,7 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "RecordedIdentity", try_from = "RecordedIdentity")]
 pub struct IdentityRecord {
+    version: Version,
     board: String,
     entries: Vec<Entry>,
 }
@@ -215,6 +267,9 @@ pub enum IdentityError {
     Value { field: FieldRef, reason: String },
     /// The record is for the board `record`, not that of the description.
     Board { record: String, board: String },
+    /// The description lists the field and the record lacks it, or the other
+    /// way round.
+    Listed { field: Field, listed: bool },
     /// A value is read in a way that the board description does not list
     /// for it.
     Read { field: FieldRef, read: ReadMethod },
@@ -246,12 +301,20 @@ impl IdentityRecord {
     /// of an instance configuration.
     pub fn from_table(mut table: toml::Table) -> Result<Self, IdentityError> {
         let header = Header::take(&mut table).map_err(syntax)?;
-        if !header.is(FORMAT, FORMAT_VERSION) {
+        let Some(version) = header.version(FORMAT) else {
             return Err(IdentityError::Format(header));
+        };
+        if version == Version::V1
+            && let Some(new) = first_new(&table, &NEW)
+        {
+            return Err(syntax(format!("version 1 has no {new}")));
         }
         let board = take(&mut table, "board")?;
         let mut entries = Vec::new();
         for field in Field::ALL {
+            if field.is_new() && (version == Version::V1 || !table.contains_key(field.name())) {
+                continue;
+            }
             if field.parts().is_empty() {
                 let reading = take(&mut table, field.name())?;
                 entries.push(entry(FieldRef::whole(field), reading)?);
@@ -264,7 +327,16 @@ impl IdentityRecord {
             no_other_key(&parts)?;
         }
         no_other_key(&table)?;
-        Ok(Self { board, entries })
+        Ok(Self {
+            version,
+            board,
+            entries,
+        })
+    }
+
+    /// The version of the format that the record is of.
+    pub fn version(&self) -> Version {
+        self.version
     }
 
     /// The id of the board description the record is for.
@@ -278,8 +350,8 @@ impl IdentityRecord {
         &self.entries
     }
 
-    /// The value of `field`; [`Value::Unknown`] for a field or part the
-    /// record does not have, which a parsed record never lacks.
+    /// The value of `field`; [`Value::Unknown`] for a field that the record
+    /// does not have, which only a field of version 2 can be.
     pub fn value(&self, field: FieldRef) -> &Value {
         let entry = self.entries.iter().find(|entry| entry.field == field);
         entry.map_or(&Value::Unknown, |entry| &entry.value)
@@ -292,6 +364,12 @@ impl IdentityRecord {
         if self.board != board.id {
             let (record, board) = (self.board.clone(), board.id.clone());
             return Err(IdentityError::Board { record, board });
+        }
+        for field in Field::ALL {
+            let listed = board.identity.iter().any(|read| read.field == field);
+            if self.entries.iter().any(|entry| entry.field.field == field) != listed {
+                return Err(IdentityError::Listed { field, listed });
+            }
         }
         for entry in &self.entries {
             let (field, read) = (entry.field, entry.read);
@@ -368,7 +446,15 @@ fn entry(field: FieldRef, reading: RawReading) -> Result<Entry, IdentityError> {
         (_, RawValue::Text(text)) if text.eq_ignore_ascii_case(UNKNOWN) => {
             return Err(invalid("write unknown in lower case".into()));
         }
-        (Kind::Text, RawValue::Text(text)) if is_line_text(&text) => Value::Text(text),
+        (Kind::Text, RawValue::Text(text)) if is_line_text(&text) => {
+            if !field.field.takes(&text) {
+                return Err(invalid(match field.field.words() {
+                    [] => "64 lowercase hexadecimal digits, or unknown".into(),
+                    words => format!("one of {}, or unknown", words.join(", ")),
+                }));
+            }
+            Value::Text(text)
+        }
         (Kind::Number, RawValue::Integer(number @ 1..)) if let Ok(number) = number.try_into() => {
             Value::Number(number)
         }
@@ -411,9 +497,16 @@ impl fmt::Display for IdentityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Syntax(message) => write!(f, "cannot read the identity record: {message}"),
-            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1"),
+            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1 or 2"),
             Self::Value { field, reason } => write!(f, "the identity value {field}: {reason}"),
             Self::Board { record, board } => write!(f, "the record is for {record}, not {board}"),
+            Self::Listed { field, listed } => match listed {
+                true => write!(
+                    f,
+                    "the board description lists {field}, which the record lacks"
+                ),
+                false => write!(f, "the board description does not list {field}"),
+            },
             Self::Read { field, read } => write!(f, "{field} is not listed as read by {read}"),
             Self::Presence { field, value } => write!(f, "no line of {field} gives {value}"),
             Self::TftpReads { field, file } => write!(f, "no tftp_reads of {field} names {file}"),

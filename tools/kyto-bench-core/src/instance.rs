@@ -9,9 +9,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::board::Board;
+use crate::board::{Board, Level, Step};
 use crate::digest::{Sha256, is_lower_hex};
-use crate::document::{Header, NOT_A_NAME, check, is_line_text, is_name};
+use crate::document::{Header, NOT_A_NAME, Version, check, first_new, is_line_text, is_name};
 use crate::identity::{IdentityError, IdentityRecord};
 use crate::names::{self, PayloadName};
 pub use crate::roles::{Quantity, Role};
@@ -19,8 +19,26 @@ pub use crate::roles::{Quantity, Role};
 /// The `format` of an instance configuration.
 pub const FORMAT: &str = "kyto-bench instance";
 
-/// The `format_version` of an instance configuration that this tool reads.
-pub const FORMAT_VERSION: i64 = 1;
+/// The keys that only version 2 has.
+const NEW: [&str; 17] = [
+    "devices.input",
+    "devices.capture",
+    "devices.boot_control",
+    "devices.usb_loader",
+    "devices.*.firmware",
+    "devices.meters",
+    "devices.inventory_sha256",
+    "meters",
+    "board_state",
+    "capture",
+    "input",
+    "local.input",
+    "local.capture",
+    "local.boot_control",
+    "local.usb_loader",
+    "local.meters",
+    "local.*.bind",
+];
 
 /// The shortest instance value that is searched for in recorded data; a
 /// shorter value would match unrelated bytes.
@@ -30,6 +48,12 @@ pub const MIN_SEARCHED_LEN: usize = 4;
 pub const SALT_DIGITS: usize = 32;
 
 const MAX_TIMEOUT_MS: u64 = 3_600_000;
+
+/// The most pixels of a side of a frame, a region or a picture.
+pub(crate) const MAX_SIDE: u32 = 65_535;
+
+/// The key in a table of `[local]` that says which device of the host it is.
+const BIND: &str = "bind";
 
 /// Where the board finds its files over TFTP: instance values that a public
 /// receipt never shows.
@@ -82,7 +106,108 @@ pub struct PinnedFile {
     pub sha256: Sha256,
 }
 
-/// The parameters that receipts record, which verdicts and the checks before a run read.
+/// Who sets a signal of the board: the hand, with a jumper, a wire or
+/// nothing at all, or the tool, with the device of [`Role::BootControl`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetBy {
+    Hand,
+    Tool,
+}
+
+/// How a signal of the board gets its level; `stated`, what whoever wired
+/// the bench says of a signal that the hand set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignalState {
+    pub signal: String,
+    pub set_by: SetBy,
+    pub stated: Option<Level>,
+}
+
+/// A way in which the bench measures its supply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Meter {
+    pub name: String,
+    /// `power_confirmation` or the name of an [`Instrument`].
+    pub device: String,
+    /// Where in the supply it measures.
+    pub at: String,
+    /// The magnitude from which on a reading counts as saturated.
+    pub voltage_range_micro: Option<i64>,
+    pub current_range_micro: Option<i64>,
+    pub averaging_ns: Option<u64>,
+    /// The largest error of a reading: this plus `_ppm` millionths of it.
+    pub voltage_error_micro: Option<i64>,
+    pub voltage_error_ppm: Option<i64>,
+    pub current_error_micro: Option<i64>,
+    pub current_error_ppm: Option<i64>,
+    pub check_record_sha256: Option<Sha256>,
+}
+
+/// The pixels that a capture device gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelFormat {
+    Rgb24,
+    Rgb32,
+    Yuy2,
+    Uyvy,
+}
+
+impl PixelFormat {
+    /// Whether a frame holds red, green and blue of every pixel.
+    pub fn is_rgb(self) -> bool {
+        matches!(self, PixelFormat::Rgb24 | PixelFormat::Rgb32)
+    }
+}
+
+/// A region of the pictures that a capture device shows by itself while it
+/// has no signal, with the digest of its bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoSignal {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub sha256: Sha256,
+}
+
+/// What the capture device delivers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureParameters {
+    pub format: PixelFormat,
+    pub width: u32,
+    pub height: u32,
+    pub frame_period_ns: u64,
+    pub ready_timeout_ms: u64,
+    /// Whether every pixel is bit for bit the one that the board sent; not
+    /// when it is left out. See [`CaptureParameters::is_lossless`].
+    pub lossless: Option<bool>,
+    pub lossless_record_sha256: Option<Sha256>,
+    pub no_signal: Option<Vec<NoSignal>>,
+    /// The bounds of the time from when the board sends a frame until it
+    /// arrives on the host.
+    pub latency_min_ns: Option<u64>,
+    pub latency_max_ns: Option<u64>,
+    pub latency_samples: Option<u64>,
+    pub latency_record_sha256: Option<Sha256>,
+}
+
+/// The times of the injector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputParameters {
+    pub poll_interval_ns: u64,
+    pub taken_error_ns: u64,
+    pub link_timeout_ms: u64,
+}
+
+/// The parameters that receipts record, which verdicts and the checks before
+/// a run read. A receipt of version 1 has none of those of version 2.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameters {
@@ -91,6 +216,23 @@ pub struct Parameters {
     pub console: ConsoleParameters,
     pub identity: IdentityRecord,
     pub pins: Vec<Pin>,
+    #[serde(skip)]
+    pub board_state: Vec<SignalState>,
+    #[serde(skip)]
+    pub meters: Vec<Meter>,
+    #[serde(skip)]
+    pub capture: Option<CaptureParameters>,
+    #[serde(skip)]
+    pub input: Option<InputParameters>,
+}
+
+/// The firmware of a device, or the version of a program, and the digest of
+/// its image when it is known.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Firmware {
+    pub version: String,
+    pub sha256: Option<Sha256>,
 }
 
 /// The device of one role: the kind of driver that runs it and its model.
@@ -99,6 +241,17 @@ pub struct Parameters {
 pub struct Device {
     pub kind: String,
     pub model: String,
+    pub firmware: Option<Firmware>,
+}
+
+/// An instrument that only measures the supply.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Instrument {
+    pub name: String,
+    pub kind: String,
+    pub model: String,
+    pub firmware: Option<Firmware>,
 }
 
 /// A connection of the bench: between devices, between a device and the
@@ -119,26 +272,51 @@ pub struct Devices {
     pub power_confirmation: Device,
     pub console: Device,
     pub delivery: Device,
+    pub input: Option<Device>,
+    pub capture: Option<Device>,
+    pub boot_control: Option<Device>,
+    pub usb_loader: Option<Device>,
+    #[serde(default)]
+    pub meters: Vec<Instrument>,
+    /// The digest of the list of the bench's hardware.
+    pub inventory_sha256: Option<Sha256>,
     pub connections: Vec<Connection>,
 }
 
 impl Devices {
-    /// The device of `role`.
-    pub fn device(&self, role: Role) -> &Device {
+    /// The device of `role`; `None` for a role of version 2 that the bench
+    /// does not fill.
+    pub fn device(&self, role: Role) -> Option<&Device> {
         match role {
-            Role::Power => &self.power,
-            Role::PowerConfirmation => &self.power_confirmation,
-            Role::Console => &self.console,
-            Role::Delivery => &self.delivery,
+            Role::Power => Some(&self.power),
+            Role::PowerConfirmation => Some(&self.power_confirmation),
+            Role::Console => Some(&self.console),
+            Role::Delivery => Some(&self.delivery),
+            Role::Input => self.input.as_ref(),
+            Role::Capture => self.capture.as_ref(),
+            Role::BootControl => self.boot_control.as_ref(),
+            Role::UsbLoader => self.usb_loader.as_ref(),
         }
+    }
+
+    /// Where, what kind, which model and which firmware every device and
+    /// every instrument is, in the order of the roles, then as listed.
+    fn all(&self) -> impl Iterator<Item = (String, &str, &str, Option<&Firmware>)> {
+        let devices = Role::ALL.into_iter().filter_map(|role| {
+            let device = self.device(role)?;
+            let firmware = device.firmware.as_ref();
+            Some((role.to_string(), &*device.kind, &*device.model, firmware))
+        });
+        devices.chain(self.meters.iter().map(|meter| {
+            let at = format!("meters.{}", meter.name);
+            (at, &*meter.kind, &*meter.model, meter.firmware.as_ref())
+        }))
     }
 
     /// Whether any device is of the kind [`SIMULATED`]; a run on such a
     /// bench is never evidence.
     pub fn any_simulated(&self) -> bool {
-        Role::ALL
-            .iter()
-            .any(|role| self.device(*role).kind == SIMULATED)
+        self.all().any(|(_, kind, _, _)| kind == SIMULATED)
     }
 }
 
@@ -155,10 +333,12 @@ pub struct InstanceValue {
 /// An instance configuration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
+    version: Version,
     board: String,
     parameters: Parameters,
     devices: Devices,
-    /// `[local]`: the salt and a table of each role's settings.
+    /// `[local]`: the salt, a table of each role's settings, and in `meters`
+    /// one of each instrument's.
     local: toml::Table,
     hardware_revision: Sha256,
 }
@@ -192,8 +372,13 @@ impl Instance {
         let syntax = |error: toml::de::Error| InstanceError::Syntax(error.to_string());
         let mut table: toml::Table = toml::from_str(text).map_err(syntax)?;
         let header = Header::take(&mut table).map_err(syntax)?;
-        if !header.is(FORMAT, FORMAT_VERSION) {
+        let Some(version) = header.version(FORMAT) else {
             return Err(InstanceError::Format(header));
+        };
+        if version == Version::V1
+            && let Some(new) = first_new(&table, &NEW)
+        {
+            return Err(InstanceError::Syntax(format!("version 1 has no {new}")));
         }
         let raw: RawInstance = table.try_into().map_err(syntax)?;
         let devices: Devices = raw.devices.clone().try_into().map_err(syntax)?;
@@ -202,6 +387,10 @@ impl Instance {
         if identity.board() != raw.board {
             let reason = format!("the record is for {}, not {}", identity.board(), raw.board);
             return Err(invalid("identity.board", reason));
+        }
+        check! {
+            "identity" => version == Version::V2 || identity.version() == Version::V1,
+                "an instance configuration of version 1 holds a record of version 1";
         }
         // The revision covers what `[devices]` holds, as written.
         let json = canonical_json(&raw.devices)
@@ -212,15 +401,34 @@ impl Instance {
             console: raw.console,
             identity,
             pins: raw.pins,
+            board_state: raw.board_state,
+            meters: raw.meters,
+            capture: raw.capture,
+            input: raw.input,
         };
         parameters.check_values()?;
-        Ok(Self {
+        parameters.check_devices(&devices)?;
+        let instance = Self {
+            version,
             board: raw.board,
             parameters,
             devices,
             local: raw.local,
             hardware_revision: Sha256::of(json.as_bytes()),
-        })
+        };
+        if version == Version::V2 {
+            // Receipts show both tables as they are written.
+            instance.check_text(&json, IN_DEVICES)?;
+            for meter in &instance.parameters.meters {
+                instance.check_text(&meter.at, IN_DEVICES)?;
+            }
+        }
+        Ok(instance)
+    }
+
+    /// The version of the format that the configuration is of.
+    pub fn version(&self) -> Version {
+        self.version
     }
 
     /// The id of the board description the configuration is for.
@@ -243,6 +451,12 @@ impl Instance {
         self.local.get(role.name()).and_then(toml::Value::as_table)
     }
 
+    /// This machine's settings of the instrument called `name`.
+    pub fn local_meter(&self, name: &str) -> Option<&toml::Table> {
+        let meters = self.local.get("meters").and_then(toml::Value::as_table);
+        meters?.get(name).and_then(toml::Value::as_table)
+    }
+
     /// The pinned set called `name`.
     pub fn pin(&self, name: &str) -> Option<&Pin> {
         self.parameters.pins.iter().find(|pin| pin.name == name)
@@ -260,7 +474,9 @@ impl Instance {
     /// (`instance.local.salt`), and every string of at least
     /// [`MIN_SEARCHED_LEN`] bytes in the tables of `[local]`, nested ones too
     /// (`instance.local.<role>.<key>`, nested keys joined by `.`), in the
-    /// order of the roles and of the keys.
+    /// order of the roles and of the keys, then those of the instruments
+    /// (`instance.local.meters.<name>.<key>`). `by` of a `bind` is a word of
+    /// the format and no value to hide.
     pub fn deidentify_values(&self) -> Vec<InstanceValue> {
         let tftp = &self.parameters.tftp;
         let mut values = Vec::new();
@@ -274,9 +490,20 @@ impl Instance {
         if let Some(salt) = self.local.get("salt") {
             collect("instance.local.salt", salt, &mut values);
         }
-        for role in Role::ALL {
-            for (key, value) in self.local(role).into_iter().flatten() {
-                collect(&format!("instance.local.{role}.{key}"), value, &mut values);
+        let roles = Role::ALL
+            .into_iter()
+            .map(|role| (role.to_string(), self.local(role)));
+        let meters = self.devices.meters.iter().map(|meter| {
+            let local = self.local_meter(&meter.name);
+            (format!("meters.{}", meter.name), local)
+        });
+        for (table, local) in roles.chain(meters) {
+            for (key, value) in local.into_iter().flatten() {
+                let rule = format!("instance.local.{table}.{key}");
+                match value.get("value").filter(|_| key == BIND) {
+                    Some(bound) => collect(&format!("{rule}.value"), bound, &mut values),
+                    None => collect(&rule, value, &mut values),
+                }
             }
         }
         values
@@ -290,8 +517,7 @@ impl Instance {
             return Err(InstanceError::Board { instance, board });
         }
         self.check_text(board.text(), IN_BOARD)?;
-        let identity = &self.parameters.identity;
-        identity.check(board).map_err(InstanceError::Identity)
+        self.parameters.check_with(board)
     }
 
     /// Checks that no value to hide occurs in `text`, ignoring ASCII case;
@@ -335,7 +561,61 @@ impl Parameters {
     /// the identity record against the description of the board.
     pub fn check(&self, board: &Board) -> Result<(), InstanceError> {
         self.check_values()?;
-        self.identity.check(board).map_err(InstanceError::Identity)
+        self.check_with(board)
+    }
+
+    /// Checks the identity record and the signals against the description of
+    /// the board.
+    fn check_with(&self, board: &Board) -> Result<(), InstanceError> {
+        self.identity
+            .check(board)
+            .map_err(InstanceError::Identity)?;
+        let states = &self.board_state;
+        for signal in &board.signals {
+            check! {
+                format!("board_state.{}", signal.name) =>
+                    states.iter().any(|state| state.signal == signal.name),
+                    "the board has this signal; say who sets it";
+            }
+        }
+        let order = &board.cold_boot.order;
+        for state in states {
+            let at = format!("board_state.{}", state.signal);
+            check! {
+                &at => board.signal(&state.signal).is_some(), "the board has no such signal";
+                &at => state.set_by == SetBy::Hand || order.contains(&Step::SetSignals),
+                    "the board's cold boot has no step that sets signals";
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks what the devices of the bench decide: a role that needs
+    /// parameters has them and no other does, the tool sets signals only
+    /// with a device for it, and every meter is on a device of the bench.
+    fn check_devices(&self, devices: &Devices) -> Result<(), InstanceError> {
+        let by_tool = self
+            .board_state
+            .iter()
+            .any(|state| state.set_by == SetBy::Tool);
+        check! {
+            "capture" => self.capture.is_some() == devices.capture.is_some(),
+                "[capture] and the role capture go together";
+            "input" => self.input.is_some() == devices.input.is_some(),
+                "[input] and the role input go together";
+            "board_state" => !by_tool || devices.boot_control.is_some(),
+                "the tool sets a signal only with the role boot_control";
+        }
+        for meter in &self.meters {
+            let confirms = meter.device == Role::PowerConfirmation.name();
+            let instrument = |device: &Instrument| device.name == meter.device;
+            check! {
+                format!("meters.{}", meter.name) =>
+                    confirms || devices.meters.iter().any(instrument),
+                    format!("there is no instrument {}", meter.device);
+            }
+        }
+        Ok(())
     }
 
     /// Checks the rules of every value but those of the identity record.
@@ -367,24 +647,155 @@ impl Parameters {
             names::check_distinct(pin.files.iter().map(|file| &file.name))
                 .map_err(|error| invalid(&at, error.to_string()))?;
         }
+        let mut seen = BTreeSet::new();
+        for state in &self.board_state {
+            let at = format!("board_state.{}", state.signal);
+            check! {
+                &at => is_name(&state.signal) && seen.insert(&state.signal),
+                    "the signals are distinct names";
+                &at => (state.set_by == SetBy::Hand) == state.stated.is_some(),
+                    "a signal has stated exactly when the hand set it";
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for meter in &self.meters {
+            let at = format!("meters.{}", meter.name);
+            check! { &at => is_name(&meter.name) && seen.insert(&meter.name), "the names are distinct names"; }
+            meter.check(&at)?;
+        }
+        if let Some(input) = &self.input {
+            check! {
+                "input.poll_interval_ns" => input.poll_interval_ns >= 1, "at least 1";
+                "input.link_timeout_ms" => timeout(input.link_timeout_ms), TIMEOUT;
+            }
+        }
+        self.capture
+            .as_ref()
+            .map_or(Ok(()), CaptureParameters::check)
+    }
+}
+
+impl Meter {
+    fn check(&self, at: &str) -> Result<(), InstanceError> {
+        let (voltage, current) = (self.voltage_range_micro, self.current_range_micro);
+        let errors = [
+            [self.voltage_error_micro, self.voltage_error_ppm],
+            [self.current_error_micro, self.current_error_ppm],
+        ];
+        let paired = |[micro, ppm]: &[Option<i64>; 2]| micro.is_some() == ppm.is_some();
+        check! {
+            at => is_line_text(&self.at), "at is a line of text";
+            at => voltage.is_some() || current.is_some(), "a meter measures voltage, current or both";
+            at => voltage.into_iter().chain(current).all(|range| range >= 1), "a range is at least 1";
+            at => errors.iter().all(paired), "an error is a _micro and a _ppm";
+            at => errors.iter().flatten().flatten().all(|error| *error >= 0), "an error is 0 or more";
+        }
         Ok(())
     }
+}
+
+impl CaptureParameters {
+    /// Whether every pixel is bit for bit the one that the board sent.
+    pub fn is_lossless(&self) -> bool {
+        self.lossless == Some(true)
+    }
+
+    fn check(&self) -> Result<(), InstanceError> {
+        let side = |pixels: u32| (1..=MAX_SIDE).contains(&pixels);
+        let rgb = self.format.is_rgb();
+        let (min, max) = (self.latency_min_ns, self.latency_max_ns);
+        let latency = [
+            min.is_some(),
+            max.is_some(),
+            self.latency_samples.is_some(),
+            self.latency_record_sha256.is_some(),
+        ];
+        check! {
+            "capture" => side(self.width) && side(self.height), "a side is 1 to 65535 pixels";
+            "capture.frame_period_ns" => self.frame_period_ns >= 1, "at least 1";
+            "capture.ready_timeout_ms" => (1..=MAX_TIMEOUT_MS).contains(&self.ready_timeout_ms), TIMEOUT;
+            "capture.width" => rgb || self.width.is_multiple_of(2), "yuy2 and uyvy hold pixels in twos";
+            "capture.lossless" => !self.is_lossless() || (rgb && self.lossless_record_sha256.is_some()),
+                "a lossless device gives rgb24 or rgb32 and has the record that shows it";
+            "capture.latency_min_ns" => latency.iter().all(|given| *given == latency[0]),
+                "the four values of the latency are given together";
+            "capture.latency_max_ns" => min <= max, "the shortest latency is no more than the longest";
+            "capture.latency_samples" => self.latency_samples != Some(0), "at least 1";
+        }
+        for (index, region) in self.no_signal.iter().flatten().enumerate() {
+            let inside = |start: u32, size: u32, of: u32| {
+                size >= 1 && start.checked_add(size).is_some_and(|end| end <= of)
+            };
+            check! {
+                format!("capture.no_signal[{index}]") => inside(region.x, region.width, self.width)
+                    && inside(region.y, region.height, self.height),
+                    "a region lies within the frame";
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `value` is a `bind`: the serial number of a USB device or the
+/// place where it is plugged in.
+fn is_bind(value: &toml::Value) -> bool {
+    let text = |key| value.get(key).and_then(toml::Value::as_str);
+    let keys = value.as_table().is_some_and(|table| table.len() == 2);
+    let by = text("by").is_some_and(|by| ["usb_serial", "usb_port"].contains(&by));
+    let value = text("value")
+        .is_some_and(|value| (8..=128).contains(&value.chars().count()) && is_line_text(value));
+    keys && by && value
 }
 
 impl RawInstance {
     /// Checks the rules of `[local]` and `[devices]`.
     fn check(&self, devices: &Devices) -> Result<(), InstanceError> {
+        let mut tables = Vec::new();
         for (key, settings) in self.local.iter().filter(|(key, _)| *key != "salt") {
-            if !Role::ALL.iter().any(|role| role.name() == key) || !settings.is_table() {
-                let message = format!("[local.{key}] is not the settings table of a role");
-                return Err(InstanceError::Syntax(message));
+            let role = Role::ALL.into_iter().find(|role| role.name() == key);
+            let known = role.is_some_and(|role| devices.device(role).is_some());
+            match settings.as_table() {
+                Some(meters) if key == "meters" => {
+                    for (name, settings) in meters {
+                        let known = devices.meters.iter().any(|meter| &meter.name == name);
+                        tables.push((format!("meters.{name}"), known, settings.as_table()));
+                    }
+                }
+                table => tables.push((key.clone(), known, table)),
             }
         }
-        for role in Role::ALL {
-            let device = devices.device(role);
+        let mut bound: Vec<&toml::Table> = Vec::new();
+        for (key, known, settings) in tables {
+            let Some(settings) = settings.filter(|_| known) else {
+                let message = format!("[local.{key}] is not the settings table of a device");
+                return Err(InstanceError::Syntax(message));
+            };
+            if let Some(bind) = settings.get(BIND) {
+                check! {
+                    format!("local.{key}.bind") => is_bind(bind),
+                        "a bind is by, usb_serial or usb_port, and a value of 8 to 128 characters";
+                    format!("local.{key}.bind") => !bound.contains(&settings),
+                        "another device has the same bind and no other setting";
+                }
+                bound.push(settings);
+            }
+        }
+        let mut names = BTreeSet::new();
+        for meter in &devices.meters {
+            let own = meter.name != Role::PowerConfirmation.name();
             check! {
-                format!("devices.{role}.kind") => is_name(&device.kind), NOT_A_NAME;
-                format!("devices.{role}.model") => is_line_text(&device.model), "a line of text";
+                format!("devices.meters.{}", meter.name) =>
+                    is_name(&meter.name) && own && names.insert(&meter.name),
+                    "the names are distinct names other than power_confirmation";
+            }
+        }
+        for (at, kind, model, firmware) in devices.all() {
+            check! {
+                format!("devices.{at}.kind") => is_name(kind), NOT_A_NAME;
+                format!("devices.{at}.model") => is_line_text(model), "a line of text";
+                format!("devices.{at}.firmware") =>
+                    firmware.is_none_or(|firmware| is_line_text(&firmware.version)),
+                    "the version is a line of text";
             }
         }
         for (index, connection) in devices.connections.iter().enumerate() {
@@ -395,11 +806,11 @@ impl RawInstance {
             }
         }
         let salt = self.local.get("salt").and_then(toml::Value::as_str);
-        let real = Role::ALL.map(|role| devices.device(role).kind != SIMULATED);
+        let real = devices.all().any(|(_, kind, _, _)| kind != SIMULATED);
         check! {
             "local.salt" => salt.is_some_and(|salt| is_lower_hex(salt, SALT_DIGITS)),
                 "the salt is 32 lowercase hexadecimal digits, 128 random bits";
-            "local.salt" => !real.contains(&true) || salt.is_none_or(|salt| !PUBLISHED_SALTS.contains(&salt)),
+            "local.salt" => !real || salt.is_none_or(|salt| !PUBLISHED_SALTS.contains(&salt)),
                 "kyto publishes this salt; generate one with openssl rand -hex 16";
         }
         Ok(())
@@ -417,6 +828,7 @@ const PUBLISHED_SALTS: [&str; 3] = [
 const SEARCHABLE: &str = "the value is 4 to 255 printable ASCII characters without spaces";
 const TIMEOUT: &str = "the timeout is 1 ms to 1 h";
 const IN_BOARD: &str = "the board description holds this value to hide; choose another";
+const IN_DEVICES: &str = "[devices] or [[meters]] holds this value to hide; receipts show both";
 
 /// A value that canonical JSON does not hold: `found`, a float or a date or
 /// time, `at` a path of `.key` and `[index]` steps from the top.
@@ -475,7 +887,7 @@ impl fmt::Display for InstanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Syntax(message) => write!(f, "cannot read the instance configuration: {message}"),
-            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1"),
+            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1 or 2"),
             Self::Invalid { at, reason } => write!(f, "instance configuration at {at}: {reason}"),
             Self::Identity(error) => write!(f, "in [identity]: {error}"),
             Self::Board { instance, board } => write!(f, "configured for {instance}, not {board}"),
@@ -495,6 +907,12 @@ struct RawInstance {
     identity: toml::Table,
     #[serde(default)]
     pins: Vec<Pin>,
+    #[serde(default)]
+    board_state: Vec<SignalState>,
+    #[serde(default)]
+    meters: Vec<Meter>,
+    capture: Option<CaptureParameters>,
+    input: Option<InputParameters>,
     devices: toml::Value,
     local: toml::Table,
 }
@@ -610,8 +1028,8 @@ replay = ["captures/firmware-only.bin", "captures/echo.bin"]
         assert_eq!(parameters.identity.board(), "raspberry-pi-5");
         assert_eq!(instance.pin("self-test").unwrap().files.len(), 1);
         assert_eq!(instance.pin("other"), None);
-        for role in Role::ALL {
-            assert_eq!(instance.devices().device(role).kind, "simulated");
+        for role in Role::REQUIRED {
+            assert_eq!(instance.devices().device(role).unwrap().kind, "simulated");
         }
         assert!(instance.local(Role::Console).is_some());
         assert!(instance.local(Role::Power).is_none());

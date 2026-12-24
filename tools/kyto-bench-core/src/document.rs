@@ -5,6 +5,23 @@ use std::fmt;
 
 use serde::Deserialize;
 
+/// A version of a format that the tool reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Version {
+    V1,
+    V2,
+}
+
+impl Version {
+    /// The `format_version` of a document of this version.
+    pub fn number(self) -> i64 {
+        match self {
+            Version::V1 => 1,
+            Version::V2 => 2,
+        }
+    }
+}
+
 /// The `format` and `format_version` of a document. They are read before the
 /// rest, so that a document of another format or version is named as such.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -24,6 +41,54 @@ impl Header {
     pub fn is(&self, format: &str, version: i64) -> bool {
         self.format == format && self.format_version == version
     }
+
+    /// The version of `format` that the document is of; `None` for another
+    /// format or a version that the tool does not read.
+    pub fn version(&self, format: &str) -> Option<Version> {
+        [Version::V1, Version::V2]
+            .into_iter()
+            .find(|version| self.is(format, version.number()))
+    }
+}
+
+/// The first of `paths` that `table` has, a key or a word that only version
+/// 2 of the format has. A path is keys joined by `.`, where `*` is any key
+/// and a list stands for each of its items; `=` and a word at its end ask
+/// for that string.
+pub(crate) fn first_new<'t, 'p>(table: &'t toml::Table, paths: &[&'p str]) -> Option<&'p str> {
+    fn items(value: &toml::Value) -> Vec<&toml::Value> {
+        match value {
+            toml::Value::Array(items) => items.iter().collect(),
+            value => vec![value],
+        }
+    }
+    let has = |path: &&&str| {
+        let (keys, word) = match path.split_once('=') {
+            Some((keys, word)) => (keys, Some(word)),
+            None => (**path, None),
+        };
+        let mut tables = vec![table];
+        let mut values = Vec::new();
+        for key in keys.split('.') {
+            let under = |table: &&'t toml::Table| -> Vec<&'t toml::Value> {
+                match key {
+                    "*" => table.values().collect(),
+                    key => table.get(key).into_iter().collect(),
+                }
+            };
+            values = tables.iter().flat_map(under).collect();
+            let items = values.iter().flat_map(|value| items(value));
+            tables = items.filter_map(toml::Value::as_table).collect();
+        }
+        match word {
+            Some(word) => values
+                .iter()
+                .flat_map(|value| items(value))
+                .any(|value| value.as_str() == Some(word)),
+            None => !values.is_empty(),
+        }
+    };
+    paths.iter().find(has).copied()
 }
 
 impl fmt::Display for Header {

@@ -1,10 +1,10 @@
 # Trial board
 
 This board only tries the layout work: whether a dense board can be written as
-KiCad files, checked in CI and changed later. It is not a module of the
-device, no part on it is selected for the device, and it is not meant to be
-made. It holds one instance of each hard task that the boards of the device
-will have:
+KiCad files, checked in CI and changed later. It is not a module of the device
+and has no revision, no part on it is selected for the device, and it is not
+meant to be made. It holds one instance of each hard task that the boards of
+the device will have:
 
 - a connector with 40 contacts at a pitch of 0.35 mm (J2), every contact
   connected and every signal routed out of its footprint. The +3V3 contacts
@@ -28,7 +28,7 @@ input: there is no firmware to load, and the debug port of U1 is on J2.
 | dielectric 2 | | 1.28 mm, relative permittivity 4.5 |
 | `In2.Cu` | +3V3, without tracks | 0.025 mm |
 | dielectric 3 | | 0.09 mm, relative permittivity 4.5 |
-| `B.Cu` | Signals, ground around them | 0.035 mm |
+| `B.Cu` | Signals and the VBUS copper at the receptacle, ground around them | 0.035 mm |
 
 The thicknesses and the permittivity are those of the public KiCad files of
 the [Raspberry Pi CM5 IO Board, revision 2][cm5io]. With 0.01 mm of solder
@@ -40,12 +40,12 @@ stackup for this board.
 Tracks of 0.147 mm with a gap of 0.253 mm on `F.Cu`, over the ground of
 `In1.Cu`: the values of the class `90R` in the same KiCad files. The ground of
 `F.Cu` keeps at least 0.3 mm away from the tracks of the pair, so that the pair
-is a microstrip and not a coplanar line; only the ground contacts of parts and
-the tracks to them come nearer. Its impedance was calculated in three ways, with H = 0.09 mm, T = 0.035 mm, W = 0.147 mm, S = 0.253 mm and a relative
+is a microstrip and not a coplanar line. Its impedance was calculated in three
+ways, with H = 0.09 mm, T = 0.035 mm, W = 0.147 mm, S = 0.253 mm and a relative
 permittivity Er = 4.5:
 
-1. With the two formulas of a [data sheet of Texas Instruments][ti], section
-   “PCB layout considerations”:
+1. With equations 2 and 4 of a [data sheet of Texas Instruments][ti], section
+   6.2.2.4, “Calculating Impedance”:
 
    ```text
    Z0    = 87 / sqrt(Er + 1.41) * ln(5.98 H / (0.8 W + T))    = 45.1 ohms

@@ -32,8 +32,8 @@ first one that fails:
 1. `fmt`, then `clippy` with warnings as errors, then `test`, each first in
    the `xtask` workspace and then in the `tools` workspace;
 2. `docs`: relative links and anchors in the Markdown files;
-3. `commits`: the header of every commit message in `<base>..HEAD` keeps to
-   the rules of the commit message hook. The base is the commit that the
+3. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
+   the commit message hook. The base is the commit that the
    environment variable `CHECK_BASE` names; when it is unset, empty or all
    zeros, the base is the merge base of `origin/main` and `HEAD`;
 4. `workflows`: `.github/workflows/` holds only regular files, and every
@@ -519,7 +519,9 @@ system belong to krepi.
 ## Commit messages
 
 Commit messages use English Conventional Commits with a header of at most 72
-characters, for example `docs(scope): describe the fit tests`. The accepted
+characters, for example `docs(scope): describe the fit tests`, and a blank
+line between the header and the body, since Git reads the whole first
+paragraph as the subject. Characters are counted, not bytes. The accepted
 types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
 `build`, `ci`, `chore` and `revert`. Headers that start with `Merge `,
 `Revert `, `fixup! ` or `squash! ` are accepted as they are. The `commits`

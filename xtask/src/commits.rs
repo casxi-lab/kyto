@@ -11,14 +11,17 @@
 //!
 //! # Rules
 //!
-//! The header is the first line of the message that neither starts with `#`
-//! nor is blank. A header that starts with `Merge `, `Revert `, `fixup! ` or
-//! `squash! ` passes. Any other header has the form
+//! The step reads a message without its comments: the lines that start with
+//! `#`, and the scissors line that `git commit -v` writes above the diff with
+//! everything below it. The header is the first line that is not blank. A
+//! header that starts with `Merge `, `Revert `, `fixup! ` or `squash! ` passes,
+//! whatever follows it. Any other header has the form
 //! `<type>[(<scope>)][!]: <description>`, where the type is one of [`TYPES`],
 //! the scope is one or more of `a`-`z`, `0`-`9`, `.`, `_`, `/` and `-`, and the
 //! description starts with a character that is not white space. The header
-//! is at most [`MAX_HEADER`] characters long. A message that is not UTF-8
-//! fails.
+//! is at most [`MAX_HEADER`] characters long, and the line after it, if there
+//! is one, is blank, because Git reads the whole first paragraph as the
+//! subject. A message that is not UTF-8 fails.
 
 use std::path::Path;
 
@@ -41,6 +44,10 @@ const EXEMPT: [&str; 4] = ["Merge ", "Revert ", "fixup! ", "squash! "];
 
 /// The longest accepted header, in characters.
 pub const MAX_HEADER: usize = 72;
+
+/// The line above the diff in the message that `git commit -v` gives the
+/// editor.
+const SCISSORS: &str = "# ------------------------ >8 ------------------------";
 
 /// The commits step, with the base taken from [`BASE_VARIABLE`]. The base,
 /// where it came from and the number of commits checked become facts.
@@ -174,17 +181,26 @@ fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
-/// The header of a commit message: its first line that neither starts with
-/// `#` nor is blank.
-pub fn header(message: &str) -> Option<&str> {
-    message
-        .split('\n')
-        .find(|line| !line.starts_with('#') && !line.chars().all(is_space))
+/// Whether `line` is empty or white space only.
+fn is_blank(line: &str) -> bool {
+    line.chars().all(is_space)
 }
 
-/// Why the header of `message` breaks the rules, if it does.
+/// The header of a commit message, its first line that is not blank, and the
+/// line after it, both read without the comments of the message.
+fn header(message: &str) -> Option<(&str, Option<&str>)> {
+    let mut lines = message
+        .split('\n')
+        .take_while(|line| *line != SCISSORS)
+        .filter(|line| !line.starts_with('#'))
+        .skip_while(|line| is_blank(line));
+    lines.next().map(|header| (header, lines.next()))
+}
+
+/// Why the header of `message`, or the line after it, breaks the rules, if one
+/// does.
 pub fn problem(message: &str) -> Option<String> {
-    let Some(header) = header(message) else {
+    let Some((header, next)) = header(message) else {
         return Some("the message has no header".to_string());
     };
     if EXEMPT.iter().any(|prefix| header.starts_with(prefix)) {
@@ -205,7 +221,8 @@ pub fn problem(message: &str) -> Option<String> {
             "header `{header}` is {length} characters; keep it at most {MAX_HEADER}"
         ));
     }
-    None
+    next.filter(|next| !is_blank(next))
+        .map(|next| format!("the line after the header `{header}` is not blank: `{next}`"))
 }
 
 /// Whether `rest`, the header after its type, is `[(<scope>)][!]: ` followed
@@ -279,7 +296,7 @@ mod tests {
     #[test]
     fn skips_comment_and_blank_lines_before_the_header() {
         let message = "# Please enter the commit message\n\n \t\r\ndocs: describe it\n# trailing";
-        assert_eq!(header(message), Some("docs: describe it"));
+        assert_eq!(header(message), Some(("docs: describe it", None)));
         assert_eq!(problem(message), None);
         assert_eq!(header("#only\n\n"), None);
         assert_eq!(
@@ -333,6 +350,74 @@ mod tests {
         assert_eq!(problem(&wide), None);
         // Only the header counts.
         assert_eq!(problem(&format!("docs: x\n\n{}", "y".repeat(200))), None);
+    }
+
+    /// Runs `.githooks/commit-msg` with `sh` in the C locale on `message` and
+    /// says whether it passes.
+    fn hook_passes(name: &str, message: &str) -> bool {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let target = crate_dir.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let file = target.join(format!("commits-test-hook-{name}-{}", std::process::id()));
+        fs::write(&file, message).unwrap();
+        let status = Command::new("sh")
+            .arg(crate_dir.join("../.githooks/commit-msg"))
+            .arg(&file)
+            .env("LC_ALL", "C")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        fs::remove_file(&file).unwrap();
+        status.success()
+    }
+
+    #[test]
+    fn the_hook_counts_characters_as_the_step_does() {
+        // Characters of one to four bytes in UTF-8. The `sh` of the hosted
+        // runner gives the length of a variable in bytes, and so do other
+        // shells in the C locale.
+        for (name, character) in [("one", "a"), ("two", "ξ"), ("three", "中"), ("four", "𝑥")] {
+            for (length, passes) in [(MAX_HEADER, true), (MAX_HEADER + 1, false)] {
+                let message = format!("docs: {}\n", character.repeat(length - 6));
+                assert_eq!(problem(&message).is_none(), passes, "{name} {length}");
+                let hook = hook_passes(&format!("{name}-{length}"), &message);
+                assert_eq!(hook, passes, "hook: {name} {length}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_line_follows_the_header_as_in_the_hook() {
+        let scissors = format!("docs: x\n\n{SCISSORS}\ndiff --git a/x b/x\n");
+        let cut = format!("docs: x\n{SCISSORS}\ndiff --git a/x b/x\n");
+        for (name, message) in [
+            ("no-body", "docs: x\n"),
+            ("no-line-end", "docs: x"),
+            ("body", "docs: x\n\nBody.\n"),
+            ("white-space", "docs: x\n \t\nBody.\n"),
+            ("carriage-returns", "docs: x\r\n\r\nBody.\r\n"),
+            ("comment", "docs: x\n# comment\n\nBody.\n"),
+            ("scissors", scissors.as_str()),
+            ("scissors-only", cut.as_str()),
+            ("merge", "Merge branch 'main' into topic\nConflicts: a\n"),
+            ("revert", "Revert \"feat: x\"\nThis reverts a commit.\n"),
+            ("fixup", "fixup! docs: x\nBody.\n"),
+        ] {
+            assert_eq!(problem(message), None, "{name}");
+            assert!(hook_passes(name, message), "hook: {name}");
+        }
+        for (name, message) in [
+            ("body-at-once", "docs: x\nBody.\n"),
+            ("body-at-once-no-line-end", "docs: x\nBody."),
+            ("carriage-return-at-once", "docs: x\r\nBody.\r\n"),
+            ("comment-between", "docs: x\n# comment\nBody.\n"),
+            ("indented-hash", "docs: x\n  # not a comment\n"),
+            ("no-break-space", "docs: x\n\u{a0}\nBody.\n"),
+        ] {
+            let found = problem(message).unwrap_or_default();
+            assert!(found.contains("is not blank"), "{name}: {found}");
+            assert!(!hook_passes(name, message), "hook: {name}");
+        }
     }
 
     #[test]

@@ -7,7 +7,19 @@ if [ "$#" -ne 1 ] || [ ! -r "$1" ]; then
   exit 1
 fi
 
-header=$(sed -n '/^#/d; /^[[:space:]]*$/d; p; q' "$1")
+# Git counts only ASCII white space as blank, so read the message as bytes.
+LC_ALL=C
+export LC_ALL
+
+# The message as Git keeps it when it strips comments: without the comment
+# lines, and without the scissors line that `git commit -v` writes above the
+# diff and everything below it.
+message=$(sed -e '/^# ------------------------ >8 ------------------------$/,$d' -e '/^#/d' "$1")
+
+# The header is the first line that is not blank. Git reads the whole first
+# paragraph as the subject, so the line after the header must be blank.
+header=$(printf '%s\n' "$message" | sed -n '/^[[:space:]]*$/d; p; q')
+next=$(printf '%s\n' "$message" | sed -n '/^[[:space:]]*$/d; n; p; q')
 
 case "$header" in
   "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
@@ -34,7 +46,24 @@ EOF
   exit 1
 fi
 
-if [ "${#header}" -gt 72 ]; then
-  printf 'commit-msg: header is %s characters; keep it at most 72.\n' "${#header}" >&2
+# Count characters, not bytes: without the continuation bytes of UTF-8, the
+# bytes of the header are its characters in any shell and locale, as the
+# commits step of `cargo xtask check` counts them.
+length=$(printf '%s' "$header" | tr -d '\200-\277' | wc -c | tr -d ' ')
+if [ "$length" -gt 72 ]; then
+  printf 'commit-msg: header is %s characters; keep it at most 72.\n' "$length" >&2
+  exit 1
+fi
+
+if printf '%s\n' "$next" | grep -q '[^[:space:]]'; then
+  cat >&2 <<EOF
+commit-msg: the line after the header is not blank.
+
+  Got:      $header
+            $next
+
+  Git reads the whole first paragraph as the subject. Leave a blank line
+  between the header and the body.
+EOF
   exit 1
 fi

@@ -1386,12 +1386,15 @@ firmware.bootloader = {{ hash = "1accd665", date = "2026/09/25" }}
         assert_eq!(cold_boot(&[check(O::Fault), check(O::Fail)]), V::BenchFault);
         let boot = |verdict: &V| ColdBootRecord {
             index: 0,
+            boot_method: "network".into(),
             events: Vec::new(),
             serial: Serial {
                 length: 0,
                 bytes_base64: Base64::default(),
                 index: Vec::new(),
             },
+            display: None,
+            measurements: Vec::new(),
             observations: Observations::default(),
             checks: Vec::new(),
             verdict: *verdict,

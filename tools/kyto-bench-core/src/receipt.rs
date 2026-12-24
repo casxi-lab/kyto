@@ -1120,6 +1120,7 @@ impl std::error::Error for ReceiptError {}
 pub(crate) mod tests {
     use super::*;
     use crate::board::{Board, RASPBERRY_PI_5};
+    use crate::capability;
     use crate::instance::Instance;
     use crate::observe::{self, ColdBootInputs};
 

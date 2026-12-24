@@ -87,12 +87,9 @@ impl<'de> Deserialize<'de> for Brightness {
                 "not pairs of lowercase hexadecimal digits",
             ));
         }
-        let pairs = text.as_bytes().chunks_exact(2);
-        let byte = |pair: &[u8]| {
-            pair.iter()
-                .fold(0, |byte, digit| (byte << 4) | nibble(*digit))
-        };
-        Ok(Self(pairs.map(byte).collect()))
+        let (pairs, _) = text.as_bytes().as_chunks::<2>();
+        let byte = |[high, low]: &[u8; 2]| (nibble(*high) << 4) | nibble(*low);
+        Ok(Self(pairs.iter().map(byte).collect()))
     }
 }
 
@@ -123,8 +120,12 @@ impl Comparison {
             } => {
                 let picture = picture.unwrap_or_default();
                 let far = |(one, other): (&u8, &u8)| one.abs_diff(*other) > *max_channel_difference;
-                let pixels = bytes.chunks_exact(3).zip(picture.chunks_exact(3));
-                let differ = pixels.filter(|(one, other)| one.iter().zip(*other).any(far));
+                let (pixels, _) = bytes.as_chunks::<3>();
+                let (expected, _) = picture.as_chunks::<3>();
+                let differ = pixels
+                    .iter()
+                    .zip(expected)
+                    .filter(|(one, other)| one.iter().zip(*other).any(far));
                 outliers = Some(differ.count() as u64);
             }
         }

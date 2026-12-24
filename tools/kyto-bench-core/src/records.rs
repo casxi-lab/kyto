@@ -4,6 +4,8 @@
 //! the rules that a reader checks of them. [`strip`] takes the new keys out
 //! again, for a receipt of version 1.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -206,10 +208,9 @@ pub(crate) fn check_bench(
         DeviceRole::Role(role) => role as usize,
         DeviceRole::Instrument(_) => Role::ALL.len(),
     };
-    let names: Vec<_> = devices
-        .iter()
-        .filter_map(|device| device.name.as_ref())
-        .collect();
+    let given = devices.iter().filter_map(|device| device.name.as_ref());
+    let names: BTreeSet<_> = given.clone().collect();
+    let distinct = names.len() == given.count();
     let instrument = |device: &DeviceRecord| matches!(device.role, DeviceRole::Instrument(_));
     let confirmation = Role::PowerConfirmation.name();
     let named = |device: &DeviceRecord| match &device.name {
@@ -219,10 +220,6 @@ pub(crate) fn check_bench(
     let ordered = devices.windows(2).all(|pair| {
         place(&pair[0]) < place(&pair[1]) || (instrument(&pair[0]) && instrument(&pair[1]))
     });
-    let distinct = names
-        .iter()
-        .enumerate()
-        .all(|(at, name)| !names[..at].contains(name));
     let has = |role| has_role(devices, role);
     let texts = |device: &DeviceRecord| {
         let version = device.firmware.as_ref().map(|firmware| &firmware.version);
@@ -327,20 +324,20 @@ pub fn stretch<'a>(
     events: &[Event],
     line: impl Fn(&str, u64) -> Option<&'a MarkerSeen>,
 ) -> (Option<u64>, Option<u64>) {
-    let at = |is: fn(&Event) -> bool| {
-        let event = events.iter().find(|event| is(event));
-        event.map(|event| event.at_ns)
+    let find = |is: fn(&Event) -> bool| events.iter().find(|event| is(event));
+    let (from, after) = match &measure.from {
+        None => {
+            let on = find(|event| command(event) == Some(Command::On));
+            (on.map(|on| on.at_ns), on.map_or(0, |on| on.received))
+        }
+        Some(name) => {
+            let first = line(name, 0);
+            let after = first.map_or(0, |first| first.line.saturating_add(1));
+            (first.map(|first| first.at_ns), after)
+        }
     };
-    let first = measure.from.as_ref().map(|name| line(name, 0));
-    let from = match first {
-        None => at(|event| command(event) == Some(Command::On)),
-        Some(first) => first.map(|first| first.at_ns),
-    };
-    let after = first
-        .flatten()
-        .map_or(0, |first| first.line.saturating_add(1));
     let to = from.and_then(|_| match &measure.to {
-        None => at(|event| matches!(event.event, EventKind::End { .. })),
+        None => find(|event| matches!(event.event, EventKind::End { .. })).map(|end| end.at_ns),
         Some(name) => line(name, after).map(|line| line.at_ns),
     });
     (from, to)
@@ -461,12 +458,23 @@ mod tests {
             let mut markers = markers.iter();
             markers.find(|marker| marker.name == name && marker.line >= from)
         };
-        let bounds = |planned: &Measure| stretch(planned, &[], first);
+        let on = Event {
+            at_ns: 2,
+            received: 8,
+            event: EventKind::Power {
+                command: Command::On,
+                relay: None,
+            },
+        };
+        let bounds = |planned: &Measure| stretch(planned, std::slice::from_ref(&on), first);
         assert_eq!(bounds(&planned), (Some(2), Some(4)));
         planned.to = planned.from.clone();
         assert_eq!(bounds(&planned), (Some(2), Some(3)));
         planned.from = Some("record".into());
         assert_eq!(bounds(&planned), (None, None));
+        // From the power on, a line that came before it is not the end.
+        (planned.from, planned.to) = (None, Some("halted".into()));
+        assert_eq!(bounds(&planned), (Some(2), Some(4)));
     }
 
     #[test]

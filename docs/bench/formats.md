@@ -2611,10 +2611,10 @@ report was taken does not serve the role `input`.
 
 A report that was not taken is a failure of the board only when the injector
 had its keyboard connected, has not started again since and reported no fault
-of its own; else it is a fault of the bench. It is no sample of a latency. So
-is one that the injector calls taken with a time outside its
-`taken_within_ms`: it was not taken in time. One that it calls taken while its
-`usb` is `"detached"` is a fault of the bench too, since both cannot be so.
+of its own; else it is a fault of the bench. It is no sample of a latency. A
+report that the injector calls taken at a time outside its `taken_within_ms`
+was not taken in time. One that it calls taken while its `usb` is `"detached"`
+was not taken either, and is a fault of the bench, since both cannot be so.
 
 #### The display in a receipt
 
@@ -2758,7 +2758,7 @@ role `input` and without a signal that the tool sets:
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or did before it [could](#steps-of-version-2), or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports, and its release does not come before `hold_ms` have passed since its press was sent. It is a fault when a report has the `taken` `"unknown"` or the `usb` `"detached"`: the injector failed, could not tell, as after a bus reset, or did not have its keyboard connected |
 | `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, or did before it [could](#steps-of-version-2), it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, where one at the time of `before` counts when it is the last of that time and one at the time of `match` does not, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
-| `step.latency` | after the `step.region` of the step | the index of the step | fail, or fault | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not. It is a fault when `max_ns` is above the limit and `min_ns` is not, the numbers of `before` and `match` do not follow each other, and no `display_signal` event with `"lost"` is between them |
+| `step.latency` | after the `step.region` of the step | the index of the step | fail, or fault | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not. It is a fault when `max_ns` is above the limit and `min_ns` is not, the numbers of `before` and `match` do not follow each other, and no `display_signal` event with `"lost"` is between them, as `step.region` counts it |
 | `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
 
 On a bench with the role `input`, the checks of the first entry have
@@ -2810,10 +2810,16 @@ Beyond the rules of version 1, reading a receipt of version 2 checks that
   boot without a `display_signal` event with `"locked"`.
 
 What a receipt gives back as it was recorded can still be wrong in ways that
-reading does not find: that the last look holds pixels where it must, that a
-stretch of frames ends where the signal was lost, how many periods a
-measurement without an end has, that its values agree with `saturated`, and
-the `reason` of an `end`, of which the checks read the three limits alone.
+reading does not find. It does not check
+
+- that the last look holds pixels where it must, or that a stretch of frames
+  ends where the signal was lost;
+- that a report that was not taken has no `injector_ns`, or that a
+  `log_request` was sent only once the step before it was done;
+- that no output came after the `end` event, or the `reason` of that event, of
+  which the checks read the three limits alone;
+- how many periods a measurement without an end has, or that its values agree
+  with `saturated`.
 
 [Re-deriving](#re-deriving-verdicts) makes `observations`, the checks and the
 verdicts again, those of the new keys from the events, the console output,

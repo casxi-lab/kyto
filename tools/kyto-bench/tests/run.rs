@@ -939,6 +939,8 @@ fn rejudging_a_written_receipt_gives_the_recorded_verdicts() {
     // each kind of result.
     let pass = run_example("rejudge-pass", &TestEnv::example());
     assert_eq!(pass.receipt().verdict, Some(Verdict::Pass));
+    // A run writes version 2, also for documents of version 1.
+    assert_eq!(pass.receipt().format_version, 2);
     // The second cold boot of the first entry does not show its end marker.
     let fail = run_example("rejudge-fail", &TestEnv::new(script(Some(2), STATS)));
     assert_eq!(fail.status, cli::FAIL);

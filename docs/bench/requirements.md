@@ -266,9 +266,10 @@ bench fault was given the events or cold boots of that entry fails.
 is whole.** `step.taken` does not pass for an `inject` step that did not
 start, or did before it could, or has a report that was not sent, or not taken
 within `taken_within_ms`, or that released a held key before its `hold_ms` had
-passed. It is a failure of the board only when the injector was connected and
-said that the board did not take the report; when the injector failed, could
-not tell or was not connected, it is a fault of the bench.
+passed. A report that was not taken is a failure of the board only when the
+injector was connected and said that the board did not take it; when the
+injector failed, could not tell or was not connected, it is a fault of the
+bench.
 `system_log.incomplete` fails when the last line of a copy of the record did
 not come in time, or when a key was pressed after the last request.
 

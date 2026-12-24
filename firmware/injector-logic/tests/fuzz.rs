@@ -164,7 +164,11 @@ impl Model {
                     assert!(self.pull_up);
                     assert_eq!(self.buffer, None, "a report is still in the buffer");
                     self.buffer = Some((ticket, report));
-                    if let Input::Command(sequence, Command::Keys { .. }) = input {
+                    // Else it is the one without keys, which may also come with a
+                    // command that is refused.
+                    if let Input::Command(sequence, Command::Keys { .. }) = input
+                        && self.injector.state(self.now).session != 0
+                    {
                         self.open.insert(sequence, ticket);
                         self.signs.push(self.now);
                     } else {

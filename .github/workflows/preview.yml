@@ -1,5 +1,5 @@
-# Only on this trial branch: pictures of the trial board from KiCad's pinned
-# container image.
+# Only on this trial branch: the trial board, filled and saved three times by
+# KiCad's pinned container image.
 name: preview
 
 on:
@@ -19,21 +19,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Export the pictures
+      - name: Fill the zones and save the board three times
         run: |
           set -u
           image=kicad/kicad@sha256:84c0217c45469c2b4498aae97e927d784b0325c1b31c3f17a59a0a20417c5372
           docker pull --quiet "$image"
           mkdir -p out && cp -R electrical/trial-board out/board && chmod -R a+rwX out
           run() { docker run --rm --network none --volume "$PWD/out:/work" --workdir /work/board "$image" kicad-cli "$@"; echo "status $?"; }
-          run sch export svg --no-background-color --output /work/schematic trial-board.kicad_sch
-          for layers in F.Cu,Edge.Cuts B.Cu,Edge.Cuts In1.Cu,Edge.Cuts In2.Cu,Edge.Cuts F.Cu,F.Mask,F.SilkS,F.CrtYd,Edge.Cuts; do
-            run pcb export svg --mode-single --check-zones --page-size-mode 2 --exclude-drawing-sheet --layers "$layers" --output "/work/$(echo "$layers" | tr ',.' '--').svg" trial-board.kicad_pcb
+          for pass in 1 2 3; do
+            run pcb drc --schematic-parity --refill-zones --save-board --format json --output "/work/drc-$pass.json" trial-board.kicad_pcb
+            cp out/board/trial-board.kicad_pcb "out/filled-$pass.kicad_pcb"
           done
-          run pcb render --side top --output /work/top.png trial-board.kicad_pcb
-          run pcb render --side bottom --output /work/bottom.png trial-board.kicad_pcb
 
-      - name: Upload the pictures
+      - name: Upload the boards
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

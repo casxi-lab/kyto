@@ -163,9 +163,10 @@ and the rules below apply from the first one.
 
 The `files` step of the check accepts only these kinds of file there: KiCad's
 sources and library tables, Python programs, Markdown, SVG, CSV and TOML. It
-refuses images other than SVG, PDF files, archives and exports in the whole
-repository. A new directory at the root of the repository, or a new kind of
-design file, is added to `xtask/src/files.rs` by the change that needs it.
+refuses submodules, images other than SVG, PDF files, archives and exports in
+the whole repository, and every file outside `tools/` that is not UTF-8 text.
+A new directory at the root of the repository, or a new kind of design file,
+is added to `xtask/src/files.rs` by the change that needs it.
 
 - **Tool versions.** Each tool is pinned to one exact version, and
   [`xtask/design-tools.toml`](xtask/design-tools.toml) registers that version
@@ -193,7 +194,7 @@ design file, is added to `xtask/src/files.rs` by the change that needs it.
   relative to the project, as `${KIPRJMOD}/../lib/...`, or through the variable
   of one of KiCad's own libraries, such as
   `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. No KiCad file names a path on
-  one machine or has another file embedded in it.
+  one machine or has another file or an image embedded in it.
 - **Models.** Each part (for example the enclosure, the keycaps or a bracket)
   is a build123d model: a Python program (`.py`) that builds the part and its
   assembly. Sources and models are the only design files that are edited by
@@ -229,10 +230,12 @@ design file, is added to `xtask/src/files.rs` by the change that needs it.
   are attached to the release, and the repository keeps a list of them with
   their file names, sizes, SHA-256 digests and the commit and tool versions
   they were generated with. No large-file extension is used. Until the first
-  revision is released, the `files` step refuses every such output; the change
-  that releases it fixes where they are kept. Design sources and models are
-  always committed. Creating a release, and ordering boards, parts or prints,
-  are separate authorized actions.
+  revision is released, none of these outputs is committed; the change that
+  releases it fixes where they are kept. The `files` step refuses the Gerber,
+  drill, STEP and print files by their extensions; a bill of materials and a
+  placement file are CSV files, which it cannot tell from other tables. Design
+  sources and models are always committed. Creating a release, and ordering
+  boards, parts or prints, are separate authorized actions.
 - **Third-party models.** Reference models from other makers, such as the
   STEP model of the compute module, are listed in
   [`mechanical/third-party-models.toml`](mechanical/third-party-models.toml)

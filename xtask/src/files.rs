@@ -5,18 +5,24 @@
 //!
 //! 1. **Directories.** A tracked entry lies at the root or below one of
 //!    [`DIRECTORIES`]; the license of a file follows from its directory, so a
-//!    new directory is added there on purpose. The [`DESIGN`] directories hold
-//!    the design files, each module or part in a directory of its own, and only
-//!    regular files. KiCad files lie nowhere else.
+//!    new directory is added there on purpose. No entry is a submodule, and
+//!    none at the root is a symbolic link: both could bring in a directory
+//!    that is not in the list. The [`DESIGN`] directories hold the design
+//!    files, in directories below them, and only regular files. KiCad files
+//!    lie nowhere else.
 //! 2. **Kinds.** Files that a design tool keeps for itself, exports, images,
-//!    PDF files and archives are not tracked. A design directory holds only
-//!    the kinds in [`SOURCES`].
+//!    PDF files and archives are not tracked, by their extension. A design
+//!    directory holds only the kinds in [`SOURCES`]. A file outside [`TOOLS`]
+//!    is UTF-8 text, so that a kind without a rule of its own does not pass
+//!    either.
 //! 3. **Size.** A file holds at most [`MAX_SIZE`] bytes.
 //! 4. **Paths.** A library table names a library in the repository, relative
 //!    to the project as `${KIPRJMOD}/...`, or one of KiCad's own libraries
 //!    through the variable of its container image. A footprint names its 3D
-//!    model in the same two ways. No string of a KiCad file is a path on one
-//!    machine, and no KiCad file has another file embedded in it.
+//!    model in the same two ways. A file of a sheet or of a simulation model is
+//!    named relative to the file that names it. No string of a KiCad file is a
+//!    path on one machine, and no KiCad file has another file or an image
+//!    embedded in it.
 //! 5. **Third-party models.** A model from another maker is tracked only when
 //!    [`REGISTER`] lists it with its digest and a license that was checked.
 //!    While the license is [`UNCHECKED`], the register holds only where the
@@ -51,6 +57,10 @@ pub const DIRECTORIES: [&str; 10] = [
 /// The directories of the design files.
 pub const DESIGN: [&str; 4] = ["bench", "electrical", "mechanical", "mockups"];
 
+/// The directory of the programs, whose recordings and boot images are not
+/// text.
+const TOOLS: &str = "tools/";
+
 /// The kinds of file, by extension, that a design directory holds, besides the
 /// library tables: KiCad's sources, models in Python, text, tables and
 /// drawings.
@@ -73,15 +83,23 @@ const SOURCES: [&str; 12] = [
 const LIBRARY_TABLES: [&str; 2] = ["fp-lib-table", "sym-lib-table"];
 
 /// The kinds of 3D model, tracked only as rule 5 allows.
-const MODELS: [&str; 8] = ["3mf", "brep", "iges", "igs", "step", "stl", "stp", "wrl"];
+const MODELS: [&str; 14] = [
+    "3mf", "amf", "brep", "glb", "gltf", "iges", "igs", "obj", "ply", "step", "stl", "stp", "stpz",
+    "wrl",
+];
 
 /// The kinds of manufacturing output that nothing else in the repository uses.
-const OUTPUTS: [&str; 3] = ["drl", "gbr", "gbrjob"];
+/// KiCad gives Gerber files the extension of their layer unless it is told
+/// otherwise; [`is_inner_layer`] knows those of the inner layers.
+const OUTPUTS: [&str; 18] = [
+    "d356", "drl", "dxf", "gba", "gbl", "gbo", "gbp", "gbr", "gbrjob", "gbs", "gcode", "gko",
+    "gm1", "gta", "gtl", "gto", "gtp", "gts",
+];
 
 /// The kinds of file whose content a text search cannot read.
-const OPAQUE: [&str; 17] = [
-    "7z", "bmp", "gif", "gz", "heic", "heif", "jpeg", "jpg", "pdf", "png", "tar", "tif", "tiff",
-    "webp", "xz", "zip", "zst",
+const OPAQUE: [&str; 25] = [
+    "7z", "avif", "bmp", "bz2", "dng", "gif", "gz", "heic", "heif", "ico", "jpeg", "jpg", "pdf",
+    "png", "psd", "rar", "svgz", "tar", "tgz", "tif", "tiff", "webp", "xz", "zip", "zst",
 ];
 
 /// The largest tracked file, in bytes.
@@ -96,9 +114,27 @@ pub const UNCHECKED: &str = "unchecked";
 /// The directories at the root of a file system below which the files of one
 /// machine lie. A path that starts with any other name after its first `/`
 /// may be the name of a net or a sheet.
-const LOCAL_ROOTS: [&str; 10] = [
-    "Users", "Volumes", "home", "media", "mnt", "opt", "private", "root", "tmp", "var",
+const LOCAL_ROOTS: [&str; 15] = [
+    "Applications",
+    "Library",
+    "Users",
+    "Volumes",
+    "etc",
+    "home",
+    "media",
+    "mnt",
+    "opt",
+    "private",
+    "root",
+    "srv",
+    "tmp",
+    "usr",
+    "var",
 ];
+
+/// What else a path on one machine starts with: a file address, a home
+/// directory or a network share.
+const LOCAL_STARTS: [&str; 4] = ["file:", "~/", "${HOME}", "\\\\"];
 
 /// The files step. The number of files and the largest one become facts.
 pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
@@ -128,7 +164,7 @@ pub fn check(tree: &Tree) -> Vec<String> {
     for (path, entry) in tree.entries() {
         let found = [
             directory_problem(path, entry),
-            kind_problem(path, &models),
+            kind_problem(path, &models).or_else(|| text_problem(path, entry, &models)),
             size_problem(entry),
         ];
         problems.extend(
@@ -139,11 +175,9 @@ pub fn check(tree: &Tree) -> Vec<String> {
         );
         if let Entry::File(bytes) = entry
             && is_kicad(path)
+            && let Ok(text) = std::str::from_utf8(bytes)
         {
-            match std::str::from_utf8(bytes) {
-                Ok(text) => check_kicad_file(tree, path, text, &mut problems),
-                Err(_) => problems.push(format!("{path}: is not UTF-8")),
-            }
+            check_kicad_file(tree, path, text, &mut problems);
         }
     }
     problems
@@ -183,10 +217,17 @@ fn directory_problem(path: &str, entry: &Entry) -> Option<String> {
             "`{first}` is not a directory of this repository; xtask/src/files.rs lists them"
         ));
     }
-    // A link or a submodule at the root may stand for a directory.
-    let regular = matches!(entry, Entry::File(_));
-    if !regular && (in_design(path) || DESIGN.contains(&first)) {
-        return Some("is not a regular file; a design directory holds only those".to_string());
+    match entry {
+        Entry::Submodule => {
+            return Some("is a submodule; this repository holds its files itself".to_string());
+        }
+        Entry::Symlink if !below => {
+            return Some("is a symbolic link at the root, where it may stand for a directory that xtask/src/files.rs does not list".to_string());
+        }
+        Entry::Symlink if DESIGN.contains(&first) => {
+            return Some("is not a regular file; a design directory holds only those".to_string());
+        }
+        Entry::Symlink | Entry::File(_) => {}
     }
     if in_design(path) {
         let alone = parts.next().is_none();
@@ -218,7 +259,7 @@ fn kind_problem(path: &str, models: &BTreeSet<String>) -> Option<String> {
             format!("is a 3D model that {REGISTER} does not list as a file with a checked license; exports are not tracked")
         });
     }
-    if is(&OUTPUTS) {
+    if is(&OUTPUTS) || kind.as_deref().is_some_and(is_inner_layer) {
         return Some("is an output generated from a source, which is not tracked".to_string());
     }
     if is(&OPAQUE) {
@@ -233,6 +274,23 @@ fn kind_problem(path: &str, models: &BTreeSet<String>) -> Option<String> {
         .any(|source| path.ends_with(&format!(".{source}")))
         || LIBRARY_TABLES.contains(&file_name(path));
     (in_design(path) && !source).then(|| "is not a kind of design file".to_string())
+}
+
+/// Whether `kind` is the extension that KiCad gives the Gerber file of an inner
+/// layer: `g` and the number of the layer.
+fn is_inner_layer(kind: &str) -> bool {
+    kind.strip_prefix('g')
+        .is_some_and(|number| number.parse::<u8>().is_ok())
+}
+
+/// The part of rule 2 that reads the content.
+fn text_problem(path: &str, entry: &Entry, models: &BTreeSet<String>) -> Option<String> {
+    let Entry::File(bytes) = entry else {
+        return None;
+    };
+    let text = path.starts_with(TOOLS) || models.contains(path);
+    (!text && std::str::from_utf8(bytes).is_err())
+        .then(|| format!("is not UTF-8 text; only `{TOOLS}` holds other files"))
 }
 
 /// Rule 3.
@@ -308,9 +366,12 @@ fn node_problem(tree: &Tree, path: &str, node: &Node) -> Option<String> {
         "embedded_files" if node.items().iter().any(|item| item.name() == Some("file")) => {
             Some("has another file embedded in it".to_string())
         }
-        "outputdirectory" | "sheetfile" => relative_problem(argument?),
-        "property" if argument == Some("Sheetfile") => {
-            relative_problem(node.items().get(2)?.text()?)
+        "image" if node.items().iter().any(|item| item.name() == Some("data")) => {
+            Some("has an image embedded in it".to_string())
+        }
+        "outputdirectory" | "sheetfile" => relative_problem(path, argument?),
+        "property" if matches!(argument, Some("Sheetfile" | "Sim.Library")) => {
+            relative_problem(path, node.items().get(2)?.text()?)
         }
         _ => None,
     }
@@ -324,7 +385,7 @@ fn is_local(text: &str) -> bool {
         .strip_prefix('/')
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(first, _)| LOCAL_ROOTS.contains(&first));
-    drive || below_root || text.starts_with("file:") || text.starts_with("~/")
+    drive || below_root || LOCAL_STARTS.iter().any(|start| text.starts_with(start))
 }
 
 /// Whether `text`, read as a path, does not start from the project.
@@ -332,8 +393,14 @@ fn is_absolute(text: &str) -> bool {
     is_local(text) || text.starts_with(['/', '\\'])
 }
 
-fn relative_problem(target: &str) -> Option<String> {
-    is_absolute(target).then(|| format!("names a path that is not relative: `{target}`"))
+/// What is wrong with the path `target`, relative to the file at `path`.
+fn relative_problem(path: &str, target: &str) -> Option<String> {
+    if is_absolute(target) {
+        return Some(format!("names a path that is not relative: `{target}`"));
+    }
+    repo::join(repo::parent(path), target)
+        .is_none()
+        .then(|| format!("names a path outside the repository: `{target}`"))
 }
 
 /// The rest of `target` after the variable `name`, when it stays below the
@@ -453,7 +520,7 @@ fn register_file(tree: &Tree, entry: &Table) -> Result<Option<String>, String> {
     if !is_sha256(&fields.required("sha256")?) {
         return Err("`sha256` is not a SHA-256 digest".to_string());
     }
-    if fields.required("license")? == UNCHECKED {
+    if fields.required("license")?.eq_ignore_ascii_case(UNCHECKED) {
         return match fields.finish() {
             Ok(()) => Ok(None),
             Err(problem) => Err(format!(
@@ -510,7 +577,7 @@ mod tests {
         let symbols = "(sym_lib_table\n  (version 7)\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.kicad_sym\") (options \"\") (descr \"\"))\n  (lib (name \"Device\") (type \"KiCad\") (uri \"${KICAD10_SYMBOL_DIR}/Device.kicad_sym\") (options \"\") (descr \"\"))\n)\n";
         let footprints = "(fp_lib_table\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.pretty\") (options \"\") (descr \"\"))\n  (lib (name \"Resistor_SMD\") (type \"KiCad\") (uri \"${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty\") (options \"\") (descr \"\"))\n)\n";
         let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"\")))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/KEY_ROW\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part.step\"))\n)\n";
-        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"out/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/USB_*\"}]}}";
+        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/USB_*\"}]}}";
         assert_eq!(
             problems(&[
                 ("README.md", ""),
@@ -521,7 +588,7 @@ mod tests {
                 ("electrical/board/board.kicad_pro", project),
                 (
                     "electrical/board/board.kicad_sch",
-                    "(kicad_sch (property \"Datasheet\" \"https://example.org/home/x\") (property \"Sheetfile\" \"sub.kicad_sch\"))"
+                    "(kicad_sch (property \"Datasheet\" \"https://example.org/home/x\") (property \"Sheetfile\" \"sub.kicad_sch\") (property \"Sim.Library\" \"${KICAD10_SYMBOL_DIR}/Simulation_SPICE.sp\"))"
                 ),
                 ("electrical/board/fp-lib-table", footprints),
                 ("electrical/board/sym-lib-table", symbols),
@@ -590,17 +657,26 @@ mod tests {
     }
 
     #[test]
-    fn a_design_directory_holds_only_regular_files() {
-        for (path, entry) in [
-            ("electrical", Entry::Symlink),
-            ("electrical/lib", Entry::Submodule),
-            ("mechanical/shared/part.py", Entry::Symlink),
+    fn rejects_an_entry_that_may_stand_for_another_directory() {
+        for (path, entry, problem) in [
+            ("libs", Entry::Submodule, "is a submodule"),
+            ("docs/vendor", Entry::Submodule, "is a submodule"),
+            ("electrical/lib", Entry::Submodule, "is a submodule"),
+            ("hardware", Entry::Symlink, "is a symbolic link at the root"),
+            (
+                "electrical",
+                Entry::Symlink,
+                "is a symbolic link at the root",
+            ),
+            (
+                "mechanical/shared/part.py",
+                Entry::Symlink,
+                "is not a regular file",
+            ),
         ] {
             let found = check(&Tree::default().with(path, entry));
             assert!(
-                found
-                    .iter()
-                    .any(|problem| problem.contains("is not a regular file")),
+                found.iter().any(|found| found.contains(problem)),
                 "{path}: {found:?}"
             );
         }
@@ -627,19 +703,26 @@ mod tests {
             "mechanical/shared/tray/tray.STL",
             "mechanical/shared/tray/tray.3mf",
             "docs/part.stp",
+            "docs/board.glb",
         ] {
             assert_one(path, "", "is a 3D model that");
         }
-        assert_one(
+        for path in [
             "electrical/board/board-F_Cu.gbr",
-            "",
-            "is an output generated from a source",
-        );
+            "docs/board-F_Cu.gtl",
+            "docs/board-In1_Cu.g1",
+            "docs/board-Edge_Cuts.gm1",
+            "tools/outline.dxf",
+        ] {
+            assert_one(path, "", "is an output generated from a source");
+        }
         for path in [
             "docs/photo.jpg",
             "mockups/landscape/a/a.png",
             "docs/a.pdf",
+            "docs/photo.avif",
             "tools/a.zip",
+            "tools/a.tgz",
         ] {
             assert_one(path, "", "which a text search cannot read");
         }
@@ -650,6 +733,22 @@ mod tests {
         ] {
             assert_one(path, "", "is not a kind of design file");
         }
+    }
+
+    #[test]
+    fn only_the_tools_hold_a_file_that_is_not_text() {
+        let bytes = || Entry::File(b"\x89\xff".to_vec());
+        for path in ["docs/photo.raw", "xtask/data.bin", "photo"] {
+            let found = check(&Tree::default().with(path, bytes()));
+            assert_eq!(
+                found,
+                [format!(
+                    "{path}: is not UTF-8 text; only `tools/` holds other files"
+                )]
+            );
+        }
+        let recording = Tree::default().with("tools/recording.bin", bytes());
+        assert_eq!(check(&recording), Vec::<String>::new());
     }
 
     // Rule 3.
@@ -747,18 +846,58 @@ mod tests {
             ),
             (
                 "electrical/board/board.kicad_pcb",
-                "(kicad_pcb (setup (pcbplotparams (outputdirectory \"/srv/out\"))))",
-                "names a path that is not relative: `/srv/out`",
+                "(kicad_pcb (setup (pcbplotparams (outputdirectory \"/out/plots\"))))",
+                "names a path that is not relative: `/out/plots`",
             ),
             (
                 "electrical/board/board.kicad_sch",
-                "(kicad_sch (sheet (property \"Sheetfile\" \"/srv/sub.kicad_sch\")))",
-                "names a path that is not relative: `/srv/sub.kicad_sch`",
+                "(kicad_sch (sheet (property \"Sheetfile\" \"/sheets/sub.kicad_sch\")))",
+                "names a path that is not relative: `/sheets/sub.kicad_sch`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (sheet (property \"Sheetfile\" \"../../../sub.kicad_sch\")))",
+                "names a path outside the repository: `../../../sub.kicad_sch`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (property \"Sim.Library\" \"/models/a.lib\"))",
+                "names a path that is not relative: `/models/a.lib`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (property \"Datasheet\" \"\\\\\\\\server\\\\a.pdf\"))",
+                "names a path on one machine: `\\\\server\\a.pdf`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (property \"Datasheet\" \"file:///a.pdf\"))",
+                "names a path on one machine: `file:///a.pdf`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (property \"Datasheet\" \"~/a.pdf\"))",
+                "names a path on one machine: `~/a.pdf`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (property \"Datasheet\" \"${HOME}/a.pdf\"))",
+                "names a path on one machine: `${HOME}/a.pdf`",
+            ),
+            (
+                "electrical/board/board.kicad_sch",
+                "(kicad_sch (image (at 1 1) (data \"iVBORw0KGgo=\")))",
+                "has an image embedded in it",
             ),
             (
                 "electrical/board/board.kicad_pro",
-                "{\"pcbnew\": {\"last_paths\": {\"step\": \"/srv/board.step\"}}}",
-                "names a path on one machine: `/srv/board.step`",
+                "{\"pcbnew\": {\"last_paths\": {\"step\": \"/out/board.step\"}}}",
+                "names a path on one machine: `/out/board.step`",
+            ),
+            (
+                "electrical/board/board.kicad_pro",
+                "{\"pcbnew\": {\"last_paths\": {\"step\": \"\\\\board.step\"}}}",
+                "names a path on one machine: `\\board.step`",
             ),
             (
                 "electrical/board/board.kicad_pro",
@@ -785,7 +924,8 @@ mod tests {
         assert_one("electrical/board/board.kicad_pro", "{", "is not valid JSON");
         let bytes = Entry::File(b"(kicad_pcb \"\xff\")".to_vec());
         let found = check(&Tree::default().with("electrical/board/board.kicad_pcb", bytes));
-        assert_eq!(found, ["electrical/board/board.kicad_pcb: is not UTF-8"]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("is not UTF-8 text"), "{found:?}");
     }
 
     // Rule 5.
@@ -819,7 +959,11 @@ mod tests {
             Vec::<String>::new()
         );
         // Without a copy, a license may be registered all the same.
-        for text in [register("MIT", SOURCE), register(UNCHECKED, "")] {
+        for text in [
+            register("MIT", SOURCE),
+            register(UNCHECKED, ""),
+            register("Unchecked", ""),
+        ] {
             assert_eq!(problems(&[(REGISTER, &text)]), Vec::<String>::new());
         }
     }

@@ -36,8 +36,10 @@ first one that fails:
    kind that belongs there and holds at most 10 MiB; the paths in KiCad files
    and the third-party models keep to the rules of the
    [design files](#design-files);
-4. `design-tools`: a workflow obtains a design tool, and the documentation
-   states its version, only as `xtask/design-tools.toml` registers it;
+4. `design-tools`: a workflow obtains a design tool, and `README.md`,
+   `AGENTS.md`, `docs/scope.md` and this page state its version, only as
+   `xtask/design-tools.toml` registers it; they name another release by its
+   series, such as `KiCad 9`;
 5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base

@@ -122,10 +122,11 @@ format: `format`, a fixed name, and `format_version`, an integer. Receipts
 and their public versions are JSON; the other documents are TOML. The tool
 reads these two keys first, so a document of another format or version is
 refused with its format and version named. This version of the tool reads
-and writes version 1 of each format, the only version so far, and a document
-is checked against exactly the version it declares. Until a bench keeps the
-first record of a run made with a version of a format, that version may
-still change; from then on, any change to the format gives it a new version.
+and writes version 1 of each format and no other; [version 2](#version-2) is
+a draft. A document is checked against exactly the version it declares. Until
+a bench keeps the first record of a run made with a version of a format, that
+version may still change; from then on, any change to the format gives it a
+new version.
 
 A run reads the run plan and the instance configuration once, into memory,
 and each source file of a payload once for each entry whose payload lists
@@ -1904,3 +1905,874 @@ plan. Re-deriving gives:
   an identity value;
 - the verdicts: the cold boot is `"PASS"`, the entry, which ran its one cold
   boot, `"PASS"`, and the run `"PASS"`.
+
+## Version 2
+
+**This section is a draft: the tool reads and writes version 1 only.** It
+describes version 2 of the six formats, which adds what a bench needs to
+press keys, look at the board's display, choose how a board boots and
+measure its supply. Everything that this page says of version 1 holds for
+version 2 too, unless this section says otherwise. Version 2 takes no key of
+version 1 away and changes the meaning of none.
+
+### Versions together
+
+- The tool reads versions 1 and 2 of every format and writes receipts and
+  public versions of version 2 only. It checks each document against exactly
+  the version that it declares: a document of version 1 with a key, or with a
+  word of a closed list, that only version 2 has is refused, and so is a
+  receipt of version 1 that holds a document of version 2.
+- The documents of one run can differ in version. A run plan, a board
+  description, an instance configuration and an identity record of version 1
+  go on working as they are, together or beside documents of version 2, and
+  their run writes a receipt of version 2, which records each of them in the
+  version that it has. Only an instance configuration of version 1 is tied:
+  it holds an identity record of version 1, and does not serve a board
+  description that lists [signals](#signals-of-the-board).
+- A receipt of version 1 is read, and its verdicts are
+  [derived again](#re-deriving-verdicts), by the rules of version 1.
+- **In TOML documents, each new table, and each new key of a table of version
+  1, can be left out**, unless its description says what requires it. Leaving
+  it out means what version 1 does, so a document of version 2 that uses no
+  new key means what the same document of version 1 means. Inside a new table
+  or a new item, a key is required unless its description says that it is
+  optional or what leaving it out means.
+- **In JSON documents, receipts and their public versions, every new key is
+  written, always.** A value that is absent is `null` and a list without
+  items is `[]`; a new key that is missing makes the receipt unreadable, as
+  any missing key does.
+- Every number is an integer. A float is refused, wherever it stands.
+- **Each format is fixed by itself.** A version of a format can change until a
+  bench keeps the first record of a run made with a document of that version;
+  any later change gives that format a new version, and no other format unless
+  it copies what changed, as a receipt copies tables of the instance
+  configuration. The first receipt of version 2 that a bench keeps thus fixes
+  the receipt and its public version, and of the other formats only those
+  whose documents of version 2 the run used. Capturing the screen of a product
+  with a camera will most likely need version 3 of some: its calibration
+  frames, its perspective and its exposure have no keys here.
+- **Version 2 adds no rule that refuses a run.** A document that breaks a
+  rule of this section, alone or together with the others, a picture that
+  cannot be read or has another size or SHA-256 than the plan gives, and a
+  name that nothing defines are input errors, found before anything is
+  powered. A device that fails after that is a `device_error`.
+
+Unless a key says otherwise, a new key that ends in `_ms` is 1 ms to one hour,
+and one that ends in `_ns` or `_error_micro` is 0 or more; `x` and `y` are 0
+or more, and a width, a height or a number of columns or rows is 1 to 65535;
+and the names of signals, boot methods, meters, pictures, regions and labels
+are [names](#common-rules), distinct in their list.
+
+### Capability names
+
+A bench has capabilities, and an entry of a run plan needs some. Neither is
+declared: both follow from other keys, as the table says. An entry that needs
+a capability that the bench lacks is an input error. Whoever sorts entries by
+the bench that they need can use the same names. This is version 1 of the
+list. A later version adds names; no version takes a name away or changes
+what one means, and a new version of the list is no new version of a format.
+
+| Name | What a bench with it can do | A bench has it when | An entry needs it when |
+| --- | --- | --- | --- |
+| `power_cycle` | Switch the board's supply off and on, and confirm each with readings of a device of its own | always | always |
+| `serial_console` | Record the board's serial console and send bytes to it | always | always |
+| `network_boot` | Serve the board a payload over TFTP | the board description has a boot method with the delivery `"tftp"` whose signals can all have the levels that it names | its boot method delivers over TFTP |
+| `usb_boot` | Hand a payload to a board that waits for one over USB | it has the role `usb_loader`, and the board description has a boot method with the delivery `"usb"` whose signals can all have the levels that it names | its boot method delivers over USB |
+| `key_input` | Press and release keys on the board as a USB keyboard, and tell whether and when the board took each report | it has the role `input` | it has an `inject` step |
+| `display_capture` | Capture the frames that the board shows on its display output | it has the role `capture` | it has an `expect_region` step |
+| `display_exact` | Capture them so that every pixel is bit for bit the one that the board sent | `lossless` of `[capture]` is `true` | such a step has the method `"exact"` |
+| `supply_measurement` | Measure the board's supply over a stretch of a cold boot | `[[meters]]` has an item | it has `measure` |
+
+A signal can have a level when the tool sets it or when the hand set it to
+that level. Whether a bench gives a signal the level that an entry needs
+beyond that is no capability; its [`board_state`](#levels-of-the-signals)
+says so.
+
+### Board descriptions of version 2
+
+A compute module on a carrier is one type of board, with one description that
+covers both; the same module on another type of carrier is another type of
+board. The description of the Raspberry Pi 5 needs none of the new keys and
+stays a document of version 1. A description of version 2 can have these keys
+besides those of version 1:
+
+| Key | Content |
+| --- | --- |
+| `[[signals]]` | The [signals of the board](#signals-of-the-board) that a bench sets or ties |
+| `[[boot_methods]]` | The [ways in which the board boots](#boot-methods) |
+| `set_signals` in `cold_boot.order` | A fifth step, once and anywhere before `power_on`: give every signal that the tool sets the level that the entry needs, in the order of `[[signals]]` |
+| `[identity.<field>]` for the [new identity fields](#identity-records-of-version-2) | The ways of reading them, as for the ten fields. A description lists a field with a way of reading each of its parts, or leaves it out |
+| `from = "record"` in an identity read | A new way, with `how`, a line of text: from a file that the bench keeps about the board, as `how` says. It reads text and number fields |
+
+#### Signals of the board
+
+`[[signals]]` lists signals of the board that change how it starts or what it
+can do, each with `name`; `low` and `high`, a line of text each that says
+what the pin does at that level, and no more than an official document
+supports; `required`, optional, `"low"` or `"high"`, the level that every run
+needs unless its entry states another; and optional `sources`. The four
+signals of the Compute Module 5 IO Board, with sources left out:
+
+```toml
+[[signals]]
+name = "nrpiboot"
+low = "the module waits for a boot over USB"
+high = "the module boots in the order that its EEPROM sets"
+
+[[signals]]
+name = "eeprom_nwp"
+low = "the write-protect pin of the boot EEPROM is active; writes are refused only when its status register is set for it too"
+high = "the write-protect pin of the boot EEPROM is not active"
+required = "low"
+
+[[signals]]
+name = "wl_ndisable"
+low = "Wi-Fi is off"
+high = "Wi-Fi is on"
+required = "low"
+
+[[signals]]
+name = "bt_ndisable"
+low = "Bluetooth is off"
+high = "Bluetooth is on"
+required = "low"
+```
+
+The level that an entry needs of a signal is the one that its boot method
+gives, else the one in its `board_state`, else `required`. A signal that one
+boot method names is named by all of them, and an entry whose `board_state`
+contradicts its boot method is an input error. A signal that the hand set and
+for which none of the three says anything can have either level; one that the
+tool sets needs a level for every entry, and a plan without one is an input
+error. So a bench on which wireless is on runs only entries that say so.
+
+#### Boot methods
+
+`[[boot_methods]]` lists the ways in which a payload reaches the board, each
+with these keys:
+
+| Key | Required | Content |
+| --- | --- | --- |
+| `name` | yes | A name, which run plans give |
+| `delivery` | yes | `"tftp"`, the board reads the payload from the TFTP server, or `"usb"`, the bench hands it over USB to a board that waits for it |
+| `marker` | yes | The marker of the description whose line shows that the firmware takes this way |
+| `mode` | no | The value of `mode` in the boot mode line, when the firmware prints one for this way; each example of the marker is then a boot mode line of this mode |
+| `signals` | no | The levels that this way needs, such as `{ nrpiboot = "low" }` |
+| `release` | no | Signals of `signals` that are set to their other level once the payload has been handed over, such as `["nrpiboot"]`: a signal held for the boot can mean something else to a running system. Only with the delivery `"usb"` and for a signal that the tool sets; one that the hand set stays as it is |
+| `sources` | no | As elsewhere |
+
+One of them is named `network`, with the delivery `"tftp"` and the mode and
+the marker that `[boot_mode]` gives for a network boot. A description without
+the table has that one way.
+
+`boot.network` and `boot.fallback` judge a cold boot by the way that its
+entry names. For a way with a `mode`, they judge as in version 1, by that
+mode. For a way without one, `boot.network` fails when no line of its marker
+appeared, and `boot.fallback` when a boot mode line follows the first line of
+that marker. The subject of both is `board.` and the marker.
+
+The payload of a way with the delivery `"usb"` is checked, staged and served
+as any other, and the loader hands over the served generation, so
+`payload.served_digest` means what it does for TFTP. `payload.variant_missing`
+applies to the delivery `"tftp"` only, since a payload handed over USB can
+hold its device tree inside an image. `observations.tftp` and `boot_files` are
+read as in version 1, and are empty unless the firmware fell back to a network
+boot; their checks stay. A way of booting writes nothing by itself: a payload
+that lets the board write is caught by its files, as [write
+triggers](#write-triggers-and-refused-properties) describe.
+
+### Identity records of version 2
+
+A record of version 2 has the ten fields of version 1 and, of these new ones,
+exactly those that its board description lists. A record of version 1 serves
+a description that lists none.
+
+| Field | Value |
+| --- | --- |
+| `module.part` | The order number of the compute module as its label gives it, which stands for its memory, its eMMC and its wireless |
+| `carrier.name`, `carrier.revision` | The board that the module sits on, and the revision printed on it. A module on another carrier is another board under test |
+| `core.revision` | The revision of the kyto core circuits on the carrier, or `"none"` on a carrier without them |
+| `antenna` | `"module"`, the antenna on the module; `"external"`, one on its connector; or `"none"`, for a module without wireless. Which one the board uses is a setting of its `config.txt`, a payload file |
+| `storage.emmc`, `storage.sd` | `"present"` or `"absent"`: whether the module has eMMC, and whether a card is in the slot |
+| `eeprom_config.hmac_sha256` | The HMAC-SHA-256, 64 lowercase hexadecimal digits, of the text of the board's EEPROM configuration, as the EEPROM holds it with its comments and empty lines, in UTF-8 with an LF at the end of each line. The key is the 16 bytes that the salt of the instance configuration encodes, since a plain digest of so few settings could be guessed |
+
+Each of these values can also be `"unknown"`. All of them are text fields, so
+variants, bounds and the ways of reading a text field can name them; for
+`antenna`, `storage` and `eeprom_config.hmac_sha256`, each of these gives one
+of the words or a digest as above, so `firmware_log` and `firmware_version` do
+not read them. In a receipt, `fields` lists the new fields after the ten, in
+the order of this table.
+
+For a compute module on a carrier, the ten fields of version 1 describe the
+module, except `boot_files`, which names the device tree of that module on
+that carrier: `pcb_version` is the revision of the module's PCB, and the
+versions of its EEPROM and its manufacture are in the fields that version 1
+has for them. The levels of the board's signals, such as the write protection
+of its EEPROM, are no part of its identity: a jumper changes them, so the
+instance configuration [gives them](#levels-of-the-signals). A serial number
+is never recorded.
+
+### Instance configurations of version 2
+
+| Key or table | Content |
+| --- | --- |
+| `[devices] input`, `capture`, `boot_control`, `usb_loader` | Four new roles, each optional: the injector that presses keys as a USB keyboard; the device that captures the board's display; the device that sets signals of the board; and the program that hands a payload over USB |
+| `firmware` in a device of `[devices]` | Optional, `{ version, sha256 }`: the version of the device's own firmware, or of the program, as a line of text, and, when it is known, the SHA-256 of its image. For a `usb_loader` built from source, `version` names the public repository and the full commit |
+| `[[devices.meters]]` | The instruments that only [measure the supply](#meters) |
+| `inventory_sha256` in `[devices]` | Optional: the SHA-256 of the list of its hardware, the board under test included, that the bench keeps. Receipts and their public versions show it, so the list has a line with 128 random bits, as a configuration has its salt, or holds nothing that could be guessed and tried |
+| `[[meters]]` | The [ways in which the bench measures its supply](#meters) |
+| `[[board_state]]` | The [levels of the signals](#levels-of-the-signals); required for a board description with signals |
+| `[capture]` | What the capture device [delivers](#capture-and-input-parameters); required with the role `capture`, refused without it |
+| `[input]` | The [times of the injector](#capture-and-input-parameters); required with the role `input`, refused without it |
+| `[local.input]`, `[local.capture]`, `[local.boot_control]`, `[local.usb_loader]`, `[local.meters.<name>]` | This machine's settings of the new devices, as for the four roles; `<name>` is that of an instrument, whose [values to hide](#values-to-hide) have the rules `instance.local.meters.<name>.<key>` |
+| `bind` in a table of `[local]` | Which [device of the host](#binding-devices) it is |
+
+The bench hardware revision is computed as before, over the whole `[devices]`
+table, so a new device, another firmware or another inventory gives a new one.
+A receipt and its public version show the kind, the model and the firmware of
+every device as they are written: they hold no serial number, address, path or
+name of a machine, and a [value to hide](#values-to-hide) that stands in
+`[devices]` or `[[meters]]` is an input error, as in a run plan. So do they
+show the digests of the records that a configuration names, such as
+`check_record_sha256`: a record that holds a value of the bench has a line
+with 128 random bits too. A driver whose device can tell its firmware checks
+it, and another version than the one given is a failure of the device.
+
+#### Meters
+
+`[[devices.meters]]` lists instruments, each with `name`, other than
+`power_confirmation`, `kind` and `model`, as for a role, and optional
+`firmware`. `[[meters]]` lists the ways in which the bench uses them and the
+device of `power_confirmation`:
+
+| Key | Content |
+| --- | --- |
+| `name` | A name, which run plans give |
+| `device` | `"power_confirmation"`, or the name of an instrument of `[[devices.meters]]` |
+| `at` | A line of text: where in the supply it measures |
+| `voltage_range_micro`, `current_range_micro` | One or both, for each quantity that it measures: the magnitude, at least 1, from which on a reading counts as saturated, no more than the largest that the meter gives in either direction at the setting used |
+| `averaging_ns` | Optional: the time over which the meter averages each value of a sample |
+| `voltage_error_micro` with `voltage_error_ppm`, `current_error_micro` with `current_error_ppm` | Optional, in pairs: the largest error of a reading is the first plus that many millionths of the reading |
+| `check_record_sha256` | Optional: the SHA-256 of the record in which the meter was compared with another one |
+
+Several items can name one device, as when it measures a running board and
+one that is shut down, each at its own range. The device of
+`power_confirmation` goes on confirming the supply by `[confirmation]` alone:
+what it reads for a measurement is no `reading` event and confirms nothing,
+and an instrument never confirms.
+
+#### Levels of the signals
+
+`[[board_state]]` has one item for each signal of the board description and
+no other, `{ signal, set_by, stated }`. With `set_by = "hand"`, a jumper, a
+wire or nothing at all sets the signal, and `stated`, `"low"` or `"high"`, is
+what whoever wired the bench says of it: a statement, which no device reads
+back. With `set_by = "tool"`, the device of the role `boot_control` sets it
+in each cold boot, and `stated` is left out; that needs the role and a board
+description whose order has `set_signals`. When the hand sets every signal,
+the role can be left out, and the step does nothing. A plan whose entry needs
+another level of a signal than the hand gave it is an input error.
+
+#### Capture and input parameters
+
+`[capture]` has these keys:
+
+| Key | Content |
+| --- | --- |
+| `format` | `"rgb24"`, `"rgb32"`, `"yuy2"` or `"uyvy"`, the pixels that the device gives |
+| `width`, `height`, `frame_period_ns` | The size of a frame in pixels, `width` an even number with `"yuy2"` and `"uyvy"`, and the time from one frame to the next, as the device states it and not as the frames arrive, rounded down to a nanosecond, at least 1 |
+| `ready_timeout_ms` | How long the device may take to be ready |
+| `lossless`, `lossless_record_sha256` | Whether every pixel is bit for bit the one that the board sent, and the SHA-256 of the receipt or other record that shows it. `lossless` is `true` only with that digest and with `"rgb24"` or `"rgb32"`; it is `false` when left out. A run shows it with `"tolerance"` steps whose two limits are 0, on regions that together cover a known frame |
+| `no_signal` | A list of `{ x, y, width, height, sha256 }`, empty when left out: regions, each inside the frame, of the pictures that the device shows by itself while it has no signal, each a part that is bit for bit the same in every such picture. A device that cannot tell whether it has a signal needs at least one, and has failed without. A frame in which one of them has these [bytes](#comparing-a-region) counts as a lost signal, not as a frame of the board |
+| `latency_min_ns`, `latency_max_ns`, `latency_samples`, `latency_record_sha256` | The bounds of the time from when the board sends a frame until that frame arrives on the host, their errors included, the first at most the second; the number of samples behind them, at least 1; and the SHA-256 of the record that measured them. All four or none; without them, no latency is worked out |
+
+A device that states another format, size or frame period than `[capture]`
+gives, when it is opened or later, or that states that it is lossy when
+`lossless` is `true`, has failed. What a receipt records of `[capture]` is
+thus what the device delivered.
+
+`[input]` has `poll_interval_ns`, at least 1, the time between two polls of
+the keyboard by the board; `taken_error_ns`, the most by which the time at
+which a report is said to have been taken is late; and `link_timeout_ms`, the
+longest wait for the injector to say that it has connected its keyboard to
+the board or disconnected it.
+
+#### Binding devices
+
+`bind`, in the table of any device under `[local]`, is `{ by, value }`: `by`
+is `"usb_serial"`, the serial number of the USB device, or `"usb_port"`, the
+place where it is plugged in, and `value`, a string of 8 to 128 characters,
+is that number as the device gives it, or that place, on macOS the location
+ID of the device as 8 lowercase hexadecimal digits. A device whose serial
+number is shorter, or is that of others of its kind, is bound by its place.
+`value` is a [value to hide](#values-to-hide); `by`, a word of this format,
+is not.
+
+- `bind` is a key of this format, which every driver takes beside its own. A
+  driver whose settings name a port opens it only when that port belongs to
+  the bound device.
+- A device without `bind` is found as in version 1, so a driver that finds
+  more than one of its kind opens none.
+- Two tables have the same `bind` only when another setting tells their
+  devices apart, such as the two relays of one module, one for `power` and
+  one for `boot_control`, or the addresses of two instruments on one bridge.
+- Before its first power command, a run looks for the bound devices of the
+  four roles of version 1 and of the role `input`, whose keyboard it
+  disconnects before every power off, and for those of the other roles that
+  its plan uses. When one is not in its place, the run sends no power command
+  and is a bench fault: `start.events` holds a `device_error` for each that is
+  missing, and no entry has a cold boot. Nothing then confirms that the supply
+  is off, which the check `power.off_unconfirmed` of the first entry says too.
+  An instrument that is missing stops nothing: each measurement with it has a
+  `failure` and no sample, since no measurement decides a verdict. Any other
+  device can be away on another bench.
+- `power-off` looks for the bound device of `input`, which it tells to
+  disconnect, then for that of `power` before it sends the command and for
+  that of `power_confirmation` before it takes a reading, and for no other; it
+  sends nothing to another device. An `input` device that is missing, or that
+  does not say in time that it disconnected, does not keep it from switching
+  the supply off, and it then exits with 3. `publish` looks for that of
+  `power_confirmation`.
+
+### Run plans of version 2
+
+A plan can have `[[pictures]]`, and an entry these keys:
+
+| Key | Left out | Content |
+| --- | --- | --- |
+| `boot_method` | `"network"` | A [boot method](#boot-methods) of the board description |
+| `board_state` | No statement | The levels that the entry needs of [signals](#signals-of-the-board), such as `{ wl_ndisable = "high" }` |
+| `regions` | None | Parts of the display, each `{ name, x, y, width, height }` in pixels of the captured frame, from its top left corner. One that is not wholly inside the frame of the instance configuration is an input error |
+| `steps` | As in version 1 | [Three kinds of steps](#steps-of-version-2), up to 1000 of them. Every other list keeps its limit |
+| `after_failed_step` | `"end"` | `"end"`, a step that failed ends the cold boot, or `"continue"`, the next step follows. The cold boot fails either way and is the last of its entry, as in version 1, so a plan that wants its samples from several cold boots gives each an entry of its own |
+| `system_log` | None | How the system under test [prints the record](#the-record-of-the-system-under-test) that it keeps of itself |
+| `measure` | None | [Stretches of the supply](#measuring-the-supply) to measure |
+
+`[[pictures]]` lists the pictures that regions are compared with: `name`;
+`file`, a payload name below the payload root; `sha256`; and `width` and
+`height`. A picture has at most 262144 pixels, and those of a plan at most
+16 MiB in all. The file holds the pixels alone, row by row from the top left,
+3 bytes for each: red, green and blue. A picture is no part of a payload, and
+the receipt records it whole, so it must hold no value of a bench.
+
+The 1000 line patterns of a plan are counted as they are written: the `line`
+of its markers, `forbid` and `values`, and the `expect` and the `trace` of its
+steps.
+
+#### Steps of version 2
+
+A step is of the kind whose key it has: `send`, `inject` or `expect_region`.
+Steps still run one after the other. In version 2, any step can have `after`,
+a marker, and `wait_ms`, 0 to one hour and 0 when left out, and any but the
+first can be without `after`.
+
+```toml
+regions = [{ name = "input", x = 40, y = 980, width = 400, height = 48 }]
+steps = [
+  { after = "ready", inject = "press", usage = 0x1E, label = "one", taken_within_ms = 100 },
+  { expect_region = "input", method = "exact", sha256 = "0f3a...", timeout_ms = 1000 },
+  { inject = "release", usage = 0x1E, taken_within_ms = 100 },
+]
+```
+
+A step starts once the step before it is done, `wait_ms` have passed since
+then, and the line of its `after` has been read; on the first step, `wait_ms`
+counts from that line. The line is the first one of the marker
+
+- as in version 1, on the first step and on one that follows a `send` step
+  with a response;
+- on any other, that starts after the last byte received before the step
+  before it sent its bytes or its first report or, for an `expect_region`
+  step, before it began to wait, or before the report of its key was sent when
+  all the steps from that key to it are `inject` steps. So a line that the
+  board prints before the word that it took the key reaches the host counts.
+
+A step is done at a time that the receipt holds: a `send` step at the time of
+its response line, an `inject` step when its last report was taken, and an
+`expect_region` step when the frame that matched arrived, or as soon as it
+starts when that was earlier. A step that failed under `"continue"` is done
+when it started if it failed at once; like one that passed if it has a match;
+and else when the time that it had was over, which for a `"hold"` is that of
+its release, unless the board took that report before.
+`end = { marker = "<marker>" }` ends a cold boot once the marker has appeared,
+every step is done and the last copy of the
+[record](#the-record-of-the-system-under-test) is complete.
+
+**`send`** is the step of version 1, `{ after, send, expect, timeout_ms }`. A
+line that is complete only after its `timeout_ms` is not its response, also
+when the cold boot goes on.
+
+**`inject`** presses or releases keys: `"press"`, `"release"`, `"hold"`,
+which presses a key and releases it `hold_ms` after the press was sent, or
+`"release_all"`. It has
+
+- `usage`, the usage of the key, and `page`, its usage page, 1 to 65535 each
+  and the keyboard page `0x07` when left out; `"release_all"` has neither. A
+  page or a usage that the injector cannot send is an input error;
+- `taken_within_ms`, the longest wait for the board to take a report, at most
+  `hold_ms` for a `"hold"`. A report that is not taken in time fails the step.
+  When that is the press of a `"hold"` and the cold boot goes on, its release
+  is sent all the same, `hold_ms` after the press, so that the key does not
+  stay held;
+- `label`, optional, a name for the step other than `none`, distinct in the
+  entry, that says what it is for, such as `cancel`;
+- `trace`, optional, a line pattern with the group `value`, the number under
+  which the system under test traced this key. The step takes the first line
+  that matches, starts after the bytes received before its first report was
+  sent, and starts within those received before the first report of the next
+  step with `trace` was sent. The run does not wait for the line, and a step
+  without one does not fail. A pattern should match the lines of its own key
+  only, so that a late line is not taken for that of the next key.
+
+A press of a key that is held, also by `"hold"`, a release of one that is not,
+and more than six keys held besides modifiers, the usages 0xE0 to 0xE7 of the
+keyboard page, are input errors. An injector never repeats a key: repeating is
+the work of the software under test, and a plan shows it by holding a key for
+some time. A modifier is a key like any other, by its usage. Keys that are
+still held when a cold boot ends are released as the keyboard is disconnected,
+which its `detach` event shows; no `inject` event records it.
+
+**`expect_region`** names a region and waits until it shows what the step
+expects. It has `method` and its keys, as
+[comparing a region](#comparing-a-region) describes, and
+
+- `timeout_ms`, counted from when the step starts;
+- `since`, optional: the label of an earlier `inject` step that presses a key,
+  or `"none"`, which gives the step no key. When left out, the key is that of
+  the last step before it that presses one, if there is one. The key of a
+  `"hold"` is its press;
+- `max_latency_ns`, optional, the longest time from the taking of that key to
+  the picture. It is an input error without a key and on a bench without the
+  four latency keys of `[capture]`. The step meets it only when `max_ns` of
+  its [`latency`](#steps-in-a-receipt) does, so that a pass shows the bound.
+  A step that misses only this limit is done all the same, and the cold boot
+  goes on and fails.
+
+The **baseline** of a step with a key is the last frame that arrived before
+that key was sent. The step looks at the baseline and then at every frame
+until the first that matches, also at those that arrive while the steps in
+between run. When the region matches in the baseline already, it cannot show
+what the key did, and the step fails at once. So does a step with a key before
+which no frame arrived: it has no baseline to tell what the key did from what
+was there. Neither step has a look after its baseline or a match. When frames
+are missing between the last that did not match and the first that did, or the
+signal was lost between them, a step with a key fails too, since the picture
+may have come in between, even before the key. Without a key, a step has no
+baseline and looks at the frames that arrive once it has started. No step
+looks at a frame that arrives after its `timeout_ms` is over or after the
+`end` event, also when the cold boot goes on: such a frame is not its match. A
+frame that never came is told apart from one that did not match, and both from
+a key that the board did not take.
+
+#### Comparing a region
+
+| `method` | Further keys | The region matches when |
+| --- | --- | --- |
+| `"exact"` | `sha256` | the SHA-256 of its bytes is this one. Only on a bench with `display_exact` |
+| `"pattern"` | `columns`, `rows`, `cells` | it shows this pattern of dark and light cells. The region is cut into `columns` by `rows` equal cells: `columns` divides its width and `rows` its height, and there are at most 1024 cells. `cells` gives one digit for each, row by row: `0` for dark and `1` for light |
+| `"tolerance"` | `picture`, `max_channel_difference`, 0 to 255, and `max_outliers_ppm`, 0 to 1000000 | its outliers, the pixels that differ from the picture by more than `max_channel_difference` in red, green or blue, times 1000000 are at most `max_outliers_ppm` times the number of its pixels. The picture has the size of the region |
+
+The bytes of a region are those of its pixels, row by row from the top left:
+red, green and blue in `"rgb24"` and `"rgb32"`, and the Y byte alone in
+`"yuy2"` and `"uyvy"`. The last two formats serve `"pattern"` only; with
+them, the other two methods are input errors.
+
+The brightness of a pixel is `(77 * red + 150 * green + 29 * blue) / 256`,
+rounded down, or its Y byte. That of a cell is the mean, rounded down, over
+its middle: a quarter of its width, rounded down, is left out on the left and
+on the right, and a quarter of its height, rounded down, at the top and at
+the bottom. A cell of at most 85 is dark and one of at least 170 light; one in
+between is unreadable and matches neither. The limits of a comparison stand
+in the plan, whose digest is fixed before the run, so none can be moved
+afterwards.
+
+#### The record of the system under test
+
+A system under test can keep a record of its own, such as the times at which
+it handled each key, and print it on the console when it is asked to.
+`system_log`, only in an entry with `inject` steps, says how to get it:
+
+| Key | Content |
+| --- | --- |
+| `send` | The text that asks for it, as in a `send` step |
+| `from`, `to` | The markers of its first and its last line |
+| `timeout_ms` | The longest wait for the last line |
+| `every_presses` | 20 when left out, 1 to 1000: after so many steps that press a key, a modifier or not and taken or not, the run asks before the next one, once the steps so far leave no key held, whether or not their reports were taken |
+
+A run asks once more after the last step when keys were pressed since, whether
+or not one is still held. The first line is the first one of `from` that
+starts after the bytes received before it asked, and the last line the first
+one of `to` after that. When the last line does not come in time, the cold
+boot ends and fails. The text is no step: `before_first_send` counts `send`
+steps only. The lines themselves are in the console output that the receipt
+holds anyway; the receipt adds where each copy starts and ends.
+
+#### Measuring the supply
+
+`measure` is a list of `{ meter, from, to, period_ms, max_lost }`: the name of
+an item of `[[meters]]`; optional markers that bound the stretch; the time
+between samples, 10 ms to one minute; and the most samples that may be
+missing, 0 when left out. A measurement never decides a verdict: an entry with
+one that failed, or without any, can pass. A device that serves two stretches
+at once, or that confirms the supply during one, may not get to every sample;
+a period in which it took none is lost. What a failure costs is its numbers,
+as [the receipt](#measurements-in-a-receipt) says.
+
+### Receipts of version 2
+
+A receipt of version 2 has every key of version 1 and these, always. Where
+the first column gives no place, they come after the keys of version 1 of
+their object, in the order of this table; the keys inside a new object are in
+the order in which this section writes them.
+
+| Where | Key | Content |
+| --- | --- | --- |
+| The receipt, after `bench` | `series` | `null`, or, for a run that is [one part of a longer one](#parts-of-a-series), `{ id, index, count, previous_sha256, unrecorded }` |
+| `bench` | `capabilities` | `{ version, names }`: the version of the [list](#capability-names) and the capabilities of the bench, in the order of the list |
+| `bench` | `inventory_sha256` | That of the instance configuration, or `null` |
+| `bench` | `devices` | The [devices](#devices-in-a-receipt) of the bench |
+| `inputs`, after `instance` | `pictures` | Each picture that the plan lists, as `{ name, sha256, width, height, pixels_base64 }`, or `[]` |
+| `inputs.instance`, before `sha256` | `format_version` | The version of the instance configuration, `1` or `2` |
+| `inputs.instance.parameters` | `board_state`, `meters`, `capture`, `input` | These tables of the instance configuration, with `null` for each key left out, `lossless` and `no_signal` among them; `[]` for the first two and `null` for the last two when it has none |
+| A cold boot, after `index` | `boot_method` | The name of the boot method |
+| A cold boot, after `serial` | `display` | What the capture device [showed](#the-display-in-a-receipt), or `null` for an entry without `expect_region` steps |
+| A cold boot, after `display` | `measurements` | The [measurements](#measurements-in-a-receipt), or `[]` for an entry without `measure` |
+| `observations`, each step | `inject_events`, `trace`, `region` | What an [`inject` or an `expect_region` step](#steps-in-a-receipt) showed |
+| `observations` | `system_logs` | `null` for an entry without `system_log`; else each time that the run asked, as `{ request_event, from_line, to_line }`: the index of its `log_request` event, and the offsets of the first and the last line, each `null` when that line did not come |
+
+`inputs.instance.parameters.identity` has the fields that the record has, so
+a record without new fields looks as it does in version 1.
+
+#### Parts of a series
+
+The parts of a series are runs of one run plan. `id` is a name; `index`, the
+number of this part, from 0; `count`, how many parts the whole is to have, or
+`null`, so that a chain that stops early shows; `previous_sha256`, the SHA-256
+of the receipt of the part before, `null` exactly for part 0; and
+`unrecorded`, how many runs were started as this part and left no receipt
+before this one, since a run that was stopped leaves nothing that a later one
+could find. No document holds these values: they come from the options of
+`run`, which reads the receipt of the part before and takes its digest, its
+`id` and its `count` from it. A part whose verdict is `"BENCH FAULT"` is a
+part like any other.
+
+#### Devices in a receipt
+
+`bench.devices` lists the devices of the roles that the configuration has, in
+the order `power`, `power_confirmation`, `console`, `delivery`, `input`,
+`capture`, `boot_control`, `usb_loader`, and then the instruments of
+`[[devices.meters]]`, each as
+`{ role, name, kind, model, firmware, bound_by }`: `role` is `"meter"` for an
+instrument and `name` its name, `null` for a role; `firmware` is
+`{ version, sha256 }` or `null`; and `bound_by` is `"usb_serial"`,
+`"usb_port"`, or `null` for a device without `bind`. A bound device that the
+plan uses was found, unless `start.events` or, for an instrument, the
+`failure` of its measurements says otherwise. No serial number or place is
+recorded. `bench.simulated` counts every one of these devices.
+
+#### New events
+
+| `event` | Keys | What happened |
+| --- | --- | --- |
+| `set_signal` | `signal`, `level` | The device of the role `boot_control` reported that it sent the command that sets the signal to this level. No device reads the level back: that the board took it shows in the way it boots |
+| `capture_ready` | none | The capture device is open. It need not have a signal yet, since a board that is off sends none |
+| `display_signal` | `state`: `"locked"`, `"lost"` or `"unknown"` | The state of the signal from the board, once after `capture_ready` and then at each change. A device that cannot tell gives `"unknown"` until its first picture, then `"lost"` from a picture of `no_signal` on and `"locked"` from the next frame that is none |
+| `delivery_ready` | none | The run asked whether the TFTP server answers, and it does. A server that does not is a `device_error` of the role `delivery`. Either is among the events of the cold boot: before its power on or, when the run asks once more, after its power off. A run asks only for a boot method that delivers over TFTP, and without either it did not ask |
+| `usb_load` | `result`: `"complete"` or `"no_board"` | The loader sent every file that the board asked for, or found no board that waited for one until the boot timeout, at which the cold boot ends. A loader that failed is a `device_error` of its role |
+| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms` that it did; how often it has started since it was powered; and the time on its own clock when it got the command, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
+| `inject` | `step`, `action`, `page`, `usage`, `taken`, `taken_at_ns`, `usb`, `injector_ns` | A [report was sent](#key-reports-in-a-receipt), at `at_ns` |
+| `await_region` | `step` | The `expect_region` step started; its `timeout_ms` counts from `at_ns` |
+| `log_request` | `after_step`, `bytes_base64` | The text of `system_log` was sent to the console after this step, the last one that was done; its `timeout_ms` counts from `at_ns` |
+
+The `role` of a `device_error` can be any of the eight roles; a meter has
+none. Two end reasons are new. `"step_failed"` ends a cold boot whose step
+failed before its time was up, such as one whose region matched in the
+baseline already. `"look_limit"` ends one whose
+[`display`](#the-display-in-a-receipt) is full. A report that was not taken, a
+region that did not match and a record whose last line did not come in time
+end it with `"step_timeout"`.
+
+On a bench with the role `input`, the run tells the injector to disconnect
+before every power off, connected or not: also before the first one, in
+`start.events`, and before one that is sent once more after a fault, as
+`power-off` does too. When the injector does not say so in time, the supply is
+switched off all the same. The run connects it only for an entry with `inject`
+steps, once readings confirmed the supply on. It opens the capture device
+only for an entry with `expect_region` steps.
+
+When a step before the power on fails, the supply is not switched on. An
+`attach` that was not confirmed ends the cold boot with `"device_error"`
+before its first step.
+
+The phases of a cold boot are now, in this order:
+
+1. in any order among themselves, the signals set, the capture ready and the
+   console ready. `power.off_interval` holds for the signals too when
+   `set_signals` follows `wait_off_interval`;
+2. the power on and the readings after it;
+3. the injector connected; then the payload handed over USB, and the signals
+   of `release` set after it;
+4. the sends, the reports, the starts of `expect_region` steps and the
+   requests for the record;
+5. the end; the injector disconnected; the power off and the readings after
+   it; the console closed.
+
+`display_signal`, `delivery_ready` and `device_error` can come in any phase.
+Events stand in the order of their times, so an `inject` event comes before
+whatever happened while the run waited for its report to be taken. The
+`received` of `inject`, `await_region` and `log_request` keeps the rule of
+`send` events.
+
+#### Key reports in a receipt
+
+`action` is `"press"`, `"release"` or `"release_all"`, for which `page` and
+`usage` are `null`; a step `"hold"` gives two events. `taken` is `"yes"`, when
+the word that the board took the report came within `taken_within_ms`; `"no"`,
+when none had come by then; or `"unknown"`, only when the injector failed
+before it said, and a `device_error` of the role `input` follows.
+`taken_at_ns` is when that word reached the host, else `null`. `usb` is how
+far the board had got with the keyboard by then: `"detached"`, the injector
+had not connected it; `"attached"`, it had, and the board did nothing;
+`"reset"`, the board reset it; `"configured"`, the board recognized it; or
+`null` when that is not known. `injector_ns` is the time of the taking on the
+injector's own clock, or `null`. An injector that can never tell whether a
+report was taken does not serve the role `input`.
+
+A report that was not taken is a failure of the board only when the injector
+had its keyboard connected, has not started again since and reported no fault
+of its own; else it is a fault of the bench. It is no sample of a latency.
+
+#### The display in a receipt
+
+`display` is `{ frames, lost, looks }`: how many frames of the board arrived,
+pictures of `no_signal` not among them; how many numbers are missing between
+two that arrived while the signal stayed locked; and what the steps looked
+at. A receipt holds no whole frame. Each item of `looks` is a stretch of
+frames in which the region of one step read the same:
+
+| Key | Content |
+| --- | --- |
+| `step` | The index of the step |
+| `baseline` | Whether this is the baseline of the step, a stretch of its own of one frame |
+| `first`, `last` | Its first and its last frame, each `{ sequence, at_ns }`: its number, 1 higher than that of the frame before it, or higher than that when frames are missing between them, as after a stall of the device; and when it arrived on the host |
+| `frames` | How many frames it has. A frame that is missing does not end a stretch; it shows here |
+| `sha256` | The SHA-256 of the region's bytes in one frame of it: the last one for the last look of a step without a match, the first one elsewhere |
+| `brightness` | For `"pattern"`, the brightness of each cell in that frame, two lowercase hexadecimal digits each, row by row, else `null` |
+| `outliers` | For `"tolerance"`, the outliers in that frame, else `null` |
+| `pixels_base64` | The region's bytes in that frame, for the look that matched with `"tolerance"`, unless they are those of the picture, and for the last look of a step whose `step.region` does not pass; `null` elsewhere and for a region of more than 262144 pixels |
+
+Two frames read the same when, for `"exact"`, the digests are equal; for
+`"pattern"`, every cell reads the same, dark, light or unreadable; and for
+`"tolerance"`, both match or neither does. A lost signal ends a stretch, also
+when the region reads the same after it. The items are in the order of their
+steps, and for each step in that of their frames; those of a step can be
+earlier than its `await_region` event. A step with a key has looks once the
+report of the key was sent, also when the cold boot ended before the step
+started. `looks` has at most 65536 items, and their pixels at most 16 MiB, in
+a cold boot. A look that does not fit ends the cold boot and is not recorded,
+and its step has no match in it.
+
+#### Steps in a receipt
+
+`steps` of `observations` lists each step with a `send`, an `inject` or an
+`await_region` event and, as in version 1, a `send` step whose bytes were not
+sent though the step before it was done and its trigger line was read, whether
+or not its `wait_ms` had passed. For the checks, a step that is not listed did
+not start. In version 2, `trigger_line` is `null` for a step without `after`,
+and `send_event` and `response_line` are `null` for any kind but `send`. The
+new keys are:
+
+- `inject_events`, the indexes of its `inject` events, or `[]`;
+- `trace`, `{ line, value }`, the line that its `trace` took and the value in
+  it, or `null`;
+- `region`, `null` for `send` and `inject`, else
+  `{ method, key_step, expected, found, outliers, before, match, latency }`.
+
+`key_step` is the index of the step that pressed its key, `null` without a
+key. `expected` and `found` are, for `"exact"`, two digests; for `"pattern"`,
+the cells expected and read, with `?` for one that is unreadable; and for
+`"tolerance"`, the digests of the picture and of the region, with `outliers`,
+`null` elsewhere. `match` is the first frame after the baseline that matched,
+and `before` the last frame before it that the step looked at, the baseline
+included, each `{ sequence, at_ns }`; both are `null` without a match, and
+`before` when there is no frame before it. `found` and `outliers` are those of
+the match or, when none matched, those that the last look after the baseline
+gives, which are of its last frame, or `null` when there is no such look. So a
+receipt gives, for every key, when it was sent, when the board took it, the
+last old picture and the first new one.
+
+`latency` is `{ min_ns, max_ns }`, between which the time from the taking of
+the key to the picture lies. With `taken` the `taken_at_ns` of the key, and
+the other names from the instance configuration:
+
+- `min_ns` is `before.at_ns - latency_max_ns - taken`;
+- `max_ns` is `match.at_ns - latency_min_ns - (taken - taken_error_ns)`.
+
+`min_ns` can be negative. When `max_ns` is, the picture left the board before
+the board took the key, and the step fails. `latency` is `null` without
+`match`, `before`, a key that was taken or the four latency keys. Without the
+four latency keys, the step fails when `match.at_ns` is less than
+`taken - taken_error_ns`, since no frame arrives before it left the board. The
+width of this range is one frame, or more where frames are missing, and the
+errors of the two devices. All times are of the one bench clock, so no clock
+is converted to another; `injector_ns` is kept as the injector gave it.
+
+#### Measurements in a receipt
+
+`measurements` has one item for each item of `measure`, in the same order, in
+every cold boot, a failed one included:
+
+| Key | Content |
+| --- | --- |
+| `meter` | The name of the meter |
+| `from_ns`, `to_ns` | The stretch: from the power on, or the first line of `from`, to the `end` event, or the first line of `to` that starts after that. Each `null` when the cold boot has no such event or line, and `to_ns` when `from_ns` is |
+| `samples`, `lost`, `saturated` | How many periods have a sample, how many have none, and how many samples hold a value whose magnitude is at or above its range |
+| `failure` | `null`, or a line of text that says why the meter stopped, and names no value of the instance configuration. The failure of a meter gives no `device_error` event |
+| `voltage`, `current` | Each `{ mean_micro, min_micro, max_micro }`, or `null` |
+| `energy_micro` | The energy of the samples in microjoules, or `null` |
+| `file`, `file_sha256` | The name of the file of the samples and its SHA-256, or `null` without a sample |
+
+The stretch is cut into periods of `period_ms` from its start, each with its
+first instant and without its last, and a last one that is not whole is left
+out. The first sample that arrives in a period is its sample, any other is not
+kept, and a period without one is lost. A stretch that started and did not end
+is cut up to the `end` event or, without one, the last power off or, without
+that too, the last event of the cold boot; one that did not start has no
+period. Each mean is the sum of the values divided by their number; the energy
+is the sum over the samples of voltage times current, times the period in
+nanoseconds, divided by 10^15. Each division is made once, at the end, from
+the exact sum, and rounds toward zero. The samples are what the meter gave: no
+zero is taken off them, and the smallest and the largest are averages over
+`averaging_ns`, not of the supply itself.
+
+`voltage`, `current` and `energy_micro` are `null` when the stretch did not
+start or did not end, without a sample, when one was saturated, when more are
+missing than `max_lost` and after a `failure`; and each is `null` when the
+meter does not measure what it needs. The receipt then says what went wrong
+and gives no mean.
+
+The file is `supply-<entry>-<cold boot>-<item>.txt`, with the three indexes in
+decimal, beside the receipt. It is ASCII with one line for each sample,
+saturated ones included, each ended by LF: the time at which its last value
+arrived, the voltage and the current, separated by one space, with `-` for a
+quantity that the meter does not measure. A public version keeps its name and
+its digest and does not hold it.
+
+#### New checks
+
+As in version 1, [reading a receipt](#reading-a-receipt) does not depend on
+the names of the rules, so these can be refined without a new version of the
+format. A `detail` copies nothing that comes from the pixels of a display,
+either. The checks of a cold boot are those of version 1 with these among
+them, each only for an entry whose plan or bench uses what it judges, so an
+entry that uses no new key has the checks of version 1 on a bench without the
+role `input` and without a signal that the tool sets:
+
+| Rule | Its place | Subject | Result | It does not pass when |
+| --- | --- | --- | --- | --- |
+| `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
+| `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
+| `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
+| `display.no_signal` | after `input.link` | `capture` | fault | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited for at least ten frame periods, or until a shorter `timeout_ms` was over, and no frame arrived in the last ten periods of its wait, or in all of a shorter one, though the signal was locked all through them. Its wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait |
+| `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
+| `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
+| `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |
+| `step.region` | in the place of `step.response` | the index of the step | fail | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and either the numbers of `before` and `match` do not follow each other or a `display_signal` event with `"lost"` is between the two, or the match [left the board](#steps-in-a-receipt) before the key was taken |
+| `step.latency` | after the `step.region` of the step | the index of the step | fail | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not |
+| `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
+
+On a bench with the role `input`, the checks of the first entry have
+`input.link` on the subject `detach` too, after `power.off_unconfirmed`, when
+`start.events` has a `power` event: a fault when no `detach` event comes
+before it or the injector did not confirm it. No cold boot follows then, as
+when readings did not confirm that power off.
+
+#### Reading and judging a receipt of version 2
+
+Beyond the rules of version 1, reading a receipt of version 2 checks that
+
+- each of its documents keeps the rules of the version that it declares, and
+  the plan those that tie it to the recorded parameters and capabilities;
+- `capabilities` are those that `devices`, the recorded parameters and the
+  board description give by the version of the list that it names, and
+  `simulated` and every `role` agree with `devices`;
+- `pictures` are those of the plan, each with its digest and its size;
+- `series` keeps the rules of its keys: `index` is less than a `count` that is
+  not `null`, and `previous_sha256` is `null` exactly for part 0;
+- `boot_method` is that of the entry, and `display`, `measurements` and
+  `system_logs` are there exactly when the entry asks for them;
+- `measurements` has the items of `measure` in order, with `null` exactly
+  where [this section](#measurements-in-a-receipt) says so. It opens no file
+  of samples;
+- every index names a step or an event of the kind that it must.
+
+[Re-deriving](#re-deriving-verdicts) makes `observations`, the checks and the
+verdicts again, those of the new keys from the events, the console output,
+the plan, the recorded parameters and `display`. It gives `series`, `bench`,
+`display` and `measurements` back as recorded: the frames and the samples
+that they come from are not in a receipt.
+
+### Public versions of version 2
+
+A public version of version 2, the only one that the tool writes, holds a
+receipt of version 1 or 2. One of version 1 stays as it is and follows the
+rules of version 1, so an old receipt can be published again when its board
+description has a new sensitive line. For a receipt of version 2, beyond the
+rules of version 1:
+
+- what comes from the pixels of a display is withheld, since a screen can show
+  an address, and what is worked out from its pixels could be found by trying
+  pictures against it: the `sha256`, `brightness`, `outliers` and
+  `pixels_base64` of every look, and the `found` and `outliers` of every
+  `region`, become `null`. `withheld` says so once for each cold boot whose
+  `display` is not `null`, after the fields of version 1, with the pointer to
+  that `display` as `field`, the number of its looks, which can be 0, as
+  `length` and the rule `display.pixels`. Reading a public version checks that
+  list and that all of these keys are `null`, also the digests, which no
+  receipt has as `null`. Whether a step matched still shows in its `match` and
+  its check;
+- the `pixels_base64` of a picture of the plan stays, and neither the
+  replacements nor the leak check search it, as text or decoded, so no
+  replacement names it: a short value can stand in an encoding of pixels by
+  chance. Like the rest of a plan, a picture holds no value of a bench, and
+  whoever writes the plan sees to that;
+- the bytes of a `log_request` are a recorded stream, as those of a `send`
+  are;
+- the `expected` of a `region` and the value of `eeprom_config.hmac_sha256`
+  are never rewritten, as no digest is.
+
+A public version of either version is not judged again. Its verdicts are those
+of the receipt that `receipt_sha256` names, and judged again it would show
+other things than that run did: a line with a replaced byte can lose its form,
+as one that names the TFTP server does; the server address and the path prefix
+that such lines are compared with are withheld themselves; and so is what the
+display showed. To judge a run again takes its receipt.
+
+### What version 2 leaves out
+
+- **Settings of `config.txt`**, such as `force_eeprom_read` or the choice of
+  the antenna: the plan fixes every payload file by its SHA-256, and a second
+  place for a setting could contradict the first. What the firmware prints
+  about an add-on board is read with `markers` or `values`.
+- **A variant of the payload** as a key of an entry: the identity record gives
+  it, as in version 1.
+- **The digests of the device tree and the overlays that a board was given** as
+  keys of their own: `payload.files` and `boot_files` have them.
+- **A name for one module among others of the same order number**: another
+  module changes the list of the bench's hardware, and so its
+  `inventory_sha256`, when the bench gives one.
+- **Repeated key reports**, since an injector never repeats a key.
+- **An event for an edge of a signal**, such as the one that marks a change of
+  the picture when the latency of the capture device is measured: the bench
+  keeps the record of that measurement, and `latency_record_sha256` names it.
+- **A step that passes on any change of a region**: a blinking cursor passes
+  it, and a step that expects a picture fails when nothing changes.
+- **A measure of likeness between pictures** that needs floating point, since
+  two machines may not round it alike.
+- **The time of day, serial numbers and USB places**, which would identify a
+  bench.
+- **The time from the power on to a marker** as a key of its own: the power
+  event and each marker already have their times.
+- **Temperatures, a condition that a stretch is steady, and limits on a
+  measurement**: `measurements` holds the voltage, the current and the energy
+  of the supply only, and nothing in it is judged.

@@ -10,11 +10,14 @@
 //!    both digests are SHA-256 in lower-case hexadecimal.
 //! 2. A workflow names the container image of KiCad only by the digest of the
 //!    table, as `<image>@<digest>`; a tag is not enough. It names no disk image
-//!    of KiCad but that of the table, and it gives pip no version of build123d
-//!    but `build123d==<version>`.
+//!    of KiCad but that of the table, and it gets KiCad neither with an
+//!    `install` command, as from a package manager, nor with an action. Outside
+//!    the comments and the names of steps it names build123d only as
+//!    `build123d==<version>`.
 //! 3. In the workflows and in the pages [`PAGES`], a version that follows
-//!    `KiCad` or `build123d` is that of the table. Only three numbers make a
-//!    version, so `KiCad 10` may stand for a release series.
+//!    `KiCad` or `build123d` is that of the table, and each page states both.
+//!    Only three numbers make a version, so `KiCad 10` may stand for a release
+//!    series.
 
 use std::path::Path;
 
@@ -122,12 +125,16 @@ impl Tools {
 pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in tree.texts() {
-        let workflow = workflows::is_workflow(path);
-        if workflow {
+        if workflows::is_workflow(path) {
             check_workflow(path, text, tools, &mut problems);
-        }
-        if workflow || PAGES.contains(&path) {
             check_versions(path, text, tools, &mut problems);
+        } else if PAGES.contains(&path) {
+            let stated = check_versions(path, text, tools, &mut problems);
+            for name in ["KiCad", "build123d"] {
+                if !stated.contains(&name) {
+                    problems.push(format!("{path}: does not state the version of {name}"));
+                }
+            }
         }
     }
     problems
@@ -163,34 +170,65 @@ fn check_workflow(path: &str, text: &str, tools: &Tools, problems: &mut Vec<Stri
             );
         }
     }
-    let pinned = format!("=={}", tools.build123d);
-    for (at, name) in text.match_indices("build123d") {
-        let rest = &text[at + name.len()..];
-        let constraint = rest.trim_start_matches([' ', '\t']);
-        if constraint.starts_with(['=', '<', '>', '!', '~'])
-            && !(constraint.starts_with(&pinned)
-                && version_at_start(&constraint[2..]) == Some(tools.build123d.as_str()))
-        {
-            report(
-                at,
-                format!("gives build123d a version other than `{pinned}`"),
-            );
+    let mut at = 0;
+    let mut installs = false;
+    for line in text.split_inclusive('\n') {
+        let code = code(line);
+        for (column, name) in code.match_indices("build123d") {
+            let version = code[column + name.len()..].strip_prefix("==");
+            if version.and_then(version_at_start) != Some(tools.build123d.as_str()) {
+                report(
+                    at + column,
+                    format!(
+                        "names build123d other than as `build123d=={}`",
+                        tools.build123d
+                    ),
+                );
+            }
         }
+        installs |= code
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "install");
+        let action = code.trim_start_matches([' ', '-']).starts_with("uses:");
+        // What the table registers is checked above.
+        let other = code
+            .replace(&by_digest, "")
+            .replace(&tools.disk_image, "")
+            .to_ascii_lowercase();
+        if (installs || action) && other.contains("kicad") {
+            report(at, format!("gets KiCad other than as {TABLE} registers it"));
+        }
+        // A command goes on after a line that ends in a backslash.
+        installs &= code.trim_end().ends_with('\\');
+        at += line.len();
     }
 }
 
-/// Rule 3 on one file.
-fn check_versions(path: &str, text: &str, tools: &Tools, problems: &mut Vec<String>) {
+/// What a line of a workflow says, without a comment. The name of a step, a
+/// job or an artifact says nothing.
+fn code(line: &str) -> &str {
+    let start = line.trim_start_matches([' ', '-']);
+    if start.starts_with('#') || start.starts_with("name:") {
+        return "";
+    }
+    line.split_once(" #").map_or(line, |(code, _)| code)
+}
+
+/// Rule 3 on one file. Gives the tools whose version it states.
+fn check_versions(
+    path: &str,
+    text: &str,
+    tools: &Tools,
+    problems: &mut Vec<String>,
+) -> Vec<&'static str> {
+    let mut stated = Vec::new();
     for (name, expected) in [("KiCad", &tools.kicad), ("build123d", &tools.build123d)] {
         for (at, _) in text.match_indices(name) {
-            let rest = &text[at + name.len()..];
-            let after = rest.trim_start();
-            if after.len() == rest.len() {
+            let Some(version) = version_after(&text[at + name.len()..]) else {
                 continue;
-            }
-            if let Some(version) = version_at_start(after)
-                && version != expected
-            {
+            };
+            stated.push(name);
+            if version != expected {
                 problems.push(format!(
                     "{path}:{}: states {name} {version}, but {TABLE} registers {expected}",
                     line_of(text, at)
@@ -198,6 +236,22 @@ fn check_versions(path: &str, text: &str, tools: &Tools, problems: &mut Vec<Stri
             }
         }
     }
+    stated
+}
+
+/// The version that follows the name of a tool, as in `KiCad 10.0.9`,
+/// `KiCad version 10.0.9`, `KiCad v10.0.9` or, in Markdown, with a mark around
+/// either.
+fn version_after(rest: &str) -> Option<&str> {
+    let gap = |c: char| c.is_whitespace() || matches!(c, '`' | '*');
+    let after = rest.trim_start_matches(gap);
+    if after.len() == rest.len() {
+        return None;
+    }
+    let after = after
+        .strip_prefix("version")
+        .map_or(after, |after| after.trim_start_matches(gap));
+    version_at_start(after.strip_prefix('v').unwrap_or(after))
 }
 
 /// The version that `text` starts with: three numbers with dots between them,
@@ -312,7 +366,7 @@ mod tests {
     fn a_workflow_that_agrees_with_the_table_passes() {
         let tools = tools();
         let text = format!(
-            "# KiCad {} and build123d {}.\nimage: docker.io/{}@{}\nrun: pip install build123d=={} # build123d, KiCad 10\nurl: https://example.org/{}\n",
+            "# KiCad {} and build123d {}.\nimage: docker.io/{}@{}\n- name: Install KiCad and build123d\n  run: pip install build123d=={} # build123d, KiCad 10\nurl: https://example.org/{}\nrun: kicad-cli version\n",
             tools.kicad,
             tools.build123d,
             tools.image,
@@ -347,15 +401,42 @@ mod tests {
             ),
             (
                 "run: pip install build123d==0.12.0".to_string(),
-                "gives build123d a version other than",
+                "names build123d other than as",
             ),
             (
                 format!("run: pip install 'build123d=={}1'", tools.build123d),
-                "gives build123d a version other than",
+                "names build123d other than as",
             ),
             (
                 format!("run: pip install 'build123d >= {}'", tools.build123d),
-                "gives build123d a version other than",
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install build123d".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                format!(
+                    "run: pip install 'build123d[development]=={}'",
+                    tools.build123d
+                ),
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install git+https://example.org/build123d@dev".to_string(),
+                "names build123d other than as",
+            ),
+            (
+                "run: sudo apt-get install -y kicad".to_string(),
+                "gets KiCad other than as",
+            ),
+            (
+                "run: brew install --cask KiCad".to_string(),
+                "gets KiCad other than as",
+            ),
+            (
+                "- uses: someone/setup-kicad@v1".to_string(),
+                "gets KiCad other than as",
             ),
             (
                 "# The image of KiCad 10.0.8.".to_string(),
@@ -374,6 +455,19 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_installs_may_go_on_over_several_lines() {
+        let found = problems(
+            WORKFLOW,
+            "run: |\n  apt-get install \\\n    git \\\n    kicad\n  kicad-cli version\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with(&format!("{WORKFLOW}:4: gets KiCad other than as")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn rejects_a_page_that_states_another_version() {
         let tools = tools();
         for page in PAGES {
@@ -382,6 +476,13 @@ mod tests {
                 tools.kicad, tools.build123d
             );
             assert_eq!(problems(page, &text), Vec::<String>::new());
+            assert_eq!(
+                problems(page, "Made with KiCad 10 and build123d.\n"),
+                [
+                    format!("{page}: does not state the version of KiCad"),
+                    format!("{page}: does not state the version of build123d"),
+                ]
+            );
             let found = problems(page, "Made with KiCad\n10.0.8, and build123d 0.12.0.\n");
             assert_eq!(
                 found,
@@ -396,6 +497,29 @@ mod tests {
                     ),
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn reads_the_version_after_the_name_of_a_tool() {
+        for text in [
+            " 10.0.9",
+            "\n10.0.9.",
+            " v10.0.9",
+            " version 10.0.9",
+            " `10.0.9`",
+            "** 10.0.9",
+        ] {
+            assert_eq!(version_after(text), Some("10.0.9"), "{text:?}");
+        }
+        for text in [
+            "10.0.9",
+            "-10.0.9",
+            " 10",
+            " and 10.0.9",
+            " versions 10.0.9",
+        ] {
+            assert_eq!(version_after(text), None, "{text:?}");
         }
     }
 

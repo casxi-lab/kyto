@@ -1,0 +1,25 @@
+[package]
+name = "injector"
+description = "The image of the bench's key injector, for the RP2350 of a Raspberry Pi Pico 2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# The chip has no test library, and on the host the program is empty.
+[[bin]]
+name = "injector"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m = { workspace = true }
+cortex-m-rt = { workspace = true }
+embassy-executor = { workspace = true }
+embassy-rp = { workspace = true }
+embassy-time = { workspace = true }
+
+[lints]
+workspace = true

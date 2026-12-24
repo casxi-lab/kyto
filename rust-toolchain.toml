@@ -1,5 +1,8 @@
-# The exact Rust toolchain.
+# The exact Rust toolchain. The two targets are those of the firmware in
+# `firmware/`: the Cortex-M33 cores of the RP2350 and the Cortex-M0+ cores of
+# the RP2040.
 [toolchain]
 channel = "1.99.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+targets = ["thumbv8m.main-none-eabihf", "thumbv6m-none-eabi"]

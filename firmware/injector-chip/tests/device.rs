@@ -231,7 +231,7 @@ fn the_board_finds_a_boot_keyboard() {
         64, // bytes in a control packet
         0x09, 0x12, 0x01, 0x00, // pid.codes, for tests
         0x10, 0x00, // release 0.1
-        1, 2, 3, // strings
+        0, 2, 0, // only the product has a name
         1, // configuration
     ];
     let configuration = [

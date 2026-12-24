@@ -2099,10 +2099,11 @@ variants, bounds and the ways of reading a text field can name them; for
 `fields` lists the new fields after the ten, in the order of this table.
 
 For a compute module on a carrier, the ten fields of version 1 describe the
-module: `pcb_version` is the revision of the module's PCB, and the versions
-of its EEPROM and its manufacture are in the fields that version 1 has for
-them. The levels of the board's signals, such as the write protection of
-its EEPROM, are no part of its identity: a jumper changes them, so the
+module, except `boot_files`, which names the device tree of that module on
+that carrier: `pcb_version` is the revision of the module's PCB, and the
+versions of its EEPROM and its manufacture are in the fields that version 1
+has for them. The levels of the board's signals, such as the write protection
+of its EEPROM, are no part of its identity: a jumper changes them, so the
 instance configuration [gives them](#levels-of-the-signals). A serial number
 is never recorded.
 

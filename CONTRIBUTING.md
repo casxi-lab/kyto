@@ -167,7 +167,8 @@ in order and stop at the first one that fails:
    of the check board, in which one is missing, is refused. A footprint that
    names no 3D model is not reported;
 6. `part-models`: two exports of the check block as STEP and STL are byte for
-   byte the same, and two exports of a block of random size are not.
+   byte the same, and two exports of a block of random size are not. The
+   models under `mechanical/` are not exported here yet.
 
 The tools work on copies of the tracked files in `xtask/target/design/`.
 KiCad's container has no network; the programs that use build123d run on the

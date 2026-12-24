@@ -879,7 +879,10 @@ fn check_part_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let expected = ["block.step", "block.stl"];
     let model = |name: &str, options: &[&str]| -> Result<Files, String> {
         copy.make_dir(name)?;
-        println!("$ python {BLOCK} {name} {}", options.join(" "));
+        println!(
+            "$ python {BLOCK} {}",
+            [&[name][..], options].concat().join(" ")
+        );
         output_of(
             Command::new(session.python())
                 .arg("-I")
@@ -914,8 +917,12 @@ fn check_part_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let found = exports::differences(&model("random-1", &random)?, &model("random-2", &random)?)?;
     println!("a block of random size:\n  {}", found.join("\n  "));
     facts.push(("a block of random size".to_string(), found.join("; ")));
-    if found.len() != expected.len() {
-        problems.push("a block of random size: not every file differs".to_string());
+    for name in expected {
+        if !found.contains(&format!("{name}: differs between two exports")) {
+            problems.push(format!(
+                "a block of random size: {name} does not differ between two exports"
+            ));
+        }
     }
     facts.push(("block".to_string(), format!("{} files", first.len())));
     if problems.is_empty() {

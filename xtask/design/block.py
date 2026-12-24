@@ -2,7 +2,7 @@
 given as the argument. The block only tries the export of models: it is not a
 part of the device.
 
-With `--random-size` its height is another one in every run, which makes the
+With `--random-size` its height varies from run to run, which makes the
 comparison of two exports fail."""
 
 import argparse
@@ -19,6 +19,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
 parser.add_argument("--random-size", action="store_true")
 arguments = parser.parse_args()
+arguments.directory.mkdir(parents=True, exist_ok=True)
 
 # In millimeters.
 height = 10.0

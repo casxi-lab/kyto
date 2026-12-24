@@ -184,7 +184,7 @@ pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
 fn lock_problems(text: &str, tools: &Tools) -> Vec<String> {
     let mut problems = Vec::new();
     let mut locked = None;
-    // A comment ends with its line, also with a backslash there.
+    // A comment ends with its line, even if that ends in a backslash.
     let lines = text.lines().map(|line| {
         if line.trim_start().starts_with('#') {
             line.trim_end_matches('\\')

@@ -141,8 +141,9 @@ repository. It needs Docker, Python 3.12 and a network connection to get the
 tools. CI runs it as the job `design files` of `.github/workflows/check.yml`
 on a hosted `ubuntu-24.04` (x86_64) runner, because KiCad's container image is
 for x86_64 only, and uploads the reports, the exports and a receipt in the
-format above as the artifact `design-files-<commit>-<attempt>`. Its steps run
-in order and stop at the first one that fails:
+format above as the artifact `design-files-<commit>-<attempt>`. The job is not
+a required check yet. Its steps run in order and stop at the first one that
+fails:
 
 1. `tools`: gets the container image of KiCad by its digest, installs the
    Python packages of

@@ -160,12 +160,14 @@ in order and stop at the first one that fails:
    materials files of every project are byte for byte the same after their
    dates are normalized;
 5. `board-models`: two STEP exports of every board describe the same shape,
-   as the rule on [generated files](#design-files) below defines it, and no
-   part lacks its 3D model. The export of a changed copy of the check board,
-   in which one part does, is refused.
+   as the rule on [generated files](#design-files) below defines it, and KiCad
+   finds every 3D model that a footprint names. The export of a changed copy
+   of the check board, in which one is missing, is refused. A footprint that
+   names no 3D model is not reported.
 
-The tools work on copies of the tracked files in `xtask/target/design/` and
-have no network while they check. The reports and the exports are written to
+The tools work on copies of the tracked files in `xtask/target/design/`.
+KiCad's container has no network; the program that reads the STEP files with
+build123d runs on the machine itself. The reports and the exports are written to
 `artifacts/design/`, which Git ignores.
 
 The rule checks run with `--exit-code-violations` and are also judged by their
@@ -176,8 +178,8 @@ also keeps to these rules:
 - A KiCad project has a schematic, a board, a project file and a file of
   custom rules (`.kicad_dru`) with one name in one directory. Its other
   sheets lie in that directory or below it.
-- An exclusion in the project file has a reason and matches a violation that
-  is still there.
+- An exclusion in the project file has a reason. One of the design rule check
+  also matches a violation that is still there.
 - KiCad ignores nine checks unless a project turns them on. A project file
   turns on `missing_courtyard`, `footprint_type_mismatch` and
   `single_global_label`; the other six, and why they may stay off, are in
@@ -270,7 +272,8 @@ is added to `xtask/src/files.rs` by the change that needs it.
   versions of the tools, through one entry point, an `xtask` subcommand used
   both locally and in CI, and are never edited by hand. KiCad's command-line
   interface exports the Gerber files, the Excellon drill files
-  (`--excellon-min-header`), the bill of materials as CSV, the placement file
+  (`--excellon-min-header`, with the plated and the other holes in separate
+  files), the bill of materials as CSV, the placement file
   (`--format csv`), PDF plots of the fabrication layers and the board's STEP
   export, and every time or version field that an option can leave out is
   left out; build123d writes STEP files with a fixed `timestamp=`. Two exports
@@ -278,7 +281,9 @@ is added to `xtask/src/files.rs` by the change that needs it.
   date and version fields are normalized: in KiCad's outputs, the date in the
   Gerber `G04` comment and `TF.CreationDate`, the job file, the dates of
   IPC-2581 and ODB++ outputs, the PDF `/CreationDate` and the timestamp in the
-  STEP header; in build123d's, the STEP header timestamp. KiCad's board STEP
+  STEP header; in build123d's, the STEP header timestamp. No sheet, board or
+  footprint uses KiCad's text variable `${CURRENT_DATE}`: it changes the
+  exports every day, which two exports in a row do not show. KiCad's board STEP
   differs from one export to the next in more than its dates, so two exports
   are compared by what they describe: the number of solids is the same, the
   volumes differ by at most one part in a million, and the bounding boxes by

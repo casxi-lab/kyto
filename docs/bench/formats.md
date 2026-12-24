@@ -2661,8 +2661,12 @@ For a receipt of version 2, beyond the rules of version 1:
 - the bytes of a `log_request` are a recorded stream, as those of a `send`
   are.
 
-A public version is not judged again: a line with a replaced byte can lose
-its form, and what the display showed is withheld.
+A public version of either version is not judged again. Its verdicts are those
+of the receipt that `receipt_sha256` names, and judged again it would show
+other things than that run did: a line with a replaced byte can lose its form,
+as one that names the TFTP server does; the server address and the path prefix
+that such lines are compared with are withheld themselves; and so is what the
+display showed. To judge a run again takes its receipt.
 
 ### What version 2 leaves out
 

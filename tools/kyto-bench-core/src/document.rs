@@ -51,44 +51,53 @@ impl Header {
     }
 }
 
-/// The first of `paths` that `table` has, a key or a word that only version
-/// 2 of the format has. A path is keys joined by `.`, where `*` is any key
-/// and a list stands for each of its items; `=` and a word at its end ask
-/// for that string.
-pub(crate) fn first_new<'t, 'p>(table: &'t toml::Table, paths: &[&'p str]) -> Option<&'p str> {
-    fn items(value: &toml::Value) -> Vec<&toml::Value> {
-        match value {
-            toml::Value::Array(items) => items.iter().collect(),
-            value => vec![value],
-        }
+/// Where `table` has the first of `paths` that it has, a key or a word that
+/// only version 2 of the format has. A path is keys joined by `.`, where `*`
+/// is any key and a list stands for each of its items; `=` and a word at its
+/// end ask for that string.
+pub(crate) fn first_new(table: &toml::Table, paths: &[&str]) -> Option<String> {
+    type Found<'t> = Vec<(String, &'t toml::Value)>;
+    fn items<'t>(values: &Found<'t>) -> Found<'t> {
+        let items = values.iter().flat_map(|(at, value)| match value {
+            toml::Value::Array(items) => {
+                let item = |(index, item)| (format!("{at}[{index}]"), item);
+                items.iter().enumerate().map(item).collect()
+            }
+            value => vec![(at.clone(), *value)],
+        });
+        items.collect()
     }
-    let has = |path: &&&str| {
+    fn under<'t>(at: &str, table: &'t toml::Table, key: &str) -> Found<'t> {
+        let named = table.iter().filter(|(name, _)| key == "*" || *name == key);
+        named
+            .map(|(name, value)| (format!("{at}{name}"), value))
+            .collect()
+    }
+    paths.iter().find_map(|path| {
         let (keys, word) = match path.split_once('=') {
             Some((keys, word)) => (keys, Some(word)),
-            None => (**path, None),
+            None => (*path, None),
         };
-        let mut tables = vec![table];
-        let mut values = Vec::new();
-        for key in keys.split('.') {
-            let under = |table: &&'t toml::Table| -> Vec<&'t toml::Value> {
-                match key {
-                    "*" => table.values().collect(),
-                    key => table.get(key).into_iter().collect(),
-                }
-            };
-            values = tables.iter().flat_map(under).collect();
-            let items = values.iter().flat_map(|value| items(value));
-            tables = items.filter_map(toml::Value::as_table).collect();
+        let mut keys = keys.split('.');
+        let mut found = under("", table, keys.next()?);
+        for key in keys {
+            let tables = items(&found);
+            let tables = tables
+                .iter()
+                .filter_map(|(at, value)| Some((at, value.as_table()?)));
+            found = tables
+                .flat_map(|(at, table)| under(&format!("{at}."), table, key))
+                .collect();
         }
         match word {
-            Some(word) => values
-                .iter()
-                .flat_map(|value| items(value))
-                .any(|value| value.as_str() == Some(word)),
-            None => !values.is_empty(),
+            Some(word) => {
+                let mut words = items(&found).into_iter();
+                let (at, _) = words.find(|(_, value)| value.as_str() == Some(word))?;
+                Some(format!("{at} = \"{word}\""))
+            }
+            None => found.into_iter().next().map(|(at, _)| at),
         }
-    };
-    paths.iter().find(has).copied()
+    })
 }
 
 impl fmt::Display for Header {

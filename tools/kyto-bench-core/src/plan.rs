@@ -131,6 +131,7 @@ pub struct Entry {
     #[serde(default)]
     pub before_first_send: Vec<String>,
     /// `None` when the entry has no steps; see [`Entry::steps`].
+    #[serde(default, deserialize_with = "steps::numbered")]
     pub steps: Option<Vec<Step>>,
     /// `false` when the entry has no steps.
     pub sends: Option<bool>,
@@ -167,7 +168,7 @@ pub struct Region {
     pub height: u32,
 }
 
-/// What follows a step that failed; the cold boot fails either way.
+/// What follows a step that failed; the cold boot does not pass either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AfterFailedStep {
@@ -354,9 +355,14 @@ impl RunPlan {
         check_sizes(&table, version)?;
         let raw: RawPlan = table.try_into().map_err(syntax)?;
         let entries = &raw.entries;
-        let mut steps = entries.iter().flat_map(Entry::steps);
-        if version == Version::V1 && steps.any(|step| step.after.is_none()) {
-            return Err(PlanError::Syntax("a step of version 1 has after".into()));
+        for entry in entries.iter().filter(|_| version == Version::V1) {
+            if let Some(step) = entry.steps().iter().position(|step| step.after.is_none()) {
+                let message = format!(
+                    "entries.{}, step {step}: a step of version 1 has after",
+                    entry.name
+                );
+                return Err(PlanError::Syntax(message));
+            }
         }
         check! {
             "board" => is_name(&raw.board), NOT_A_NAME;
@@ -634,6 +640,11 @@ impl Entry {
                 at("regions") => side(region.width) && side(region.height), SIDE;
             }
         }
+        let looks = self
+            .steps()
+            .iter()
+            .any(|step| step.expect_region().is_some());
+        check! { at("regions") => looks || self.regions.is_empty(), "only an entry with expect_region steps has them"; }
         steps::check(self.steps(), &self.regions, pictures)
             .map_err(|broken| invalid(at("steps"), broken))?;
         if let Some(log) = &self.system_log {
@@ -716,8 +727,8 @@ fn check_sizes(table: &toml::Table, version: Version) -> Result<(), PlanError> {
         let at = format!("entries.{}", at.unwrap_or_default());
         check! {
             &at => lists.all(|(_, value)| bounded(value)), "a list has at most 100 items";
-            &at => steps.len() <= MAX_STEPS && steps.iter().all(bounded),
-                "an entry has at most 1000 steps";
+            &at => steps.len() <= MAX_STEPS, "an entry has at most 1000 steps";
+            &at => steps.iter().all(bounded), "a list of a step has at most 100 items";
         }
     }
     check! { "entries" => patterns <= MAX_PATTERNS, "a plan has at most 1000 line patterns"; }

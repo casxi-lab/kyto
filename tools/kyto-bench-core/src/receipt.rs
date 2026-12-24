@@ -711,6 +711,19 @@ impl Receipt {
         Ok(receipt)
     }
 
+    /// Checks that the receipt, whose board description is `board`, has no
+    /// identity record, description, event, device role or reason of version 2.
+    pub(crate) fn check_version_1(&self, board: &Board) -> Result<(), ReceiptError> {
+        let identity = &self.inputs.instance.parameters.identity;
+        check! {
+            "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
+            "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
+            "/start/events" => !self.start.events.iter().any(records::is_new), OLD_EVENTS;
+            "/entries" => !self.events().any(records::is_new), OLD_EVENTS;
+        }
+        Ok(())
+    }
+
     /// Checks the rules that tie the fields of a receipt together: the forms
     /// of the nonce and the commit; `evidence` lists exactly the reasons that
     /// apply and is eligible exactly when it lists none; the recorded texts
@@ -738,14 +751,8 @@ impl Receipt {
         if self.format_version == FORMAT_VERSION {
             self.check_new(&plan, &read)?;
         } else {
-            check! {
-                plan_at => plan.version() == Version::V1, HOLDS_V1;
-                "/inputs/board_description/text" => read.version() == Version::V1, HOLDS_V1;
-                "/inputs/instance/parameters/identity" =>
-                    parameters.identity.version() == Version::V1, HOLDS_V1;
-                "/entries" => !self.events().any(records::is_new),
-                    "version 1 has no such event, device role or reason";
-            }
+            check! { plan_at => plan.version() == Version::V1, HOLDS_V1; }
+            self.check_version_1(&read)?;
         }
         let applies = [
             tool.commit.is_none(),
@@ -1100,6 +1107,7 @@ pub(crate) fn decoded(at: &str, text: &str) -> Option<Vec<u8>> {
 
 const DIGEST: &str = "the SHA-256 of the recorded text";
 const HOLDS_V1: &str = "a receipt of version 1 holds documents of version 1 only";
+const OLD_EVENTS: &str = "version 1 has no such event, device role or reason";
 const NOT_RUN: &str = "only an entry is NOT RUN";
 const BETWEEN_CHUNKS: &str = "it comes between two chunks: at the offset of a chunk or the length";
 
@@ -1909,6 +1917,30 @@ steps = [{ after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 
         );
         receipt.inputs.run_plan = record(&plan);
         assert_eq!(invalid_at(&receipt), "/inputs/run_plan/text");
+        // A receipt of version 1 holds no document and no role of version 2.
+        let second = |text: &str| text.replacen("format_version = 1", "format_version = 2", 1);
+        let mut receipt = first(example());
+        receipt.inputs.run_plan = record(&second(PLAN));
+        assert_eq!(invalid_at(&receipt), "/inputs/run_plan/text");
+        let mut receipt = first(example());
+        let text = record(&second(RASPBERRY_PI_5));
+        (
+            receipt.inputs.board_description.sha256,
+            receipt.inputs.board_description.text,
+        ) = (text.sha256, text.text);
+        assert_eq!(invalid_at(&receipt), "/inputs/board_description/text");
+        let gone = || EventKind::DeviceError {
+            role: Role::Input,
+            detail: "gone".into(),
+        };
+        let mut receipt = first(example());
+        receipt.start.events.push(event(100_000_000, 0, gone()));
+        assert_eq!(invalid_at(&receipt), "/start/events");
+        let mut receipt = first(example());
+        receipt.entries[0]
+            .events
+            .push(event(100_000_000, 0, gone()));
+        assert_eq!(invalid_at(&receipt), "/entries");
         // Parameters that an instance configuration could not hold.
         type Edit = fn(&mut Parameters);
         let edits: [Edit; 4] = [

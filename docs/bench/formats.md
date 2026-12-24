@@ -122,8 +122,10 @@ format: `format`, a fixed name, and `format_version`, an integer. Receipts
 and their public versions are JSON; the other documents are TOML. The tool
 reads these two keys first, so a document of another format or version is
 refused with its format and version named. This version of the tool reads
-and writes version 1 of each format and no other; [version 2](#version-2) is
-a draft. A document is checked against exactly the version it declares. Until
+versions 1 and 2 of the TOML documents, and reads and writes version 1 of
+receipts and their public versions; it runs documents of version 1 only, and
+[version 2](#version-2) is a draft. A document is checked against exactly the
+version it declares. Until
 a bench keeps the first record of a run made with a version of a format, that
 version may still change; from then on, any change to the format gives it a
 new version.
@@ -1946,7 +1948,8 @@ of none.
   written, always.** A value that is absent is `null` and a list without
   items is `[]`; a new key that is missing makes the receipt unreadable, as
   any missing key does.
-- Every number is an integer. A float is refused, wherever it stands.
+- Every number is an integer. A float is refused, wherever it stands, but in
+  the settings of a device under `[local]`, whose driver reads them.
 - **Each format is fixed by itself.** A version of a format can change until a
   bench keeps the first record of a run made with a document of that version;
   any later change gives that format a new version, and no other format unless
@@ -1993,7 +1996,10 @@ what one means, and a new version of the list is no new version of a format.
 A signal can have a level when the tool sets it or when the hand set it to
 that level. Whether a bench gives a signal the level that an entry needs
 beyond that is no capability; its [`board_state`](#levels-of-the-signals)
-says so.
+says so. Neither is the size of the captured frame, the name of a meter, or
+which keys an injector can press. A receipt has the `latency` of a step only
+on a bench with `display_latency`, also when no `max_latency_ns` makes the
+entry need it: whoever wants those times asks for that name as well.
 
 ### Board descriptions of version 2
 
@@ -2107,7 +2113,8 @@ Each of these values can also be `"unknown"`. All of them are text fields, so
 variants, bounds and the ways of reading a text field can name them; for
 `antenna`, `storage` and `eeprom_config.hmac_sha256`, each of these gives one
 of the words or a digest as above, so `firmware_log` and `firmware_version` do
-not read them. In a receipt, `fields` lists the new fields after the ten, in
+not read them. A variant or a bound names a new field only when its
+description lists it. In a receipt, `fields` lists the new fields after the ten, in
 the order of this table.
 
 For a compute module on a carrier, the ten fields of version 1 describe the
@@ -2159,7 +2166,7 @@ device of `power_confirmation`:
 | `at` | A line of text: where in the supply it measures |
 | `voltage_range_micro`, `current_range_micro` | One or both, for each quantity that it measures: the magnitude, at least 1, from which on a reading counts as saturated, no more than the largest that the meter gives in either direction at the setting used |
 | `averaging_ns` | Optional: the time over which the meter averages each value of a sample |
-| `voltage_error_micro` with `voltage_error_ppm`, `current_error_micro` with `current_error_ppm` | Optional, in pairs: the largest error of a reading is the first plus that many millionths of the reading |
+| `voltage_error_micro` with `voltage_error_ppm`, `current_error_micro` with `current_error_ppm` | Optional, in pairs: the largest error of a reading is the first plus that many millionths of the reading. Only of a quantity that it measures |
 | `check_record_sha256` | Optional: the SHA-256 of the record in which the meter was compared with another one |
 
 Several items can name one device, as when it measures a running board and
@@ -2189,7 +2196,7 @@ another level of a signal than the hand gave it is an input error.
 | `format` | `"rgb24"`, `"rgb32"`, `"yuy2"` or `"uyvy"`, the pixels that the device gives |
 | `width`, `height`, `frame_period_ns` | The size of a frame in pixels, `width` an even number with `"yuy2"` and `"uyvy"`, and the time from one frame to the next, as the device states it and not as the frames arrive, rounded down to a nanosecond, at least 1 |
 | `ready_timeout_ms` | How long the device may take to be ready |
-| `lossless`, `lossless_record_sha256` | Whether every pixel is bit for bit the one that the board sent, and the SHA-256 of the receipt or other record that shows it. `lossless` is `true` only with that digest and with `"rgb24"` or `"rgb32"`; it is `false` when left out. A run shows it with `"tolerance"` steps whose two limits are 0, on regions that together cover a known frame |
+| `lossless`, `lossless_record_sha256` | Whether every pixel is bit for bit the one that the board sent, and the SHA-256 of the receipt or other record that shows it. `lossless` is `true` only with that digest and with `"rgb24"` or `"rgb32"`; it is `false` when left out, and then the digest is left out too. A run shows it with `"tolerance"` steps whose two limits are 0, on regions that together cover a known frame |
 | `no_signal` | A list of `{ x, y, width, height, sha256 }`, empty when left out: regions, each inside the frame, of the pictures that the device shows by itself while it has no signal, each a part that is bit for bit the same in every such picture. A device that cannot tell whether it has a signal needs at least one, and has failed without. A frame in which one of them has these [bytes](#comparing-a-region) counts as a lost signal, not as a frame of the board |
 | `latency_min_ns`, `latency_max_ns`, `latency_samples`, `latency_record_sha256` | The bounds of the time from when the board sends a frame until that frame arrives on the host, their errors included, the first at most the second; the number of samples behind them, at least 1; and the SHA-256 of the record that measured them. All four or none; without them, no latency is worked out |
 
@@ -2208,10 +2215,11 @@ the board or disconnected it.
 
 `bind`, in the table of any device under `[local]`, is `{ by, value }`: `by`
 is `"usb_serial"`, the serial number of the USB device, or `"usb_port"`, the
-place where it is plugged in, and `value`, a string of 8 to 128 characters,
-is that number as the device gives it, or that place, on macOS the location
-ID of the device as 8 lowercase hexadecimal digits. A device whose serial
-number is shorter, or is that of others of its kind, is bound by its place.
+place where it is plugged in, and `value`, a line of text of 8 to 128
+characters, is that number as the device gives it, or that place, on macOS the
+location ID of the device as 8 lowercase hexadecimal digits. A device whose
+serial number is shorter, is no line of text or is that of others of its kind
+is bound by its place.
 `value` is a [value to hide](#values-to-hide); `by`, a word of this format,
 is not.
 
@@ -2249,7 +2257,7 @@ A plan can have `[[pictures]]`, and an entry these keys:
 | --- | --- | --- |
 | `boot_method` | `"network"` | A [boot method](#boot-methods) of the board description |
 | `board_state` | No statement | The levels that the entry needs of [signals](#signals-of-the-board), such as `{ wl_ndisable = "high" }` |
-| `regions` | None | Parts of the display, each `{ name, x, y, width, height }` in pixels of the captured frame, from its top left corner. One that is not wholly inside the frame of the instance configuration is an input error |
+| `regions` | None | Parts of the display, each `{ name, x, y, width, height }` in pixels of the captured frame, from its top left corner. Only an entry with an `expect_region` step has them. One that is not wholly inside the frame of the instance configuration is an input error |
 | `steps` | As in version 1 | [Three kinds of steps](#steps-of-version-2), up to 1000 of them. Every other list keeps its limit |
 | `after_failed_step` | `"end"` | `"end"`, a step that failed ends the cold boot, or `"continue"`, the next step follows. The cold boot does not pass either way and is the last of its entry, as in version 1, so a plan that wants its samples from several cold boots gives each an entry of its own |
 | `system_log` | None | How the system under test [prints the record](#the-record-of-the-system-under-test) that it keeps of itself |
@@ -2374,8 +2382,11 @@ left the board after the board took the key, so the picture did too, and the
 missing frames only make the range of the latency wider. When it is negative,
 or the step has no `latency`, nothing tells whether the picture came before
 the key. That is a fault of the bench, and the cold boot goes on or ends as
-after a step that failed. It is none for a key that the board did not take:
-`step.taken` judges that.
+after a step that failed. It is no fault, but a failure with or without
+missing frames, when the picture is known to have left the board before it
+took the key: `max_ns` is negative, or without a `latency` the frame arrived
+too early, as [below](#steps-in-a-receipt). Nor is it one for a key that the
+board did not take: `step.taken` judges that.
 
 Without a key, a step has no baseline and looks at the frames that arrive once
 it has started, and missing frames change nothing for it. No step looks at a
@@ -2693,7 +2704,7 @@ role `input` and without a signal that the tool sets:
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
 | `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
 | `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited for at least ten frame periods, or until a shorter `timeout_ms` was over, and no frame arrived in the last ten periods of its wait, or in all of a shorter one, though the signal was locked all through them. Its wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none |
+| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited for at least ten frame periods, or until a shorter `timeout_ms` was over, and no frame arrived in the last ten periods of its wait, or in all of a shorter one, though the signal was locked all through them. Its wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait. The device stalled too when a step with a key has no baseline though the signal was locked all through the ten frame periods before its key was sent. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |

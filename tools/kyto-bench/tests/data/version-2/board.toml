@@ -7,6 +7,12 @@ format_version = 2
 id = "synthetic-module"
 name = "Synthetic module on a synthetic carrier"
 
+[[sources]]
+id = "carrier"
+title = "The manual of the synthetic carrier"
+url = "https://example.com/carrier"
+version = "1"
+
 [console]
 baud = 9600
 data_bits = 8
@@ -52,6 +58,7 @@ network_marker = "net"
 name = "usb_boot"
 low = "The module waits for a boot over USB"
 high = "The module boots over the network"
+sources = ["carrier"]
 
 [[signals]]
 name = "write_protect"
@@ -77,6 +84,7 @@ delivery = "usb"
 marker = "usb"
 signals = { usb_boot = "low" }
 release = ["usb_boot"]
+sources = ["carrier"]
 
 [tftp]
 servers = [

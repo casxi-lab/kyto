@@ -147,17 +147,22 @@ impl<'a> Shown<'a> {
         })
     }
 
-    /// When the board took the key that `step` presses.
-    fn taken(&self, step: usize) -> Option<u64> {
+    /// When the key that `step` presses was sent, and when the board took it.
+    fn pressed(&self, step: usize) -> Option<(u64, Option<u64>)> {
         self.events.iter().find_map(|event| match event.event {
             EventKind::Inject {
                 step: pressing,
                 action: KeyAction::Press,
                 taken_at_ns,
                 ..
-            } if pressing == step => taken_at_ns,
+            } if pressing == step => Some((event.at_ns, taken_at_ns)),
             _ => None,
         })
+    }
+
+    /// When the board took the key that `step` presses.
+    fn taken(&self, step: usize) -> Option<u64> {
+        self.pressed(step)?.1
     }
 
     /// The looks of `step`: its baseline, and those after it.
@@ -362,37 +367,47 @@ impl<'a> Shown<'a> {
     /// Whether the capture device stalled while `step`, which has no match,
     /// waited: no frame arrived in the last ten frame periods of its wait, or
     /// in all of one that a shorter timeout ended, though the signal was
-    /// locked. A step that failed at once did not wait.
+    /// locked. A step that failed at once did not wait; when that was for
+    /// want of a baseline, the ten periods before its key count.
     fn stalled(&self, step: usize) -> bool {
-        let (Some(started), Some((expect, pixels))) = (self.started(step), self.expected(step))
-        else {
+        let (Some(started), Some((expect, pixels)), Some(capture)) = (
+            self.started(step),
+            self.expected(step),
+            &self.parameters.capture,
+        ) else {
             return false;
         };
+        let periods = capture.frame_period_ns.saturating_mul(STALLED_PERIODS);
         let (baseline, after) = self.looks(step);
-        let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
-        if key_of(self.entry.steps(), step).is_some() && baseline.is_none_or(matches) {
-            return false;
+        if let Some(key_step) = key_of(self.entry.steps(), step) {
+            let Some(baseline) = baseline else {
+                let sent = self.pressed(key_step).map(|(sent, _)| sent);
+                let from = sent.and_then(|sent| Some((sent.checked_sub(periods)?, sent)));
+                return from.is_some_and(|(from, sent)| self.locked(from, sent));
+            };
+            if expect.comparison.matches(&baseline.reading(), pixels) {
+                return false;
+            }
         }
-        let Some(capture) = &self.parameters.capture else {
-            return false;
-        };
         let limit = started.saturating_add(nanos(expect.timeout_ms));
         let mut events = self.events.iter();
         let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
         let end = end.map_or(limit, |end| end.at_ns.min(limit));
-        let periods = capture.frame_period_ns.saturating_mul(STALLED_PERIODS);
         let from = match end.saturating_sub(started) {
             waited if waited >= periods => end - periods,
             _ if end == limit => started,
             _ => return false,
         };
         let arrived = after.last().is_some_and(|look| look.last.at_ns >= from);
+        !arrived && self.locked(from, end)
+    }
+
+    /// Whether the signal was locked all through the time `from` to `to`.
+    fn locked(&self, from: u64, to: u64) -> bool {
         let before = self.signals().take_while(|(at, _)| *at <= from).last();
-        let locked = before.is_some_and(|(_, state)| state == SignalSeen::Locked);
-        let changed = self
-            .signals()
-            .any(|(at, state)| at > from && at <= end && state != SignalSeen::Locked);
-        !arrived && locked && !changed
+        let mut later = self.signals().filter(|(at, _)| *at > from && *at <= to);
+        before.is_some_and(|(_, state)| state == SignalSeen::Locked)
+            && later.all(|(_, state)| state == SignalSeen::Locked)
     }
 
     /// Whether the last look of `step` holds its pixels when they are not

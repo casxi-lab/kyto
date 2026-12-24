@@ -206,10 +206,18 @@ impl PublicReceipt {
                 "a receipt of a version that a public version of this one holds";
             "/receipt" => parsed.render() == receipt::render_json(&body),
                 "a receipt in the form of the format, its keys in order";
-            "/receipt/inputs/board_description/text" => Board::parse(&parsed.inputs.board_description.text).is_ok(),
-                "a board description that this tool reads";
         }
-        Ok(())
+        let board = Board::parse(&parsed.inputs.board_description.text).map_err(|_| {
+            let at = "/receipt/inputs/board_description/text";
+            invalid(at, "a board description that this tool reads")
+        })?;
+        if parsed.format_version == receipt::FORMAT_VERSION {
+            return Ok(());
+        }
+        parsed.check_version_1(&board).map_err(|error| match error {
+            ReceiptError::Invalid { at, reason } => invalid(format!("/receipt{at}"), reason),
+            error => error,
+        })
     }
 }
 
@@ -597,6 +605,9 @@ mod tests {
     use crate::instance::Instance;
     use crate::receipt::tests::{example, first, instance_text};
     use crate::receipt::{Command, EventKind, Serial};
+
+    /// A board description of version 2.
+    const VERSION_2: &str = include_str!("../../kyto-bench/tests/data/version-2/board.toml");
 
     /// Console output with the sensitive lines of a network boot, in
     /// documentation values: the board serial 1234abcd, the board's MAC
@@ -1162,6 +1173,45 @@ mod tests {
         );
         let text = public.render();
         assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(public));
+    }
+
+    #[test]
+    fn a_public_version_of_a_receipt_of_version_1_has_nothing_of_version_2() {
+        let public = public(&first(with_serial(NETWORK))).unwrap();
+        let text = public.render();
+        assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(public.clone()));
+        let refused = |edit: &dyn Fn(&mut Value), at: &str| {
+            let mut edited = public.clone();
+            edit(&mut edited.receipt);
+            match PublicReceipt::parse(edited.render().as_bytes()) {
+                Err(ReceiptError::Invalid { at: found, .. }) => assert_eq!(found, at),
+                other => panic!("{at}: {other:?}"),
+            }
+        };
+        refused(
+            &|receipt| receipt["inputs"]["board_description"]["text"] = VERSION_2.into(),
+            "/receipt/inputs/board_description/text",
+        );
+        refused(
+            &|receipt| {
+                let parameters = &mut receipt["inputs"]["instance"]["parameters"];
+                parameters["identity"]["format_version"] = 2.into();
+            },
+            "/receipt/inputs/instance/parameters/identity",
+        );
+        let failed = serde_json::json!({
+            "at_ns": 0, "received": 0, "event": "device_error", "role": "input", "detail": "x",
+        });
+        for (at, field) in [
+            ("/start/events", "/receipt/start/events"),
+            ("/entries/0/events", "/receipt/entries"),
+        ] {
+            let add = |receipt: &mut Value| {
+                let events = receipt.pointer_mut(at).and_then(Value::as_array_mut);
+                events.unwrap().push(failed.clone());
+            };
+            refused(&add, field);
+        }
     }
 
     #[test]

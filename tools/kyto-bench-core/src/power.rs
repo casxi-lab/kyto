@@ -247,10 +247,10 @@ pub fn input_checks(events: &[Event], injects: bool) -> Vec<Check> {
         checks.push(fault("input.link", "attach", unlinked(attach)));
     }
     let restarted = attach.zip(detach).is_some_and(|(attach, detach)| {
-        let went = detach.injector_ns.zip(attach.injector_ns);
-        let behind = went.is_some_and(|(to, from)| {
-            let own = to.saturating_sub(from).saturating_add(FELL_BEHIND_NS);
-            detach.at_ns.saturating_sub(attach.at_ns) > own
+        let went = detach.at_ns.saturating_sub(attach.at_ns);
+        let clocks = attach.injector_ns.zip(detach.injector_ns);
+        let behind = clocks.is_some_and(|(from, to)| {
+            from.saturating_add(went) > to.saturating_add(FELL_BEHIND_NS)
         });
         let mut starts = attach.starts.zip(detach.starts).into_iter();
         starts.any(|(from, to)| from != to) || behind

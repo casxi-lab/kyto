@@ -164,6 +164,37 @@ mod tests {
 
     use super::*;
 
+    /// The run plan of the examples and that of version 2, each with an
+    /// instance configuration, for a run or a publication; and an instance
+    /// configuration alone, for a power off.
+    #[test]
+    fn a_document_of_version_2_is_refused() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (first, second) = (root.join("../examples"), root.join("tests/data/version-2"));
+        let module = fs::read_to_string(second.join("board.toml")).unwrap();
+        let boards = [EMBEDDED[0], module.as_str()];
+        let [plan_1, plan_2] = [&first, &second].map(|dir| dir.join("run-plan.toml"));
+        let [instance_1, instance_2] = [&first, &second].map(|dir| dir.join("instance.toml"));
+        for (plan, instance) in [(&plan_2, &instance_1), (&plan_1, &instance_2)] {
+            let error = Inputs::read(plan, instance, root, &boards).unwrap_err();
+            assert!(error.ends_with(NOT_RUN_YET), "{error}");
+        }
+        let error = read_instance(&instance_2, &boards).unwrap_err();
+        assert!(error.ends_with(NOT_RUN_YET), "{error}");
+        // The description of the board, beside documents of version 1.
+        let newer = EMBEDDED[0].replacen("format_version = 1", "format_version = 2", 1);
+        for error in [
+            read_instance(&instance_1, &[newer.as_str()]).unwrap_err(),
+            Inputs::read(&plan_1, &instance_1, root, &[newer.as_str()]).unwrap_err(),
+        ] {
+            assert!(
+                error.starts_with("the description of raspberry-pi-5: ")
+                    && error.ends_with(NOT_RUN_YET),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn an_instance_is_read_on_its_own_with_the_description_of_its_board() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/instance.toml");

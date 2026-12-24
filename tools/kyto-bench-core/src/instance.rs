@@ -349,7 +349,8 @@ pub struct Instance {
 pub enum InstanceError {
     /// The text is not TOML or does not have the form of the format.
     Syntax(String),
-    /// The document is not an instance configuration of this version.
+    /// The document is not an instance configuration of a version that the
+    /// tool reads.
     Format(Header),
     /// A value breaks a rule of the format; `at` names the value.
     Invalid { at: String, reason: String },
@@ -418,10 +419,16 @@ impl Instance {
             hardware_revision: Sha256::of(json.as_bytes()),
         };
         if version == Version::V2 {
-            // Receipts show both tables as they are written.
-            instance.check_text(&json, IN_DEVICES)?;
+            // Receipts show the strings of both tables as they are written.
+            let mut shown = Vec::new();
+            collect("devices", &raw.devices, &mut shown);
+            let mut shown: Vec<&str> = shown.iter().map(|shown| &shown.value[..]).collect();
             for meter in &instance.parameters.meters {
-                instance.check_text(&meter.at, IN_DEVICES)?;
+                shown.extend([&meter.name[..], &meter.device, &meter.at]);
+                shown.extend(meter.check_record_sha256.as_ref().map(Sha256::as_str));
+            }
+            for text in shown {
+                instance.check_text(text, IN_DEVICES)?;
             }
         }
         Ok(instance)
@@ -703,6 +710,8 @@ impl Meter {
             at => voltage.into_iter().chain(current).all(|range| range >= 1), "a range is at least 1";
             at => errors.iter().all(paired), "an error is a _micro and a _ppm";
             at => errors.iter().flatten().flatten().all(|error| *error >= 0), "an error is 0 or more";
+            at => (voltage.is_some() || errors[0][0].is_none()) && (current.is_some() || errors[1][0].is_none()),
+                "an error is of a quantity that has a range";
         }
         Ok(())
     }
@@ -731,6 +740,8 @@ impl CaptureParameters {
             "capture.width" => rgb || self.width.is_multiple_of(2), "yuy2 and uyvy hold pixels in twos";
             "capture.lossless" => !self.is_lossless() || (rgb && self.lossless_record_sha256.is_some()),
                 "a lossless device gives rgb24 or rgb32 and has the record that shows it";
+            "capture.lossless_record_sha256" => self.is_lossless() || self.lossless_record_sha256.is_none(),
+                "only a device with lossless = true has the record that shows it";
             "capture.latency_min_ns" => latency.iter().all(|given| *given == latency[0]),
                 "the four values of the latency are given together";
             "capture.latency_max_ns" => min <= max, "the shortest latency is no more than the longest";
@@ -778,7 +789,7 @@ impl RawInstance {
                 table => tables.push((key.clone(), known, table)),
             }
         }
-        let mut bound: Vec<&toml::Table> = Vec::new();
+        let mut bound: Vec<(String, &toml::Table)> = Vec::new();
         for (key, known, settings) in tables {
             let Some(settings) = settings.filter(|_| known) else {
                 let message = format!("[local.{key}] is not the settings table of a device");
@@ -787,11 +798,15 @@ impl RawInstance {
             if let Some(bind) = settings.get(BIND) {
                 check! {
                     format!("local.{key}.bind") => is_bind(bind),
-                        "a bind is by, usb_serial or usb_port, and a value of 8 to 128 characters";
-                    format!("local.{key}.bind") => !bound.contains(&settings),
-                        "another device has the same bind and no other setting";
+                        "a bind is by, usb_serial or usb_port, and value, a line of text of 8 to 128 characters";
                 }
-                bound.push(settings);
+                let same = bound.iter().find(|(_, others)| *others == settings);
+                if let Some((other, _)) = same {
+                    let reason =
+                        format!("no setting tells the device from that of [local.{other}]");
+                    return Err(invalid(format!("local.{key}.bind"), reason));
+                }
+                bound.push((key, settings));
             }
         }
         let mut names = BTreeSet::new();

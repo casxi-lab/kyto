@@ -758,6 +758,19 @@ fn a_region_shows_what_its_key_did_and_in_time() {
     let mut blind = passing();
     blind.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at > 2740);
     breaks(&blind, "step.region", "3", fail);
+    // The signal was locked for 140 ms before the key, less than ten frame
+    // periods. After more than that, the device stalled.
+    let stalled = |script: &Script| {
+        let found = failures(&receipt(script));
+        found.iter().any(|(rule, ..)| rule == "display.no_signal")
+    };
+    assert!(!stalled(&blind));
+    for (at, act) in &mut blind {
+        if matches!(act, Act::Event(EventKind::DisplaySignal { .. })) && *at == 2600 {
+            *at = 2565;
+        }
+    }
+    breaks(&blind, "display.no_signal", "capture", Outcome::Fault);
     // The picture left the board before the key was taken: 2752 - 20 is
     // less than 2745 - 2.
     let before = [(2751, old.clone()), (2752, new.clone())];
@@ -822,6 +835,11 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
         run.inputs.run_plan = text(&plan);
         let mut next = next.entries[0].cold_boots[0].clone();
         next.index = 1;
+        for (item, measurement) in next.measurements.iter_mut().enumerate() {
+            let file = measurement.file.as_mut();
+            file.into_iter()
+                .for_each(|file| *file = samples_file(0, 1, item));
+        }
         run.entries[0].cold_boots.push(next);
         let run = rejudge(&run).unwrap();
         let read = Receipt::parse(run.render().as_bytes()).unwrap();

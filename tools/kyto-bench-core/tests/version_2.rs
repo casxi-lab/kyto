@@ -161,6 +161,12 @@ fn capabilities_follow_from_the_documents() {
     let lacks = "cannot do what the entry needs: usb_boot";
     assert!(error.contains(lacks), "{error}");
 
+    // Without the loader, the bench hands over no payload over USB.
+    let loader = "usb_loader = { kind = \"simulated\", model = \"simulated\", firmware = { version = \"simulated 1\" } }\n";
+    let without = edited(INSTANCE, loader, "");
+    let error = read(BOARD, &without, PLAN).unwrap_err();
+    assert!(error.contains(lacks), "{error}");
+
     // The bench of version 1 does what it always did, and no more. A role
     // gives no way of booting that the board does not have.
     let first = Instance::parse(INSTANCE_1).unwrap();

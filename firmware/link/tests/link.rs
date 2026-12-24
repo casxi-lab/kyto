@@ -165,10 +165,11 @@ fn a_wrong_frame_is_dropped_with_its_reason() {
     for kind in [0x00, 0x02, 0x80, 0x88] {
         assert_eq!(answer(&[kind, 9, 0]), Err(FrameError::Kind));
     }
-    // A `Refused` whose command, reason, session flag or faults are none.
+    // A `Refused` with a state of zeros, and then one with a field that holds a
+    // value without a meaning.
     let refused = |changes: &[(usize, u8)]| {
         let mut packet = vec![0x83, 9, 0, 4, 1];
-        packet.extend([0; 28]);
+        packet.extend([0; 24]);
         for &(at, byte) in changes {
             packet[at] = byte;
         }

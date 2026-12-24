@@ -238,10 +238,11 @@ terminal window knows none of them.
    ```
 
    Do not put a disk that was refused into a board. If the last line begins with
-   `as registered`:
+   `as registered`, eject the disk. The second command forgets what belonged to
+   it, so that the next disk has to be named anew.
 
    ```sh
-   diskutil eject "${disk:?}"
+   diskutil eject "${disk:?}" && unset disk boot configuration
    ```
 
 9. **Start the board and install the packages.** The first start enlarges the
@@ -294,9 +295,20 @@ records of `install.sh`.
 
 ### Changing the configuration of a CM5's disk
 
-Shut the board down, plug the disk into the Mac, and set `disk` and `boot` with
-the commands of steps 4 and 6 that find them, without the ones that write. Then,
-for a disk that has started a board before:
+Shut the board down, plug the disk into the Mac, and look for its name with
+`diskutil list external physical`. Set it, with the number in place of `N`, and
+find the boot partition, which must show a directory that begins with `bootfs`:
+
+```sh
+disk=diskN
+```
+
+```sh
+boot=$(diskutil info "${disk:?}s1" | sed -n 's/^ *Mount Point: *//p')
+echo "$boot"
+```
+
+Then, for a disk that has started a board before:
 
 ```sh
 configuration=cm5-write-test
@@ -307,8 +319,8 @@ cargo run --locked --manifest-path tools/Cargo.toml \
   disk --started --configuration "${configuration:?}" "${boot:?}"
 ```
 
-If the last line begins with `as registered`, run `diskutil eject "${disk:?}"`.
-After the last session of the test do the same with `configuration=cm5`.
+If the last line begins with `as registered`, eject the disk as in step 8. After
+the last session of the test do the same with `configuration=cm5`.
 
 ## Load states
 

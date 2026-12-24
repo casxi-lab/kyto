@@ -1523,22 +1523,34 @@ fn the_record_of_the_system_under_test_is_whole_and_covers_every_key() {
     // A run waits for the last line until its time is over, 2 s after it asked.
     let (board, plan) = (Board::parse(BOARD).unwrap(), RunPlan::parse(PLAN).unwrap());
     let instance = Instance::parse(INSTANCE).unwrap();
-    let answered = |last: u64, now: u64| {
+    let request = EventKind::LogRequest {
+        after_step: 7,
+        bytes_base64: Base64(b"record\r".to_vec()),
+    };
+    let request = events(&[(3284, Act::Event(request))]);
+    let read = |last: u64, bytes: &[u8]| {
         let tftp = &instance.parameters().tftp;
         let mut matcher = Matcher::new(&board, &plan.entries[0], tftp, &[]);
         matcher.push(3290 * MS, b"record begins\r\n");
-        matcher.push(last * MS, b"record ends\r\n");
-        let request = EventKind::LogRequest {
-            after_step: 7,
-            bytes_base64: Base64(b"record\r".to_vec()),
-        };
-        let events = events(&[(3284, Act::Event(request))]);
-        let outcome = matcher.progress(&events, &|_, _| None).answered(now * MS);
+        matcher.push(last * MS, bytes);
+        matcher
+    };
+    let answered = |last: u64, now: u64| {
+        let matcher = read(last, b"record ends\r\n");
+        let progress = matcher.progress(&request, &|_, _| None);
+        let outcome = progress.answered(now * MS);
         outcome.map(|outcome| (outcome.at_ns / MS, outcome.failed))
     };
     assert_eq!(answered(5284, 5283), None);
     assert_eq!(answered(5284, 5284), Some((5284, false)));
     assert_eq!(answered(5285, 5285), Some((5284, true)));
+    // A last line without its end is none, also once the cold boot is over.
+    let ends = |bytes: &[u8]| {
+        let seen = read(3300, bytes).finish(&request, &|_, _| None);
+        seen.system_logs.unwrap()[0].to_line
+    };
+    assert_eq!(ends(b"record ends"), None);
+    assert_eq!(ends(b"record ends\r\n"), Some(15));
     // A run asks after so many presses, once no key is held, and at the end.
     let ask = |every: u32| {
         let to = format!("every_presses = {every}");

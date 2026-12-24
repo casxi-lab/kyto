@@ -500,7 +500,8 @@ ready, a signal of the board that the tool did not set to the level that the
 entry needs, an injector whose keyboard was not connected or disconnected as
 it should be, and a display whose signal was never locked or whose frames
 stopped while it was. A signal that an earlier cold boot of the run had, and
-this one never, is a failure of the board instead. A cold boot or an entry with a fault is `BENCH FAULT`, and so
+this one never, is a failure of the board instead, unless the capture device
+gave no picture at all. A cold boot or an entry with a fault is `BENCH FAULT`, and so
 is the run, whatever the other checks give; the checks of the board and its
 payload are still made and recorded, and the failures that they record in
 such a cold boot do not make it `FAIL`.

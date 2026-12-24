@@ -266,10 +266,14 @@ fn measured(
 
 /// The receipt of a run whose one cold boot is `script`, judged.
 fn receipt(script: &Script) -> Receipt {
+    planned(script, &plan_text())
+}
+
+/// The same for the run plan `plan_text`.
+fn planned(script: &Script, plan_text: &str) -> Receipt {
     let board = Board::parse(BOARD).unwrap();
     let instance = Instance::parse(INSTANCE).unwrap();
-    let plan_text = plan_text();
-    let plan = RunPlan::parse(&plan_text).unwrap();
+    let plan = RunPlan::parse(plan_text).unwrap();
     let (entry, parameters) = (&plan.entries[0], instance.parameters());
     let capture = parameters.capture.as_ref().unwrap();
     let pictures = BTreeMap::from([("field-one".to_string(), field(PICTURE))]);
@@ -368,7 +372,7 @@ fn receipt(script: &Script) -> Receipt {
             unrecorded: 1,
         }),
         inputs: Inputs {
-            run_plan: text(&plan_text),
+            run_plan: text(plan_text),
             board_description: BoardText {
                 id: board.id.clone(),
                 sha256: Sha256::of(BOARD.as_bytes()),
@@ -866,8 +870,58 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
     let (locked, dark) = (passing(), unlocked());
     assert_eq!(second([&locked, &dark]), Outcome::Fail);
     assert_eq!(second([&locked, &locked]), Outcome::Pass);
-    // A device that stalls is the bench's, whatever came before.
+    // A device that stalls is the bench's, whatever came before, and so is one
+    // that cannot tell and gives no picture at all, not even one of its own.
     assert_eq!(second([&locked, &shown(&[])]), Outcome::Fault);
+    let silent = dark.into_iter().map(|(at, act)| match act {
+        Act::Event(EventKind::DisplaySignal { .. }) => (at, display(SignalSeen::Unknown)),
+        act => (at, act),
+    });
+    assert_eq!(second([&locked, &silent.collect()]), Outcome::Fault);
+}
+
+/// `script` with everything from `from` ms on `by` ms later.
+fn delayed(script: Script, from: u64, by: u64) -> Script {
+    let time = |at: u64| if at < from { at } else { at + by };
+    let acts = script.into_iter();
+    acts.map(|(at, act)| (time(at), act)).collect()
+}
+
+#[test]
+fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
+    let stalled = |script: &Script, from: &str, to: &str| {
+        let plan = plan_text();
+        assert_eq!(plan.matches(from).count(), 1, "{from}");
+        let found = failures(&planned(script, &plan.replace(from, to)));
+        let fails = |rule: &str| found.iter().any(|(name, ..)| name == rule);
+        assert!(fails("step.region"), "{found:?}");
+        fails("display.no_signal")
+    };
+    // The step looks for one millisecond, 205 ms after the key was sent, and
+    // no frame arrives in it. The last frame, still the old one, arrived seven
+    // milliseconds before it, or, with a gap, more than ten periods before it.
+    let limit = "timeout_ms = 1000, max_latency_ns";
+    let short = "timeout_ms = 1, max_latency_ns";
+    for gap in [false, true] {
+        let mut script = passing();
+        script.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at < 2740);
+        let mut script = delayed(script, 2745, 200);
+        let times = (0..45).map(|n| 2751 + 17 * n);
+        let times = times.filter(|at| !gap || !(2769..2946).contains(at));
+        script.extend(times.map(|at| (at, Act::Frame(OLD))));
+        script.sort_by_key(|(at, _)| *at);
+        assert_eq!(stalled(&script, limit, short), gap);
+    }
+    // A step without a key sees no frame before its start: nothing tells
+    // before two frame periods, 33.3 ms, have passed.
+    let mut blind = passing();
+    blind.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at > 2740);
+    let blind = delayed(blind, 2740, 10);
+    for (timeout, stalls) in [(33, false), (34, true)] {
+        let to = format!("timeout_ms = {timeout}, since = \"none\"");
+        let found = stalled(&blind, "timeout_ms = 1000, since = \"none\"", &to);
+        assert_eq!(found, stalls, "{timeout} ms");
+    }
 }
 
 #[test]

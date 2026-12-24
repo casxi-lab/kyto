@@ -1263,11 +1263,12 @@ fn boundaries(text: &str) -> Vec<usize> {
 }
 
 /// The keys of run plans whose values have limits.
-const LIMITED_KEYS: [&str; 6] = [
+const LIMITED_KEYS: [&str; 7] = [
     "cold_boots",
     "boot_timeout_ms",
     "max_capture_bytes",
     "timeout_ms",
+    "period_ms",
     "send",
     "reference",
 ];
@@ -1285,6 +1286,7 @@ fn limit_values(key: &str) -> Vec<(String, bool)> {
         "boot_timeout_ms" | "timeout_ms" => {
             numbers([(0, false), (1, true), (3_600_000, true), (3_600_001, false)])
         }
+        "period_ms" => numbers([(9, false), (10, true), (60_000, true), (60_001, false)]),
         "max_capture_bytes" => {
             let max = plan::MAX_CAPTURE_BYTES;
             numbers([(0, false), (1, true), (max, true), (max + 1, false)])
@@ -1452,6 +1454,11 @@ fn assert_plan_limits(plan: &RunPlan) {
         for send in entry.steps().iter().filter_map(Step::send) {
             assert!((1..=4096).contains(&send.send.len()) && ms.contains(&send.timeout_ms));
         }
+        for inject in entry.steps().iter().filter_map(Step::inject) {
+            assert!(ms.contains(&inject.taken_within_ms));
+        }
+        let mut periods = entry.measure.iter().map(|stretch| stretch.period_ms);
+        assert!(periods.all(|period| (10..=60_000).contains(&period)));
         let most = match plan.version() {
             Version::V1 => 100,
             Version::V2 => 1000,

@@ -272,8 +272,8 @@ boot is not powered.
     reference and those of its entries included, and checking it against the
     board description and a bench of either version does not panic; a plan whose
     only change sets a `cold_boots`, `boot_timeout_ms`, `max_capture_bytes`,
-    `timeout_ms`, `send` or `reference` at or just past a limit of a run plan
-    is read exactly when the limit allows the value;
+    `timeout_ms`, `period_ms`, `send` or `reference` at or just past a limit
+    of a run plan is read exactly when the limit allows the value;
   - `fuzz_receipts`, 100 cases (`RECEIPT_CASES`): runs of the example run
     plan, with one cold boot of each entry, on simulated devices whose board
     writes changed example console output; in one case of five, each entry has
@@ -432,6 +432,7 @@ it.
 | [VERD-R14](requirements.md#verd-r14) | `a_region_shows_what_its_key_did_and_in_time` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `frames_that_the_capture_device_lost_are_no_failure_of_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_display_without_a_signal_is_a_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R14](requirements.md#verd-r14) | `a_region_that_does_not_show_what_the_key_does_fails_its_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `looks_that_do_not_fit_end_the_cold_boot` | `tools/kyto-bench/tests/version_2.rs` | negative |

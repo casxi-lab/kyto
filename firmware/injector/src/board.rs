@@ -33,8 +33,8 @@ const SETTLE: u32 = 1000;
 /// that can turn the USB pull-up on has to start the watchdog before that.
 pub fn start_watchdog(peripheral: Peri<'static, WATCHDOG>, timeout: Duration) -> Watchdog {
     let mut watchdog = Watchdog::new(peripheral);
-    watchdog.pause_on_debug(false);
     watchdog.start(timeout);
+    watchdog.pause_on_debug(false);
     // `start` writes the reset scope of the RP2040, whose bits mean other
     // stages here (`src/watchdog.rs`, lines 74 to 79), so it is written after.
     assert!(set_reset_scope(), "the reset scope does not read back");

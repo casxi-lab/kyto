@@ -13,8 +13,9 @@
 //!    package of `firmware/` is under the MIT License, names an exact version of
 //!    what it depends on, does not take the place of a package from crates.io,
 //!    and does not depend on [`REGISTERS`] directly, whose code would then be
-//!    reached without the names of rule 5. One that is a program is an image of
-//!    [`IMAGES`], so that no program goes without the checks of the images.
+//!    reached without the names of rule 5. An image of [`IMAGES`] has one program,
+//!    of its own name, and no other package has any, so that no program goes
+//!    without the checks of the images.
 //! 3. The license in the list is one that the package offers, and MIT where it
 //!    offers that. A package in an image has one of [`IMAGE_LICENSES`], one of
 //!    the build may also have one of [`BUILD_LICENSES`].
@@ -63,19 +64,23 @@ const IMAGE_LICENSES: [&str; 3] = ["Apache-2.0", "BSD-3-Clause", "MIT"];
 const LIBRARY: [&str; 2] = ["compiler_builtins", "core"];
 
 /// Words that the text of each license holds.
-const LICENSE_TEXTS: [(&str, &str); 5] = [
-    ("Apache-2.0", "Apache License"),
+const LICENSE_TEXTS: [(&str, &[&str]); 5] = [
+    ("Apache-2.0", &[APACHE]),
     (
         "Apache-2.0 WITH LLVM-exception",
-        "LLVM Exceptions to the Apache 2.0 License",
+        &[APACHE, "LLVM Exceptions to the Apache 2.0 License"],
     ),
     (
         "BSD-3-Clause",
-        "Redistribution and use in source and binary forms",
+        &["Redistribution and use in source and binary forms"],
     ),
-    ("MIT", "to deal in the Software without restriction"),
-    ("Unicode-3.0", "UNICODE LICENSE V3"),
+    ("MIT", &["to deal in the Software without restriction"]),
+    ("Unicode-3.0", &["UNICODE LICENSE V3"]),
 ];
+const APACHE: &str = "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION";
+
+/// What stands in a copyright line that nobody filled in, in lower case.
+const BLANKS: [&str; 5] = ["<year>", "[year]", "yyyy", "<copyright", "[fullname]"];
 
 /// The licenses that only a package of the build may have as well.
 const BUILD_LICENSES: [&str; 1] = ["Unicode-3.0"];
@@ -205,7 +210,7 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     problems.extend(unread_versions(&packages));
     let list = list(&tree)?;
     problems.extend(compare(&list.crates, &packages));
-    problems.extend(license_texts(root, &tree, &list.crates, &packages).err());
+    problems.extend(license_texts(&tree, &list.crates, &packages).err());
     problems.extend(library_texts(&tree, &list).err());
     if problems.is_empty() {
         Ok(())
@@ -220,7 +225,7 @@ pub fn licensed(root: &Path) -> Result<Vec<Licensed>, String> {
     let tree = Tree::load(root)?;
     let list = list(&tree)?;
     let mut texts = library_texts(&tree, &list)?;
-    texts.extend(license_texts(root, &tree, &list.crates, &resolve(root)?)?);
+    texts.extend(license_texts(&tree, &list.crates, &resolve(root)?)?);
     Ok(texts)
 }
 
@@ -412,7 +417,6 @@ fn one_of(words: &mut Words) -> Option<Vec<BTreeSet<String>>> {
 
 /// The text of the license of every package in an image, or what is missing.
 fn license_texts(
-    root: &Path,
     tree: &Tree,
     allowed: &BTreeMap<Id, Allowed>,
     packages: &BTreeMap<Id, Package>,
@@ -432,34 +436,38 @@ fn license_texts(
             continue;
         }
         let file = entry.text.as_deref().unwrap_or("LICENSE-MIT");
-        let tracked = format!("{WORKSPACE}/{file}");
-        let path = if file.contains('/') {
-            root.join(&tracked)
+        let text = if file.contains('/') {
+            tree.text(&format!("{WORKSPACE}/{file}"))
+                .map(str::to_string)
+                .ok_or_else(|| "is not a tracked text file".to_string())
         } else {
-            package.directory.join(file)
+            std::fs::read_to_string(package.directory.join(file)).map_err(|error| error.to_string())
         };
-        let text = if file.contains('/') && !tree.exists(&tracked) {
-            Err("is not a tracked file".to_string())
-        } else {
-            std::fs::read_to_string(&path).map_err(|error| error.to_string())
-        };
-        match text {
-            Ok(text) if !is_text_of(&entry.license, &text) => problems.push(format!(
-                "{name} {version}: `{file}` does not hold the text of {}",
-                entry.license
-            )),
-            Ok(text) if !file.contains('/') && !names_a_holder(&text) => problems.push(format!(
-                "{name} {version}: `{file}` names no holder of the copyright; write what the package states into a file in {WORKSPACE}/licenses/"
-            )),
+        let checked = text
+            .map_err(|error| format!("has no license text `{file}`: {error}"))
+            .and_then(|text| {
+                let missing = missing_texts(&entry.license, &text)?;
+                if !missing.is_empty() {
+                    Err(format!(
+                        "`{file}` does not hold the text of {}",
+                        missing.join(" and ")
+                    ))
+                } else if !file.contains('/') && !names_a_holder(&text) {
+                    Err(format!(
+                        "`{file}` names no holder of the copyright; write what the package states into a file in {WORKSPACE}/licenses/"
+                    ))
+                } else {
+                    Ok(text)
+                }
+            });
+        match checked {
             Ok(text) => texts.push(Licensed {
                 name: name.clone(),
                 version: version.clone(),
                 license: entry.license.clone(),
                 text,
             }),
-            Err(error) => problems.push(format!(
-                "{name} {version}: has no license text `{file}`: {error}"
-            )),
+            Err(problem) => problems.push(format!("{name} {version}: {problem}")),
         }
     }
     if problems.is_empty() {
@@ -469,25 +477,43 @@ fn license_texts(
     }
 }
 
-/// Whether `text` holds the words of `license`, however its lines are broken.
-fn is_text_of(license: &str, text: &str) -> bool {
+/// The licenses of the expression `chosen` whose words `text` does not hold,
+/// however its lines are broken.
+fn missing_texts(chosen: &str, text: &str) -> Result<Vec<String>, String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    LICENSE_TEXTS
-        .iter()
-        .any(|(name, words)| *name == license && text.contains(words))
+    let there = |license: &str| {
+        LICENSE_TEXTS
+            .iter()
+            .any(|(name, words)| *name == license && words.iter().all(|words| text.contains(words)))
+    };
+    match ways(chosen)?.as_slice() {
+        [licenses] => Ok(licenses
+            .iter()
+            .filter(|license| !there(license))
+            .cloned()
+            .collect()),
+        _ => Err(format!("`{chosen}` leaves a choice open")),
+    }
 }
 
 /// Whether a line of `text` states a copyright, with a year or the sign before
 /// the holder. The conditions of the licenses only mention "the copyright
-/// notice", and a form that nobody filled in has `<year>` there.
+/// notice", and a form that nobody filled in has one of [`BLANKS`] there.
 fn names_a_holder(text: &str) -> bool {
     text.lines().map(str::to_lowercase).any(|line| {
         line.split_once("copyright").is_some_and(|(_, rest)| {
             let rest = rest.trim_start();
-            !rest.contains("<year>")
-                && (rest.starts_with("(c)")
-                    || rest.starts_with('©')
-                    || rest.starts_with(|c: char| c.is_ascii_digit()))
+            let holder = rest
+                .strip_prefix("(c)")
+                .or_else(|| rest.strip_prefix('©'))
+                .or_else(|| {
+                    rest.starts_with(|c: char| c.is_ascii_digit())
+                        .then_some(rest)
+                });
+            holder.is_some_and(|holder| {
+                holder.contains(char::is_alphabetic)
+                    && !BLANKS.iter().any(|blank| holder.contains(blank))
+            })
         })
     })
 }
@@ -532,17 +558,13 @@ fn library_texts(tree: &Tree, list: &List) -> Result<Vec<Licensed>, String> {
                 )),
             }
         }
-        match ways(&part.license)?.as_slice() {
-            [licenses] => problems.extend(
-                licenses
+        match missing_texts(&part.license, &text) {
+            Ok(missing) => problems.extend(
+                missing
                     .iter()
-                    .filter(|license| !is_text_of(license, &text))
                     .map(|license| format!("{}: has no text of {license}", part.name)),
             ),
-            _ => problems.push(format!(
-                "{}: `{}` leaves a choice open",
-                part.name, part.license
-            )),
+            Err(problem) => problems.push(format!("{}: {problem}", part.name)),
         }
         texts.push(Licensed {
             name: format!("{} of Rust", part.name),
@@ -711,9 +733,11 @@ fn packages(
                 if package["license"] != "MIT" {
                     return Err(format!("{name}: is in {WORKSPACE}/, but not under MIT"));
                 }
-                if has_target(package, "bin")? && !images.iter().any(|(image, _)| *image == name) {
+                let programs = targets(package, "bin")?;
+                let image = images.iter().filter(|(image, _)| *image == name);
+                if !programs.iter().eq(image.map(|(image, _)| image)) {
                     return Err(format!(
-                        "{name}: is a program, but not one of the images in xtask/src/firmware.rs"
+                        "{name}: has the programs {programs:?}, but only an image of xtask/src/firmware.rs has one, of its own name"
                     ));
                 }
                 for dependency in items(&package["dependencies"])? {
@@ -780,7 +804,7 @@ fn reached(metadata: &Json, name: &str) -> Result<BTreeSet<String>, String> {
         if package["source"].is_null() && text(&package["name"])? == name {
             start = Some(id);
         }
-        if has_target(package, "proc-macro")? {
+        if !targets(package, "proc-macro")?.is_empty() {
             macros.insert(id);
         }
     }
@@ -807,14 +831,15 @@ fn reached(metadata: &Json, name: &str) -> Result<BTreeSet<String>, String> {
     Ok(found)
 }
 
-/// Whether `package` builds a target of this kind.
-fn has_target(package: &Json, kind: &str) -> Result<bool, String> {
+/// The names of the targets of this kind that `package` builds.
+fn targets<'a>(package: &'a Json, kind: &str) -> Result<Vec<&'a str>, String> {
+    let mut names = Vec::new();
     for target in items(&package["targets"])? {
         if items(&target["kind"])?.iter().any(|found| found == kind) {
-            return Ok(true);
+            names.push(text(&target["name"])?);
         }
     }
-    Ok(false)
+    Ok(names)
 }
 
 fn items(value: &Json) -> Result<&[Json], String> {
@@ -844,7 +869,8 @@ mod tests {
             serde_json::json!({
                 "name": name, "version": version, "license": license,
                 "id": format!("registry+https://example.invalid#{name}@{version}"),
-                "source": CRATES_IO, "targets": [{ "kind": [kind] }], "dependencies": [],
+                "source": CRATES_IO, "targets": [{ "kind": [kind], "name": name }],
+                "dependencies": [],
                 "manifest_path": format!("/cargo/{name}-{version}/Cargo.toml"),
             })
         };
@@ -865,7 +891,7 @@ mod tests {
             "packages": [
                 {
                     "name": "image", "version": "0.0.0", "license": "MIT", "id": "path#image",
-                    "source": null, "targets": [{ "kind": ["bin"] }],
+                    "source": null, "targets": [{ "kind": ["bin"], "name": "image" }],
                     "manifest_path": "/kyto/firmware/image/Cargo.toml",
                     "dependencies": [{ "name": "embassy-rp", "source": CRATES_IO, "req": "=0.10.0" }],
                 },
@@ -1041,7 +1067,7 @@ mod tests {
         other["name"] = "other-image".into();
         other["id"] = "path#other-image".into();
         // A library of the workspace is none.
-        other["targets"] = serde_json::json!([{ "kind": ["lib"] }]);
+        other["targets"] = serde_json::json!([{ "kind": ["lib"], "name": "other-image" }]);
         let packages = |metadata: &mut Json, package: Json| {
             let all = metadata["packages"].as_array_mut().unwrap();
             all.push(package);
@@ -1050,12 +1076,26 @@ mod tests {
             result
         };
         assert!(packages(&mut metadata, other.clone()).is_ok());
-        other["targets"] = serde_json::json!([{ "kind": ["custom-build"] }, { "kind": ["bin"] }]);
+        other["targets"] = serde_json::json!([
+            { "kind": ["custom-build"], "name": "build-script-build" },
+            { "kind": ["bin"], "name": "other-image" },
+        ]);
         let problem = packages(&mut metadata, other).unwrap_err();
         assert!(
-            problem.starts_with("other-image: is a program"),
+            problem.starts_with("other-image: has the programs"),
             "{problem}"
         );
+        // A second program of an image, one of another name, and none.
+        let program = |name: &str| serde_json::json!({ "kind": ["bin"], "name": name });
+        for programs in [
+            vec![program("image"), program("extra")],
+            vec![program("extra")],
+            vec![],
+        ] {
+            metadata["packages"][0]["targets"] = programs.into();
+            let problem = read(&metadata).unwrap_err();
+            assert!(problem.starts_with("image: has the programs"), "{problem}");
+        }
     }
 
     #[test]
@@ -1151,14 +1191,14 @@ mod tests {
         packages.retain(|(name, _), _| name == "rp-pac");
         let texts = |text: &str| {
             let list = parse_list(&LISTED.replacen("licenses/rp-pac.txt", text, 1)).unwrap();
-            license_texts(root, &tree, &list.crates, &packages)
+            license_texts(&tree, &list.crates, &packages)
         };
         let found = texts("licenses/rp-pac.txt").unwrap();
         assert!(found[0].text.starts_with("Copyright"));
         assert!(
             texts("licenses/none.txt")
                 .unwrap_err()
-                .contains("not a tracked file")
+                .contains("not a tracked text file")
         );
         // The text of another license.
         assert!(
@@ -1172,6 +1212,32 @@ mod tests {
                 .unwrap_err()
                 .contains("has no license text")
         );
+    }
+
+    #[test]
+    fn every_license_of_a_package_needs_its_text() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let text = |name: &str| {
+            std::fs::read_to_string(root.join("firmware/licenses").join(name)).unwrap()
+        };
+        let (mit, bsd) = (text("void.txt"), text("rp-pac.txt"));
+        let mut packages = read(&metadata()).unwrap();
+        packages.retain(|(name, _), _| name == "rp-pac");
+        let texts = |license: &str, text: &str| {
+            let list = parse_list(&LISTED.replacen("BSD-3-Clause", license, 1)).unwrap();
+            let tree = Tree::from_files(&[("firmware/licenses/rp-pac.txt", text)]);
+            license_texts(&tree, &list.crates, &packages)
+        };
+        let both = "MIT AND BSD-3-Clause";
+        assert!(texts(both, &format!("{mit}\n{bsd}")).is_ok());
+        for (license, text, expected) in [
+            (both, &mit, "does not hold the text of BSD-3-Clause"),
+            (both, &bsd, "does not hold the text of MIT"),
+            ("MIT OR BSD-3-Clause", &mit, "leaves a choice open"),
+        ] {
+            let problem = texts(license, text).unwrap_err();
+            assert!(problem.ends_with(expected), "{problem}");
+        }
     }
 
     #[test]
@@ -1191,6 +1257,11 @@ mod tests {
             ),
             ("THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE", false),
             ("Copyright (c) <year> <copyright holders>", false),
+            ("Copyright (c) [year] [fullname]", false),
+            ("Copyright (c) YYYY A Person", false),
+            ("Copyright (c) 2024 <copyright holders>", false),
+            ("Copyright (c) 2024", false),
+            ("Copyright 2024.", false),
             ("", false),
         ] {
             assert_eq!(names_a_holder(text), names, "{text}");
@@ -1209,7 +1280,7 @@ mod tests {
                 1,
             );
             let list = parse_list(&listed).unwrap();
-            license_texts(root, &Tree::from_files(&[]), &list.crates, &packages)
+            license_texts(&Tree::from_files(&[]), &list.crates, &packages)
         };
         assert!(texts("BSD-3-Clause", "rp-pac.txt").is_ok());
         let problem = texts("MIT", "sha2-const-stable.txt").unwrap_err();

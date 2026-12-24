@@ -163,16 +163,23 @@ impl<'a> Progress<'a> {
         Some(waited.max(line.unwrap_or(0)))
     }
 
-    /// Whether `step` could start when `event`, its own, came. Version 1 goes
-    /// by the bytes received before it alone.
+    /// Whether `step` could start when `event`, its own, came: at that time,
+    /// and with its line and the response before it read to their ends.
+    /// Version 1 goes by the bytes received before it alone.
     pub fn could_start(&self, step: usize, event: &Event) -> bool {
         match self.version {
             Version::V1 => self.starts(step, u64::MAX).is_some(),
             Version::V2 => {
-                let mut line = self.trigger(step).into_iter();
+                let read = |line: u64| {
+                    let read = self.bytes.get(line as usize..event.received as usize);
+                    read.is_some_and(|read| read.contains(&b'\n'))
+                };
+                let before = step.checked_sub(1);
+                let response = before.and_then(|before| self.responses.get(&before));
+                let line = self.trigger(step).map(|marker| marker.line);
+                let mut lines = line.into_iter().chain(response.map(|line| line.offset));
                 let starts = self.starts(step, event.at_ns);
-                line.all(|marker| marker.line < event.received)
-                    && starts.is_some_and(|starts| starts <= event.at_ns)
+                lines.all(read) && starts.is_some_and(|starts| starts <= event.at_ns)
             }
         }
     }

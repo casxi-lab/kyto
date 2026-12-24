@@ -442,6 +442,7 @@ it.
 | [VERD-R14](requirements.md#verd-r14) | `a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_bench_that_does_not_know_its_latency_judges_the_time_of_the_match` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_step_that_started_before_it_could_does_not_pass` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_key_that_was_taken_too_late_gives_no_latency` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_look_that_a_step_never_took_does_not_pass_it` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_look_that_may_not_fit_ends_the_cold_boot` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |

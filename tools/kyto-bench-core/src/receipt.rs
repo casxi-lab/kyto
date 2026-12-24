@@ -19,14 +19,15 @@ use serde_json::Value as Json;
 
 use crate::board::{Board, Level};
 use crate::digest::{Sha256, is_lower_hex};
-use crate::display::{Display, FrameSeen, RegionSeen, region_of};
+use crate::display::{Display, FrameSeen, RegionSeen, region_of, was_locked};
 use crate::document::{Header, Version, check};
 use crate::identity::{self, IdentityError, IdentityRecord, ReadMethod, UNKNOWN, Value};
-use crate::instance::{Parameters, Quantity, Role};
+use crate::instance::{Parameters, Quantity, Role, SetBy};
 use crate::lines;
 use crate::names::{GenerationName, PayloadName};
 use crate::observe::{MarkerSeen, Observations};
-use crate::plan::{self, Entry, RunPlan};
+use crate::plan::{self, Entry, MAX_PICTURE_PIXELS, RunPlan};
+use crate::progress::requests;
 use crate::records::{
     self, Capabilities, DeviceRecord, DeviceRole, Measurement, PictureRecord, Series,
 };
@@ -458,8 +459,7 @@ pub enum KeyAction {
     ReleaseAll,
 }
 
-/// Whether the board took a report in time; `Unknown` only when the injector
-/// failed before it said.
+/// Whether the board took a report in time; `Unknown` when nothing tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Taken {
@@ -892,6 +892,13 @@ impl Receipt {
             EventKind::DeviceError { role, .. } => Some(role),
             _ => None,
         };
+        let is_set = |event: &Event| match &event.event {
+            EventKind::SetSignal { signal, .. } => {
+                let mut states = parameters.board_state.iter();
+                states.any(|state| &state.signal == signal && state.set_by == SetBy::Tool)
+            }
+            _ => true,
+        };
         let pictures = inputs.pictures.iter().zip(&plan.pictures);
         check! {
             "/inputs/instance/format_version" => (1..=2).contains(&version), "1 or 2";
@@ -907,6 +914,7 @@ impl Receipt {
             "/entries" => self.events().all(confirmed), "an injector that confirmed gave its starts and its clock";
             "/entries" => self.events().filter_map(failed).all(|role| records::has_role(devices, role)),
                 "a device that failed is one of the bench";
+            "/entries" => self.events().all(is_set), "a signal that is set is one that the tool sets";
             "/inputs/pictures" => inputs.pictures.len() == plan.pictures.len()
                 && pictures.into_iter().all(|(record, picture)| record.is_of(picture)),
                 "the pictures of the plan, in order, with their digests and sizes";
@@ -923,6 +931,8 @@ impl Receipt {
                 check! {
                     at("boot_method") => cold_boot.boot_method == planned.boot_method, "the boot method of the plan's entry";
                     at("display") => cold_boot.display.is_some() == shows, "there exactly for an entry with expect_region steps";
+                    at("display/frames") => cold_boot.display.as_ref().is_none_or(|display| display.frames == 0)
+                        || was_locked(events), "no frame of the board comes without a locked signal";
                     at("measurements") => cold_boot.measurements.len() == planned.measure.len(),
                         "one for each item of measure";
                     at("observations/system_logs") => logs.is_some() == planned.system_log.is_some(),
@@ -935,9 +945,8 @@ impl Receipt {
                 let last = bytes.iter().rposition(|byte| *byte == b'\n');
                 let complete =
                     |marker: &MarkerSeen| last.is_some_and(|last| marker.line <= last as u64);
-                let markers = &seen.markers[..seen.markers.partition_point(complete)];
                 let line = |name: &str, from: u64| {
-                    let mut markers = markers.iter();
+                    let mut markers = seen.markers.iter().filter(|marker| complete(marker));
                     markers.find(|marker| marker.name == name && marker.line >= from)
                 };
                 for (item, (seen, planned)) in cold_boot
@@ -955,19 +964,34 @@ impl Receipt {
                     let at = at(&format!("measurements/{item}"));
                     seen.check(&at, planned, meter, bounds, &file)?;
                 }
-                let mut last = None;
+                let (mut last, mut once) = (None, BTreeSet::new());
+                let end = events
+                    .iter()
+                    .find(|event| matches!(event.event, EventKind::End { .. }));
+                let end = end.map_or(u64::MAX, |end| end.at_ns);
+                let asks = requests(planned);
                 for (position, event) in events.iter().enumerate() {
                     let place = place(planned, event).map(|place| (place, event.received));
                     let follows = |(before, received): ((usize, u8), u64)| {
                         place.is_none_or(|(place, now)| place > before && now >= received)
                     };
-                    let unknown = matches!(
-                        event.event,
+                    let (unknown, taken_at) = match event.event {
                         EventKind::Inject {
-                            taken: Taken::Unknown,
-                            ..
-                        }
-                    );
+                            taken, taken_at_ns, ..
+                        } => (taken == Taken::Unknown, taken_at_ns),
+                        _ => (false, None),
+                    };
+                    let single = match event.event {
+                        EventKind::CaptureReady {} => Some("capture_ready"),
+                        EventKind::UsbLoad { .. } => Some("usb_load"),
+                        EventKind::Attach { .. } => Some("attach"),
+                        EventKind::Detach { .. } => Some("detach"),
+                        _ => None,
+                    };
+                    let asked = match event.event {
+                        EventKind::LogRequest { after_step, .. } => asks.contains(&after_step),
+                        _ => true,
+                    };
                     let mut later = events[position..].iter();
                     check! {
                         at(&format!("events/{position}")) => is_of_step(planned, event),
@@ -975,9 +999,22 @@ impl Receipt {
                         at(&format!("events/{position}")) => last.is_none_or(follows),
                             "the events of the steps stand in their order, each once";
                         at(&format!("events/{position}")) => !unknown || later.any(|event| failed(event) == Some(Role::Input)),
-                            "a report of which nothing is known comes before the failure of the injector";
+                            "a device_error of the injector follows a report of which nothing is known";
+                        at(&format!("events/{position}")) => taken_at.is_none_or(|at| at <= end),
+                            "the board takes a report before its cold boot ends";
+                        at(&format!("events/{position}")) => single.is_none_or(|kind| once.insert(kind)),
+                            "a cold boot has such an event once";
+                        at(&format!("events/{position}")) => asked, "a run asks for the record after certain steps only";
                     }
                     last = place.or(last);
+                }
+                let asked = |step: &usize| {
+                    let mut events = events.iter();
+                    events.any(|event| matches!(event.event, EventKind::LogRequest { after_step, .. } if after_step == *step))
+                };
+                let reached = last.map_or(0, |((step, _), _)| step);
+                check! {
+                    at("events") => asks.range(..reached).all(asked), "a run asks for the record before its next step";
                 }
                 if let Some(display) = &cold_boot.display {
                     let rgb = parameters
@@ -1045,18 +1082,27 @@ fn names_its_events(seen: &Observations, entry: &Entry, events: &[Event]) -> boo
     }) && logs.all(|log| is_request(log.request_event))
 }
 
-/// Whether `event` names a step of `entry` that it can be of.
+/// Whether `event`, if it is of a step, is of one of `entry` that does this,
+/// with the bytes or the key of the plan.
 fn is_of_step(entry: &Entry, event: &Event) -> bool {
     let step = |index: usize| entry.steps().get(index);
     match &event.event {
-        EventKind::Send { step: index, .. } => {
-            step(*index).is_some_and(|step| step.send().is_some())
+        EventKind::Send {
+            step: index,
+            bytes_base64: bytes,
+        } => {
+            let send = step(*index).and_then(|step| step.send());
+            send.is_some_and(|send| send.send.as_bytes() == bytes.0)
         }
         EventKind::AwaitRegion { step: index } => {
             step(*index).is_some_and(|step| step.expect_region().is_some())
         }
-        EventKind::LogRequest { after_step, .. } => {
-            entry.system_log.is_some() && step(*after_step).is_some()
+        EventKind::LogRequest {
+            bytes_base64: bytes,
+            ..
+        } => {
+            let log = entry.system_log.as_ref();
+            log.is_some_and(|log| log.send.as_bytes() == bytes.0)
         }
         EventKind::Inject {
             step: index,
@@ -1128,6 +1174,8 @@ fn check_display(
                     .read(&bytes.0, region.width, region.height, picture)
             })
         };
+        let next = display.looks.get(index + 1);
+        let is_last = next.is_none_or(|next| next.step != look.step);
         frames.extend([look.first.sequence, look.last.sequence]);
         let after = match last {
             Some((step, _)) if step < look.step => true,
@@ -1157,6 +1205,8 @@ fn check_display(
             &at => look.outliers <= Some(pixels), "at most every pixel is an outlier";
             &at => look.pixels_base64.as_ref().is_none_or(|bytes| read(bytes) == Some(look.reading())),
                 "the pixels read as the look says";
+            &at => look.pixels_base64.is_none() || (is_last && pixels <= MAX_PICTURE_PIXELS),
+                "only the last look of a step holds pixels, those of a region that is not too large";
         }
         last = Some((look.step, look.last));
     }

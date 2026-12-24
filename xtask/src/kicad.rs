@@ -48,6 +48,9 @@ pub const IGNORED: [(&str, &str); 6] = [
     ),
 ];
 
+/// The key of the check that finds missing connections.
+const MISSING_CONNECTION: &str = "unconnected_items";
+
 /// The name of the rule in [`CANARY`].
 const CANARY_NAME: &str = "every footprint fails this";
 
@@ -188,22 +191,44 @@ impl Report {
         problems
     }
 
-    /// Those of the `exclusions` of a project file that match no violation of
-    /// the report. An exclusion names the kind of the violation, its position
-    /// and the UUIDs of its objects, with a `|` between them. It may match
-    /// more than one violation: KiCad reports two vias that are too close to
-    /// each other once for every copper layer.
-    pub fn stale<'a>(&self, exclusions: &'a [(String, String)]) -> Vec<&'a str> {
-        exclusions
+    /// Every problem of the `exclusions` of a project file under rule 2. An
+    /// exclusion names the kind of the violation, its position and the UUIDs
+    /// of its objects, with a `|` between them. It may match more than one
+    /// violation: KiCad reports two vias that are too close to each other once
+    /// for every copper layer.
+    ///
+    /// Missing connections are only counted. KiCad finds their exclusions by
+    /// the position, uses each of them once, and may name another object at
+    /// that position than the exclusion does, such as the track that starts
+    /// at a pad in place of the pad.
+    pub fn stale(&self, exclusions: &[(String, String)]) -> Vec<String> {
+        let (connections, others): (Vec<&str>, Vec<&str>) = exclusions
             .iter()
             .map(|(what, _)| what.as_str())
+            .partition(|what| what.split('|').next() == Some(MISSING_CONNECTION));
+        let mut problems: Vec<String> = others
+            .into_iter()
             .filter(|what| {
                 let fields: Vec<&str> = what.split('|').collect();
                 !self.excluded.iter().any(|(kind, uuids)| {
                     fields[0] == kind && uuids.iter().all(|uuid| fields.contains(&uuid.as_str()))
                 })
             })
-            .collect()
+            .map(|what| format!("no violation matches the exclusion {what}"))
+            .collect();
+        let missing = self
+            .excluded
+            .iter()
+            .filter(|(kind, _)| kind == MISSING_CONNECTION)
+            .count();
+        if missing < connections.len() {
+            problems.push(format!(
+                "only {missing} missing connections match these {} exclusions: {}",
+                connections.len(),
+                connections.join(", ")
+            ));
+        }
+        problems
     }
 }
 
@@ -314,8 +339,9 @@ pub fn rules_problem(text: &str) -> Option<String> {
     problem
 }
 
-/// The names of the copper layers of the board `text`.
-pub fn copper_layers(text: &str) -> Result<Vec<String>, String> {
+/// The names of the copper layers of the board `text` and of those of the
+/// `others` that it uses.
+pub fn layers(text: &str, others: &[&str]) -> Result<Vec<String>, String> {
     let nodes = sexpr::parse(text)?;
     let layers: Vec<String> = nodes
         .iter()
@@ -323,10 +349,10 @@ pub fn copper_layers(text: &str) -> Result<Vec<String>, String> {
         .filter(|node| node.name() == Some("layers"))
         .flat_map(|layers| layers.items())
         .filter_map(|layer| layer.items().get(1)?.text())
-        .filter(|name| name.ends_with(".Cu"))
+        .filter(|name| name.ends_with(".Cu") || others.contains(name))
         .map(str::to_string)
         .collect();
-    if layers.len() < 2 {
+    if layers.iter().filter(|name| name.ends_with(".Cu")).count() < 2 {
         return Err("has fewer than two copper layers".to_string());
     }
     Ok(layers)
@@ -449,18 +475,47 @@ mod tests {
         let report = design(&format!("{clearance}, {clearance}"));
         assert_eq!(
             report.stale(std::slice::from_ref(&matching)),
-            Vec::<&str>::new()
+            Vec::<String>::new()
         );
         for stale in [
             "clearance|1250000|1000000|u-1|u-3",
             "hole_clearance|1250000|1000000|u-1|u-2",
         ] {
             let exclusions = [matching.clone(), exclusion(stale)];
-            assert_eq!(report.stale(&exclusions), [stale]);
+            assert_eq!(
+                report.stale(&exclusions),
+                [format!("no violation matches the exclusion {stale}")]
+            );
         }
         // A violation that is not excluded does not count.
         let report = design(&clearance.replace("true", "false"));
         assert_eq!(report.stale(&[matching]).len(), 1);
+    }
+
+    #[test]
+    fn an_exclusion_of_a_missing_connection_may_name_another_object() {
+        let connection = r#"{
+            "comment": "joined by the cable",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                { "description": "Track [A] on F.Cu", "pos": { "x": 1.0, "y": 1.0 }, "uuid": "track" },
+                { "description": "Pad 1 [A] of J1", "pos": { "x": 9.0, "y": 1.0 }, "uuid": "pad-2" }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }"#;
+        let exclusion = |x: usize| {
+            (
+                format!("unconnected_items|{x}|1000000|F.Cu|2|pad-1|pad-2"),
+                "a reason".to_string(),
+            )
+        };
+        let report = design(connection);
+        assert_eq!(report.stale(&[exclusion(1)]), Vec::<String>::new());
+        let found = report.stale(&[exclusion(1), exclusion(2)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("only 1 missing connections match these 2 exclusions"));
     }
 
     #[test]
@@ -593,16 +648,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_copper_layers_of_a_board() {
+    fn reads_the_layers_that_a_board_uses() {
         let board = "(kicad_pcb (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user)))";
         assert_eq!(
-            copper_layers(board),
-            Ok(vec![
-                "F.Cu".to_string(),
-                "In1.Cu".to_string(),
-                "B.Cu".to_string()
-            ])
+            layers(board, &["F.Mask", "B.Mask"]),
+            Ok(["F.Cu", "In1.Cu", "B.Cu", "F.Mask"]
+                .map(str::to_string)
+                .to_vec())
         );
-        assert!(copper_layers("(kicad_pcb)").is_err());
+        assert!(layers("(kicad_pcb (layers (1 \"F.Mask\" user)))", &["F.Mask"]).is_err());
     }
 }

@@ -362,7 +362,7 @@ license = "CERN-OHL-P-2.0"
 tool = "kicad"
 
 [[file]]
-path = "electrical/landscape-board/gerber/landscape-board-F_Cu.gtl"
+path = "electrical/landscape-board/gerber/landscape-board-F_Cu.gbr"
 sha256 = "230057b8495b0936dde3a4c8dcdbba598ef3a6dc4d2cdabcc6f5307b91794541"
 size = 411870
 type = "generated"

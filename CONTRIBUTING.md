@@ -39,7 +39,8 @@ first one that fails:
 4. `design-tools`: a workflow obtains a design tool, and `README.md`,
    `AGENTS.md`, `docs/scope.md` and this page state its version, only as
    `xtask/design-tools.toml` registers it; they name another release by its
-   series, such as `KiCad 9`;
+   series, such as `KiCad 9`. The locked Python packages in
+   `xtask/design/requirements.txt` hold the same version of build123d;
 5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
@@ -140,8 +141,9 @@ repository. It needs Docker, Python 3.12 and a network connection to get the
 tools. CI runs it as the job `design files` of `.github/workflows/check.yml`
 on a hosted `ubuntu-24.04` (x86_64) runner, because KiCad's container image is
 for x86_64 only, and uploads the reports, the exports and a receipt in the
-format above as the artifact `design-files-<commit>-<attempt>`. Its steps run
-in order and stop at the first one that fails:
+format above as the artifact `design-files-<commit>-<attempt>`. The job is not
+a required check yet. Its steps run in order and stop at the first one that
+fails:
 
 1. `tools`: gets the container image of KiCad by its digest, installs the
    Python packages of
@@ -176,8 +178,8 @@ custom rules or cannot compare a board with its schematic. A project therefore
 also keeps to these rules:
 
 - A KiCad project has a schematic, a board, a project file and a file of
-  custom rules (`.kicad_dru`) with one name in one directory. Its other
-  sheets lie in that directory or below it.
+  custom rules (`.kicad_dru`), which may be empty, with one name in one
+  directory. Its other sheets lie in that directory or below it.
 - An exclusion in the project file has a reason. One of the design rule check
   also matches a violation that is still there.
 - KiCad ignores nine checks unless a project turns them on. A project file

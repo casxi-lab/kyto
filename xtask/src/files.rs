@@ -357,8 +357,13 @@ fn check_kicad_file(tree: &Tree, path: &str, text: &str, problems: &mut Vec<Stri
 /// Every path that leaves the repository among the strings of a project file.
 fn check_json(path: &str, json: &Json, problems: &mut Vec<String>) {
     // The names of nets and sheets, which start with `/`, are only in these
-    // two settings.
-    let names = |key: &str| matches!(key, "net_settings" | "component_class_settings");
+    // settings and in the reasons of exclusions.
+    let names = |key: &str| {
+        matches!(
+            key,
+            "net_settings" | "component_class_settings" | "drc_exclusions" | "erc_exclusions"
+        )
+    };
     let mut open = vec![(json, false)];
     while let Some((value, in_names)) = open.pop() {
         match value {
@@ -662,7 +667,7 @@ mod tests {
         let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"out/${PROJECTNAME}\")))\n  (net_class \"USB\" (add_net \"/home/USB_P\"))\n  (zone (net_name \"/home/USB_P\"))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetname \"/home/keys/\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/home/KEY_ROW\"))\n    (generated (last_netname \"/media/PAIR_N\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part/part.step\"))\n)\n";
         let part = "electrical/lib/part/part.step";
         let models = register("MIT", &format!("{SOURCE}{}", copy_at(part, "solid")));
-        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"../out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
+        let project = "{\"erc\": {\"erc_exclusions\": [[\"pin_not_driven|1|2\", \"/home/SIG has a pull-up\"]]}, \"last_paths\": {\"step\": \"\", \"plot\": \"../out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
         assert_eq!(
             problems(&[
                 ("README.md", ""),

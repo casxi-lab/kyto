@@ -188,10 +188,15 @@ impl PublicReceipt {
                 "a receipt in the form of the format, its keys in order";
             "/receipt" => parsed.format == receipt::FORMAT && parsed.format_version == receipt::FORMAT_VERSION,
                 "a receipt of this version";
-            "/receipt/inputs/board_description/text" => Board::parse(&parsed.inputs.board_description.text).is_ok(),
-                "a board description that this tool reads";
         }
-        Ok(())
+        let board = Board::parse(&parsed.inputs.board_description.text).map_err(|_| {
+            let at = "/receipt/inputs/board_description/text";
+            invalid(at, "a board description that this tool reads")
+        })?;
+        parsed.check_version_1(&board).map_err(|error| match error {
+            ReceiptError::Invalid { at, reason } => invalid(format!("/receipt{at}"), reason),
+            error => error,
+        })
     }
 }
 
@@ -497,6 +502,10 @@ mod tests {
     use crate::instance::Instance;
     use crate::receipt::tests::{example, instance_text};
     use crate::receipt::{Command, EventKind, Serial};
+
+    /// A board description and a run plan of version 2.
+    const BOARD_2: &str = include_str!("../../kyto-bench/tests/data/version-2/board.toml");
+    const PLAN_2: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
 
     /// Console output with the sensitive lines of a network boot, in
     /// documentation values: the board serial 1234abcd, the board's MAC
@@ -1023,6 +1032,47 @@ mod tests {
         refused(
             &|p| p.receipt["inputs"]["board_description"]["text"] = "board".into(),
             "/receipt/inputs/board_description/text",
+        );
+        // A public version of version 1 has nothing that only version 2 has.
+        refused(
+            &|p| {
+                let text = &mut p.receipt["inputs"]["board_description"]["text"];
+                *text = BOARD_2.into();
+            },
+            "/receipt/inputs/board_description/text",
+        );
+        refused(
+            &|p| {
+                let parameters = &mut p.receipt["inputs"]["instance"]["parameters"];
+                parameters["identity"]["format_version"] = 2.into();
+            },
+            "/receipt/inputs/instance/parameters/identity",
+        );
+        refused(
+            &|p| p.receipt["inputs"]["run_plan"]["text"] = PLAN_2.into(),
+            "/receipt/inputs/run_plan/text",
+        );
+        // Nothing else is asked of the plan: one that is no TOML is read.
+        let mut unread = public.clone();
+        unread.receipt["inputs"]["run_plan"]["text"] = "x".into();
+        let text = unread.render();
+        assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(unread));
+        let failed = serde_json::json!({
+            "at_ns": 0, "received": 0, "event": "device_error", "role": "input", "detail": "x",
+        });
+        refused(
+            &|p| {
+                let events = &mut p.receipt["entries"][0]["events"];
+                events.as_array_mut().unwrap().push(failed.clone());
+            },
+            "/receipt/entries",
+        );
+        refused(
+            &|p| {
+                let events = &mut p.receipt["start"]["events"];
+                events.as_array_mut().unwrap().push(failed.clone());
+            },
+            "/receipt/start/events",
         );
         let field = "/entries/0/cold_boots/0/serial/nothing";
         refused(

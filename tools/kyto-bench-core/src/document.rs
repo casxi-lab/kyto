@@ -5,6 +5,23 @@ use std::fmt;
 
 use serde::Deserialize;
 
+/// A version of a format that the tool reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Version {
+    V1,
+    V2,
+}
+
+impl Version {
+    /// The `format_version` of a document of this version.
+    pub fn number(self) -> i64 {
+        match self {
+            Version::V1 => 1,
+            Version::V2 => 2,
+        }
+    }
+}
+
 /// The `format` and `format_version` of a document. They are read before the
 /// rest, so that a document of another format or version is named as such.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -24,6 +41,63 @@ impl Header {
     pub fn is(&self, format: &str, version: i64) -> bool {
         self.format == format && self.format_version == version
     }
+
+    /// The version of `format` that the document is of; `None` for another
+    /// format or a version that the tool does not read.
+    pub fn version(&self, format: &str) -> Option<Version> {
+        [Version::V1, Version::V2]
+            .into_iter()
+            .find(|version| self.is(format, version.number()))
+    }
+}
+
+/// Where `table` has the first of `paths` that it has, a key or a word that
+/// only version 2 of the format has. A path is keys joined by `.`, where `*`
+/// is any key and a list stands for each of its items; `=` and a word at its
+/// end ask for that string.
+pub(crate) fn first_new(table: &toml::Table, paths: &[&str]) -> Option<String> {
+    type Found<'t> = Vec<(String, &'t toml::Value)>;
+    fn items<'t>(values: &Found<'t>) -> Found<'t> {
+        let items = values.iter().flat_map(|(at, value)| match value {
+            toml::Value::Array(items) => {
+                let item = |(index, item)| (format!("{at}[{index}]"), item);
+                items.iter().enumerate().map(item).collect()
+            }
+            value => vec![(at.clone(), *value)],
+        });
+        items.collect()
+    }
+    fn under<'t>(at: &str, table: &'t toml::Table, key: &str) -> Found<'t> {
+        let named = table.iter().filter(|(name, _)| key == "*" || *name == key);
+        named
+            .map(|(name, value)| (format!("{at}{name}"), value))
+            .collect()
+    }
+    paths.iter().find_map(|path| {
+        let (keys, word) = match path.split_once('=') {
+            Some((keys, word)) => (keys, Some(word)),
+            None => (*path, None),
+        };
+        let mut keys = keys.split('.');
+        let mut found = under("", table, keys.next()?);
+        for key in keys {
+            let tables = items(&found);
+            let tables = tables
+                .iter()
+                .filter_map(|(at, value)| Some((at, value.as_table()?)));
+            found = tables
+                .flat_map(|(at, table)| under(&format!("{at}."), table, key))
+                .collect();
+        }
+        match word {
+            Some(word) => {
+                let mut words = items(&found).into_iter();
+                let (at, _) = words.find(|(_, value)| value.as_str() == Some(word))?;
+                Some(format!("{at} = \"{word}\""))
+            }
+            None => found.into_iter().next().map(|(at, _)| at),
+        }
+    })
 }
 
 impl fmt::Display for Header {

@@ -16,13 +16,13 @@ use serde_json::Value as Json;
 
 use crate::board::Board;
 use crate::digest::{Sha256, is_lower_hex};
-use crate::document::{Header, check};
+use crate::document::{Header, Version, check};
 use crate::identity::{self, IdentityError, IdentityRecord, ReadMethod, UNKNOWN, Value};
 use crate::instance::{Parameters, Quantity, Role};
 use crate::lines;
 use crate::names::{GenerationName, PayloadName};
 use crate::observe::Observations;
-use crate::plan::RunPlan;
+use crate::plan::{self, RunPlan};
 
 /// The `format` of a receipt.
 pub const FORMAT: &str = "kyto-bench receipt";
@@ -343,6 +343,16 @@ pub enum EventKind {
     DeviceError { role: Role, detail: String },
 }
 
+impl EventKind {
+    /// The role of the device that failed, for such an event.
+    fn role(&self) -> Option<Role> {
+        match self {
+            EventKind::DeviceError { role, .. } => Some(*role),
+            _ => None,
+        }
+    }
+}
+
 /// A power command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -442,7 +452,7 @@ impl From<IdentityRecord> for RecordedIdentity {
         };
         Self {
             format: identity::FORMAT.into(),
-            format_version: identity::FORMAT_VERSION,
+            format_version: record.version().number(),
             board: record.board().into(),
             fields: record.entries().iter().map(value).collect(),
         }
@@ -533,6 +543,27 @@ impl Receipt {
         Ok(receipt)
     }
 
+    /// Checks that the receipt, whose board description is `board`, holds no
+    /// document and no device role of version 2.
+    pub(crate) fn check_version_1(&self, board: &Board) -> Result<(), ReceiptError> {
+        let identity = &self.inputs.instance.parameters.identity;
+        let mut events = self.entries.iter().flat_map(|entry| {
+            let cold_boots = entry.cold_boots.iter();
+            let own = entry.events.iter();
+            own.chain(cold_boots.flat_map(|cold_boot| &cold_boot.events))
+        });
+        let newer = |event: &Event| event.event.role().is_some_and(Role::is_new);
+        let plan = plan::version_of(&self.inputs.run_plan.text);
+        check! {
+            "/inputs/run_plan/text" => plan != Some(Version::V2), HOLDS_V1;
+            "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
+            "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
+            "/start/events" => !self.start.events.iter().any(newer), FOUR_ROLES;
+            "/entries" => !events.any(newer), FOUR_ROLES;
+        }
+        Ok(())
+    }
+
     /// Checks the rules that tie the fields of a receipt together: the forms
     /// of the nonce and the commit; `evidence` lists exactly the reasons that
     /// apply and is eligible exactly when it lists none; the recorded texts
@@ -557,6 +588,7 @@ impl Receipt {
             .map_err(fails("/inputs/instance/parameters"))?;
         let pins = &parameters.pins;
         plan.check(&read, pins).map_err(fails(plan_at))?;
+        self.check_version_1(&read)?;
         let applies = [
             tool.commit.is_none(),
             tool.clean != Some(true),
@@ -722,6 +754,8 @@ pub(crate) fn decoded(at: &str, text: &str) -> Option<Vec<u8>> {
 }
 
 const DIGEST: &str = "the SHA-256 of the recorded text";
+const HOLDS_V1: &str = "a receipt of version 1 holds documents of version 1 only";
+const FOUR_ROLES: &str = "version 1 has four device roles";
 const NOT_RUN: &str = "only an entry is NOT RUN";
 const BETWEEN_CHUNKS: &str =
     "a send comes between two chunks: at the offset of a chunk or the length";
@@ -1449,6 +1483,30 @@ steps = [{ after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 
         );
         receipt.inputs.run_plan = record(&plan);
         assert_eq!(invalid_at(&receipt), "/inputs/run_plan/text");
+        // A receipt of version 1 holds no document and no role of version 2.
+        let second = |text: &str| text.replacen("format_version = 1", "format_version = 2", 1);
+        let mut receipt = example();
+        receipt.inputs.run_plan = record(&second(PLAN));
+        assert_eq!(invalid_at(&receipt), "/inputs/run_plan/text");
+        let mut receipt = example();
+        let text = record(&second(RASPBERRY_PI_5));
+        (
+            receipt.inputs.board_description.sha256,
+            receipt.inputs.board_description.text,
+        ) = (text.sha256, text.text);
+        assert_eq!(invalid_at(&receipt), "/inputs/board_description/text");
+        let gone = || EventKind::DeviceError {
+            role: Role::Input,
+            detail: "gone".into(),
+        };
+        let mut receipt = example();
+        receipt.start.events.push(event(100_000_000, 0, gone()));
+        assert_eq!(invalid_at(&receipt), "/start/events");
+        let mut receipt = example();
+        receipt.entries[0]
+            .events
+            .push(event(100_000_000, 0, gone()));
+        assert_eq!(invalid_at(&receipt), "/entries");
         // Parameters that an instance configuration could not hold.
         type Edit = fn(&mut Parameters);
         let edits: [Edit; 4] = [

@@ -1,0 +1,48 @@
+# A run plan for the synthetic module that uses every key that version 2 of
+# the format adds. Its digests are those of no bytes: no test boots it.
+format = "kyto-bench run plan"
+format_version = 2
+board = "synthetic-module"
+
+[[pictures]]
+name = "field-one"
+file = "field-one.rgb"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+width = 400
+height = 48
+
+[[entries]]
+name = "keys"
+payload_dir = "keys"
+payload = [{ name = "board-b.dtb", sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }]
+cold_boots = 1
+boot_timeout_ms = 60000
+end = { marker = "halted" }
+boot_method = "usb"
+board_state = { radio = "high" }
+after_failed_step = "continue"
+markers = [
+  { name = "ready", line = '^ready$' },
+  { name = "record", line = '^record begins$' },
+  { name = "record-end", line = '^record ends$' },
+  { name = "halted", line = '^halted$' },
+]
+regions = [
+  { name = "field", x = 40, y = 400, width = 400, height = 48 },
+  { name = "code", x = 0, y = 0, width = 64, height = 32 },
+]
+steps = [
+  { after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 1000 },
+  { expect_region = "code", method = "pattern", columns = 4, rows = 2, cells = "01011010", timeout_ms = 1000, since = "none" },
+  { inject = "press", usage = 0x1E, label = "one", taken_within_ms = 100, trace = '^key seq=(?P<value>[0-9]+)$', wait_ms = 17 },
+  { expect_region = "field", method = "exact", sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", timeout_ms = 1000, max_latency_ns = 100000000 },
+  { inject = "release", usage = 0x1E, taken_within_ms = 100 },
+  { inject = "hold", page = 0x0C, usage = 0x223, hold_ms = 500, taken_within_ms = 100 },
+  { expect_region = "field", method = "tolerance", picture = "field-one", max_channel_difference = 8, max_outliers_ppm = 5000, timeout_ms = 1000, since = "one" },
+  { after = "ready", inject = "release_all", taken_within_ms = 100 },
+]
+system_log = { send = "record\r", from = "record", to = "record-end", timeout_ms = 2000, every_presses = 50 }
+measure = [
+  { meter = "running", period_ms = 100 },
+  { meter = "core", from = "ready", to = "halted", period_ms = 1000, max_lost = 2 },
+]

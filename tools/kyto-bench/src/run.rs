@@ -392,6 +392,9 @@ impl Flow<'_> {
                     let ready = Nanos::from_millis(parameters.console.ready_timeout_ms);
                     capture.open(&mut *self.bench.console, clock.now().saturating_add(ready))
                 }
+                // Only a description of version 2 has this step, and
+                // `Inputs::read` refuses one: a run cannot set a signal yet.
+                Step::SetSignals => false,
                 Step::PowerOn => {
                     let events = &mut capture.events;
                     on = switch_confirmed(&mut self.bench, confirmation, Command::On, events, 0);
@@ -448,7 +451,9 @@ impl Flow<'_> {
             let got = match capture.matcher.armed() {
                 Some(step) if now <= boot => match capture.receive_held(console, now) {
                     Ok(Got::Deadline) => {
-                        let bytes = entry.steps()[step].send.as_bytes();
+                        // `Inputs::read` refuses a plan with other steps.
+                        let send = entry.steps()[step].send();
+                        let bytes = send.map_or(&[][..], |send| send.send.as_bytes());
                         capture.send(console, step, bytes).map(|()| Got::Bytes)
                     }
                     got => got,

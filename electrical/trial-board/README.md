@@ -7,12 +7,16 @@ made. It holds one instance of each hard task that the boards of the device
 will have:
 
 - a connector with 40 contacts at a pitch of 0.35 mm (J2), every contact
-  connected and every signal routed out of its footprint;
+  connected and every signal routed out of its footprint. The +3V3 contacts
+  feed no load of the converter's full current;
 - a QFN with 56 pins at a pitch of 0.4 mm and a thermal pad (U1), with a
-  capacitor at every supply pin;
+  capacitor at every supply pin; pins 48 and 49 share one;
 - a differential pair of 90 ohms from a USB-C receptacle (J1) to the QFN;
 - a buck converter for 1 A (U2, L1, C1, C2, R7, R8);
 - a ground plane that no track cuts.
+
+The flash memory (U3) has neither a boot button nor a pull-up at its select
+input: there is no firmware to load, and the debug port of U1 is on J2.
 
 ## Layers
 
@@ -35,9 +39,9 @@ stackup for this board.
 
 Tracks of 0.147 mm with a gap of 0.253 mm on `F.Cu`, over the ground of
 `In1.Cu`: the values of the class `90R` in the same KiCad files. The ground of
-`F.Cu` keeps at least 0.3 mm away from the pair, so that the pair is a
-microstrip and not a coplanar line. Its impedance was calculated in three
-ways, with H = 0.09 mm, T = 0.035 mm, W = 0.147 mm, S = 0.253 mm and a relative
+`F.Cu` keeps at least 0.3 mm away from the tracks of the pair, so that the pair
+is a microstrip and not a coplanar line; only the ground contacts of parts and
+the tracks to them come nearer. Its impedance was calculated in three ways, with H = 0.09 mm, T = 0.035 mm, W = 0.147 mm, S = 0.253 mm and a relative
 permittivity Er = 4.5:
 
 1. With the two formulas of a [data sheet of Texas Instruments][ti], section
@@ -76,9 +80,10 @@ Besides the limits and the classes of the project file,
 ## Libraries
 
 Every symbol, and every footprint but one, is of KiCad 10.0.9.
-`trial-board.pretty` holds the footprint of J2, drawn from the land pattern
+`Connector_Trial.pretty` holds the footprint of J2, drawn from the land pattern
 that its manufacturer publishes; its odd contacts are in the lower row, as in
-KiCad's own footprints of this kind of connector.
+KiCad's own footprints of this kind of connector. The name of the library
+starts with `Connector` because the symbol of J2 asks for such a footprint.
 
 [cm5io]: https://pip.raspberrypi.com/categories/1098-design-files
 [ti]: https://www.ti.com/lit/ds/symlink/dp83848-ep.pdf

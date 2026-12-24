@@ -6,9 +6,10 @@
   (constraint track_width (min 0.147mm) (max 0.147mm))
   (condition "A.NetClass == 'USB90'"))
 
-# Copper counts as coupled only within this gap. The totals include the tracks
-# that join the two contacts of each signal under the receptacle, and the
-# places where the pair opens for the contacts and the resistors.
+# Parallel tracks of the pair keep this gap. Where the pair opens for the
+# contacts and the resistors, its tracks are not parallel: these places and the
+# tracks that join the two contacts of each signal under the receptacle count
+# as uncoupled.
 (rule "USB pair"
   (constraint diff_pair_gap (min 0.24mm) (opt 0.253mm) (max 0.27mm))
   (constraint diff_pair_uncoupled (max 5mm))

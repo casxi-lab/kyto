@@ -19,7 +19,7 @@ use kyto_bench::sim::{
 };
 use kyto_bench_core::board::{Board, Level, RASPBERRY_PI_5};
 use kyto_bench_core::digest::Sha256;
-use kyto_bench_core::instance::Instance;
+use kyto_bench_core::instance::{Instance, Role};
 use kyto_bench_core::public::PublicReceipt;
 use kyto_bench_core::receipt::{
     ColdBootRecord, Command, EndReason, Event, EventKind, KeyAction, Outcome, Receipt, Taken,
@@ -564,6 +564,16 @@ fn moment(dir: &str, name: &str) -> u64 {
     cold_boot.events[at.unwrap()].at_ns
 }
 
+/// What the injector said of each report of `cold_boot`.
+fn reports(cold_boot: &ColdBootRecord) -> Vec<(Taken, Option<UsbState>)> {
+    let events = cold_boot.events.iter();
+    let said = events.filter_map(|event| match event.event {
+        EventKind::Inject { taken, usb, .. } => Some((taken, usb)),
+        _ => None,
+    });
+    said.collect()
+}
+
 #[test]
 fn a_key_that_the_board_does_not_take_fails_its_step() {
     let untaken = |knobs: &mut Knobs| knobs.injector.never_taken = true;
@@ -577,15 +587,8 @@ fn a_key_that_the_board_does_not_take_fails_its_step() {
         ("step.region", "1", Outcome::Fail),
     ];
     assert_eq!(failures(&cold_boot), failed);
-    let reports: Vec<_> = cold_boot
-        .events
-        .iter()
-        .filter_map(|event| match event.event {
-            EventKind::Inject { taken, usb, .. } => Some((taken, usb)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(reports, [(Taken::No, Some(UsbState::Configured))]);
+    let untaken_report = (Taken::No, Some(UsbState::Configured));
+    assert_eq!(reports(&cold_boot), [untaken_report]);
 
     // The whole plan goes on after a step that failed: the release of the
     // hold is sent all the same, and the record of the system comes.
@@ -921,11 +924,7 @@ fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_s
         (status, end(&cold_boot)),
         (cli::BENCH_FAULT, Some(EndReason::DeviceError))
     );
-    let taken = cold_boot.events.iter().find_map(|event| match event.event {
-        EventKind::Inject { taken, .. } => Some(taken),
-        _ => None,
-    });
-    assert_eq!(taken, Some(Taken::Unknown), "{:?}", cold_boot.events);
+    assert_eq!(reports(&cold_boot), [(Taken::Unknown, None)]);
     let restarts = |knobs: &mut Knobs| knobs.injector.restarts_at = Some(Nanos(attached + MS));
     let (cold_boot, _, status) = boot("restarted", &pressing(), &instance(), restarts);
     assert_eq!(status, cli::BENCH_FAULT);
@@ -934,6 +933,32 @@ fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_s
         failed.contains(&("input.link", "detach", Outcome::Fault)),
         "{failed:?}"
     );
+}
+
+#[test]
+fn a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench() {
+    let unsure = |knobs: &mut Knobs| knobs.injector.unsure = true;
+    let (cold_boot, _, status) = boot("unsure", &pressing(), &instance(), unsure);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+    let unknown = (Taken::Unknown, Some(UsbState::Configured));
+    assert_eq!(reports(&cold_boot), [unknown]);
+    let said = cold_boot
+        .events
+        .iter()
+        .find_map(|event| match &event.event {
+            EventKind::DeviceError { role, detail } => Some((*role, &detail[..])),
+            _ => None,
+        });
+    let detail = "the simulated injector cannot tell what the board took";
+    assert_eq!(said, Some((Role::Input, detail)));
+    let failed = failures(&cold_boot);
+    for fault in [("step.taken", "0"), ("device.error", "input")] {
+        let expected = (fault.0, fault.1, Outcome::Fault);
+        assert!(failed.contains(&expected), "{expected:?} is in {failed:?}");
+    }
 }
 
 #[test]

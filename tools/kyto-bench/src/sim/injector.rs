@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use kyto_bench_core::steps::{KEYBOARD_PAGE, MAX_HELD};
 
 use crate::device::{
-    Answer, DeviceError, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState,
+    Answer, DeviceError, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState, Word,
 };
 
 use super::world::{SimWorld, World};
@@ -31,6 +31,9 @@ pub struct InjectorKnobs {
     /// The board never takes a report that is sent while this is set, as when
     /// it stopped polling.
     pub never_taken: bool,
+    /// The injector cannot tell whether the board took a report that it did
+    /// take.
+    pub unsure: bool,
     /// The injector does not say that it connected or disconnected its
     /// keyboard, though it does.
     pub silent: bool,
@@ -201,8 +204,15 @@ impl KeyInjector for SimInjector {
             (true, false) => UsbState::Attached,
             (true, true) => UsbState::Configured,
         };
+        let word = match taken_at {
+            Some(_) if world.knobs.injector.unsure => {
+                Word::Unknown("the simulated injector cannot tell what the board took".into())
+            }
+            Some(at) => Word::Taken(at),
+            None => Word::None,
+        };
         Ok(Answer {
-            taken_at,
+            word,
             usb: Some(usb),
             injector_ns: taken_at.map(|at| injector_ns(world, at)),
         })
@@ -238,7 +248,7 @@ mod tests {
     /// What a report that the board took at `at` ms gives.
     fn taken(at: u64) -> Result<Answer, DeviceError> {
         Ok(Answer {
-            taken_at: Some(ms(at)),
+            word: Word::Taken(ms(at)),
             usb: Some(UsbState::Configured),
             injector_ns: Some(ms(at).0),
         })
@@ -331,7 +341,24 @@ mod tests {
         assert_eq!((link.sent_at, link.said), (ms(80), None));
         assert_eq!(world.now(), ms(95));
         injector.send(Report::Press(key(0x04))).unwrap();
-        assert!(injector.taken(ms(100)).unwrap().taken_at.is_some());
+        let answer = injector.taken(ms(100)).unwrap();
+        assert!(matches!(answer.word, Word::Taken(_)));
+    }
+
+    #[test]
+    fn an_injector_that_cannot_tell_says_so_when_the_board_took_the_report() {
+        let (world, mut injector) = bench();
+        world.knobs().injector.taken_after = ms(20);
+        world.knobs().injector.unsure = true;
+        injector.send(Report::Press(key(0x04))).unwrap();
+        assert_eq!(injector.taken(ms(10)), untaken(UsbState::Configured));
+        let answer = injector.taken(ms(100)).unwrap();
+        assert!(matches!(answer.word, Word::Unknown(_)));
+        assert_eq!((world.now(), world.key_reports().len()), (ms(20), 1));
+        // The next report is told again.
+        world.knobs().injector.unsure = false;
+        injector.send(Report::ReleaseAll).unwrap();
+        assert_eq!(injector.taken(ms(100)), taken(40));
     }
 
     #[test]

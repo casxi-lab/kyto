@@ -26,7 +26,7 @@ use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, KeyAction, T
 use kyto_bench_core::records::Measurement;
 use kyto_bench_core::steps::{Action, InjectStep, Keys, RegionStep};
 
-use crate::device::{DeviceError, Loading, Nanos, Report, Role};
+use crate::device::{DeviceError, Loading, Nanos, Report, Role, Word};
 use crate::env::Bench;
 use crate::inputs::Inputs;
 use crate::measure::{Measuring, SamplesFile};
@@ -548,7 +548,8 @@ impl<'a> Boot<'a> {
 
     /// Sends the next report of `step` and waits for the board to take it,
     /// while it takes the frames that arrive. The end of the cold boot when
-    /// the press of a hold was not taken, which leaves its release unsent.
+    /// the press of a hold was not taken, which leaves its release unsent. An
+    /// injector that cannot tell whether the board took it is one that failed.
     fn inject(
         &mut self,
         bench: &mut Bench,
@@ -589,12 +590,15 @@ impl<'a> Boot<'a> {
             let until = limit.min(bench.clock.now().saturating_add(SLICE));
             let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
             let now = bench.clock.now();
-            if answer.taken_at.is_some() || now >= limit || bench.interrupt.caught() {
+            if answer.word != Word::None || now >= limit || bench.interrupt.caught() {
                 break answer;
             }
             self.tend(bench, now);
         };
-        let at = answer.taken_at.filter(|at| *at <= limit);
+        let at = match answer.word {
+            Word::Taken(at) => Some(at).filter(|at| *at <= limit),
+            Word::None | Word::Unknown(_) => None,
+        };
         if let EventKind::Inject {
             taken,
             taken_at_ns,
@@ -603,13 +607,17 @@ impl<'a> Boot<'a> {
             ..
         } = &mut self.capture.events[index].event
         {
-            *taken = match at {
-                Some(_) => Taken::Yes,
-                None => Taken::No,
+            *taken = match (at, &answer.word) {
+                (Some(_), _) => Taken::Yes,
+                (None, Word::Unknown(_)) => Taken::Unknown,
+                (None, _) => Taken::No,
             };
             *taken_at_ns = at.map(|at| at.0);
             *usb = answer.usb;
             *injector_ns = answer.injector_ns.filter(|_| at.is_some());
+        }
+        if let Word::Unknown(detail) = answer.word {
+            return Err(DeviceError::new(Role::Input, detail));
         }
         if let (Keys::Hold { ms, .. }, KeyAction::Press) = (inject.keys, action) {
             if at.is_none() && self.entry.after_failed_step == AfterFailedStep::End {

@@ -265,7 +265,7 @@ keeps is whole.** `step.taken` does not pass for an `inject` step that did
 not start or has a report that was not sent, or not taken within
 `taken_within_ms`. It is a failure of the board only when the injector was
 connected and said that the board did not take the report; when the injector
-failed or was not connected, it is a fault of the bench.
+failed, could not tell or was not connected, it is a fault of the bench.
 `system_log.incomplete` fails when the last line of a copy of the record did
 not come in time, or when a key was pressed after the last request.
 
@@ -274,7 +274,8 @@ keyboard configured, in an unknown state and detached, one of which the
 injector lost track, a step without its report and a hold with one of its two;
 and a record without its last line, without a request, and with a key pressed
 after the only request; and runs on simulated devices whose board takes every
-key, which pass, and takes none, which fail.
+key, which pass, and takes none, which fail, and whose injector cannot tell
+whether the board took one, which is `BENCH FAULT`.
 
 ### VERD-R14
 

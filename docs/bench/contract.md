@@ -428,6 +428,7 @@ it.
 | [VERD-R13](requirements.md#verd-r13) | `the_record_of_the_system_under_test_is_whole_and_covers_every_key` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R13](requirements.md#verd-r13) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_board_does_not_take_fails_its_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
 | [VERD-R14](requirements.md#verd-r14) | `a_region_shows_what_its_key_did_and_in_time` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `frames_that_the_capture_device_lost_are_no_failure_of_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |

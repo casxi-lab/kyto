@@ -214,7 +214,7 @@ pub enum Report {
 /// between two reports, however long that is; what a device needs for that,
 /// such as a heartbeat, is the work of its driver. The injector never repeats
 /// a press by itself: key repeat is the work of the software under test. An
-/// injector that cannot tell when the board took a report does not serve.
+/// injector that can never tell when the board took a report does not serve.
 ///
 /// The time at which a command was sent is the clock's just before the device
 /// got it, so nothing that the command caused comes before it.
@@ -232,7 +232,8 @@ pub trait KeyInjector {
     /// this one may replace it or come after it.
     fn send(&mut self, report: Report) -> Result<Nanos, DeviceError>;
     /// Waits until `deadline` for the word that the board took the last
-    /// report sent; that it now took an earlier one does not count.
+    /// report sent, or that this cannot be told; that it now took an earlier
+    /// one does not count.
     fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError>;
 }
 
@@ -254,11 +255,23 @@ pub struct LinkSaid {
     pub injector_ns: u64,
 }
 
+/// What an injector says of the last report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Word {
+    /// Nothing: the board did not take it by then.
+    #[default]
+    None,
+    /// The board took it; when that word reached the bench.
+    Taken(Nanos),
+    /// It cannot tell whether the board took it, for this reason. It will not
+    /// tell later.
+    Unknown(String),
+}
+
 /// What an injector knows of the last report by the end of a wait.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Answer {
-    /// When the word that the board took it reached the bench, if it did.
-    pub taken_at: Option<Nanos>,
+    pub word: Word,
     /// How far the board had got with the keyboard, when that is known.
     pub usb: Option<UsbState>,
     /// The injector's own clock when the board took it, in nanoseconds.

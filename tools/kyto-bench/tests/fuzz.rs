@@ -736,6 +736,10 @@ fn assert_lines(transcript: &[u8], lines: &[Line]) {
     assert_eq!(lines.iter().filter(|line| line.terminated).count(), feeds);
 }
 
+/// A step as the observations show it: its index, the line that triggered it,
+/// its send event and the line of its response.
+type Shown = (usize, Option<u64>, Option<usize>, Option<u64>);
+
 /// Asserts that the markers and steps of `seen` are those that the rules
 /// give, found here from `lines` and `sends` without a matcher: each line,
 /// in order, shows the markers of the board whose forms match its content,
@@ -774,7 +778,7 @@ fn assert_matched(
         .collect();
     assert_eq!(found, markers, "markers");
     let steps = entry.steps();
-    let mut expected: Vec<(usize, Option<u64>, Option<usize>, Option<u64>)> = Vec::new();
+    let mut expected: Vec<Shown> = Vec::new();
     let send_of = |step: usize| sends.iter().find(|send| send.step == step);
     for line in lines.iter().filter(|line| line.terminated) {
         if let Some((step, _, _, response @ None)) = expected.last_mut() {

@@ -721,8 +721,9 @@ impl Builder {
 
     fn identity(&mut self, mut raw: RawIdentity, versions: &[NamedLine]) -> Checked<Vec<Read>> {
         let mut reads: Vec<Read> = Vec::new();
+        let version = self.version;
         let fields = Field::ALL.into_iter();
-        for field in fields.filter(|field| self.version == Version::V2 || !field.is_new()) {
+        for field in fields.filter(|field| version == Version::V2 || !field.is_new()) {
             let at = format!("identity.{field}");
             let Some(listed) = raw.remove(field.name()) else {
                 if field.is_new() {

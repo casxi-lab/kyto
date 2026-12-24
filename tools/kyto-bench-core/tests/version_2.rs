@@ -928,7 +928,7 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             (
                 "width = 64, height = 32",
                 "width = 0, height = 32",
-                "1 to 65535",
+                "entries.keys.regions.code: a side is 1 to 65535",
             ),
             (
                 "{ after = \"ready\", send",
@@ -1108,7 +1108,7 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             (
                 "meter = \"running\", period_ms = 100",
                 "meter = \"running\", period_ms = 60001",
-                "10 ms to 1 min",
+                "entries.keys.measure.0: the period is 10 ms to 1 min",
             ),
             (
                 "to = \"halted\", period",

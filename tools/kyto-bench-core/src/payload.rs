@@ -238,7 +238,7 @@ mod tests {
         };
         let plan = RunPlan::parse(include_str!("../../examples/run-plan.toml")).unwrap();
         let planned = Entry {
-            writes: enables.clone(),
+            writes: *enables,
             ..plan.entries[0].clone()
         };
         let identity = identity("unknown");

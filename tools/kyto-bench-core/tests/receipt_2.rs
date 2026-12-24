@@ -543,9 +543,9 @@ fn a_receipt_with_every_new_key_is_read_and_judged_again() {
     // only the look that matched with a tolerance holds its pixels.
     let display = cold_boot.display.as_ref().unwrap();
     assert_eq!((display.frames, display.lost), (5, 0));
-    let looks: Vec<_> = display.looks.iter();
-    let looks: Vec<_> = looks
-        .into_iter()
+    let looks: Vec<_> = display
+        .looks
+        .iter()
         .map(|look| {
             (
                 look.step,

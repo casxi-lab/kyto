@@ -1532,11 +1532,11 @@ steps = [{ after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 
     #[test]
     fn a_receipt_needs_every_key_of_its_version_and_integers() {
         // A new key left out, at the top and deep inside.
-        for (from, to) in [
-            ("  \"series\": null,\n", ""),
-            ("        \"boot_method\": \"network\",\n", ""),
+        for from in [
+            "  \"series\": null,\n",
+            "        \"boot_method\": \"network\",\n",
         ] {
-            let text = edited(&format!("{from}"), to);
+            let text = edited(from, "");
             let error = Receipt::parse(text.as_bytes()).unwrap_err();
             assert_eq!(error, ReceiptError::NotRendered, "{from}");
         }

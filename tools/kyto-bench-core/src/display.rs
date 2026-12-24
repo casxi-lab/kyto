@@ -272,20 +272,7 @@ impl<'a> Shown<'a> {
             return failure("its region did not match in time");
         };
         let key_step = seen.key_step?;
-        let between = seen.before.map(|before| before.at_ns..=matched.at_ns);
-        let lost = self.events.iter().any(|event| {
-            let state = matches!(
-                event.event,
-                EventKind::DisplaySignal {
-                    state: SignalSeen::Lost
-                }
-            );
-            state
-                && between
-                    .as_ref()
-                    .is_some_and(|between| between.contains(&event.at_ns))
-        });
-        if lost {
+        if self.lost_before_match(&seen) {
             return failure("the signal was lost just before the frame that matched");
         }
         let capture = self.parameters.capture.as_ref();
@@ -333,12 +320,12 @@ impl<'a> Shown<'a> {
     /// Why `step` does not pass the rule `step.latency`, or `None` when it
     /// passes or has no limit. When only frames that are missing just before
     /// the match can be why it may have come too late, that is a fault of the
-    /// bench.
+    /// bench, unless the signal was lost there.
     pub fn latency_failure(&self, step: usize) -> Option<Unmet> {
         let (expect, _) = self.expected(step)?;
         let limit = i64::try_from(expect.max_latency_ns?).unwrap_or(i64::MAX);
-        let seen = self.region(step);
-        let Some(Latency { min_ns, max_ns }) = seen.as_ref().and_then(|seen| seen.latency) else {
+        let latency = |seen: RegionSeen| Some((seen.latency?, seen));
+        let Some((Latency { min_ns, max_ns }, seen)) = self.region(step).and_then(latency) else {
             return Some(Unmet::failed("no latency could be worked out"));
         };
         if max_ns <= limit {
@@ -349,12 +336,22 @@ impl<'a> Shown<'a> {
             return Some(Unmet::failed(above));
         }
         let within = format!("{above}, though at least one that the limit allows");
-        Some(match seen.is_some_and(|seen| seen.follows()) {
+        Some(match seen.follows() || self.lost_before_match(&seen) {
             true => Unmet::failed(within),
             false => Unmet::faulted(format!(
                 "{within}; frames are missing just before the match"
             )),
         })
+    }
+
+    /// Whether the signal was lost between the match and the frame before it.
+    fn lost_before_match(&self, seen: &RegionSeen) -> bool {
+        let Some((before, matched)) = seen.before.zip(seen.matched) else {
+            return false;
+        };
+        let between = before.at_ns..=matched.at_ns;
+        let mut signals = self.signals();
+        signals.any(|(at, state)| state == SignalSeen::Lost && between.contains(&at))
     }
 
     /// Why no frame of the board came for a step that waited for one, the

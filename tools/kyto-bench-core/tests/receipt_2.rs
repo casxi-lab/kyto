@@ -813,6 +813,15 @@ fn frames_that_the_capture_device_lost_are_no_failure_of_the_board() {
     breaks(&missed(2790, 2864), "step.latency", "3", Outcome::Fault);
     breaks(&missed(2883, 2900), "step.latency", "3", Outcome::Fault);
     breaks(&missed(2884, 2900), "step.latency", "3", Outcome::Fail);
+    // They are the board's when it lost the signal there.
+    let lost = [
+        (2790, Act::Frame(OLD)),
+        (2800, display(SignalSeen::Lost)),
+        (2801, Act::Missed),
+        (2850, display(SignalSeen::Locked)),
+        (2864, Act::Frame(NEW)),
+    ];
+    breaks(&shown(&lost), "step.latency", "3", Outcome::Fail);
     // A key that the board did not take is no fault of the bench.
     let mut untaken = missed(2782, 2816);
     for (_, act) in &mut untaken {

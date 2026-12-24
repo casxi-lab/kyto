@@ -880,13 +880,22 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
     assert_eq!(second([&locked, &dark]), Outcome::Fail);
     assert_eq!(second([&locked, &locked]), Outcome::Pass);
     // A device that stalls is the bench's, whatever came before, and so is one
-    // that cannot tell and gives no picture at all, not even one of its own.
+    // that cannot tell and gives no picture at all until the end, not even one
+    // of its own, whatever it gives after it.
     assert_eq!(second([&locked, &shown(&[])]), Outcome::Fault);
-    let silent = dark.into_iter().map(|(at, act)| match act {
-        Act::Event(EventKind::DisplaySignal { .. }) => (at, display(SignalSeen::Unknown)),
-        act => (at, act),
-    });
-    assert_eq!(second([&locked, &silent.collect()]), Outcome::Fault);
+    let end = |act: &Act| is(|event| matches!(event, EventKind::End { .. }))(act);
+    for late in [None, Some(SignalSeen::Lost), Some(SignalSeen::Locked)] {
+        let mut silent = unlocked();
+        for (_, act) in &mut silent {
+            if let Act::Event(EventKind::DisplaySignal { state }) = act {
+                *state = SignalSeen::Unknown;
+            }
+        }
+        let after = 1 + silent.iter().position(|(_, act)| end(act)).unwrap();
+        let late = late.map(|state| (silent[after - 1].0, display(state)));
+        silent.splice(after..after, late);
+        assert_eq!(second([&locked, &silent]), Outcome::Fault);
+    }
 }
 
 /// `script` with everything from `from` ms on `by` ms later.
@@ -920,6 +929,23 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
         script.extend(times.map(|at| (at, Act::Frame(OLD))));
         script.sort_by_key(|(at, _)| *at);
         assert_eq!(stalled(&script, limit, short), gap);
+    }
+    // A device that gives nothing from the key on shows it once two frame
+    // periods have passed since the key was sent, five milliseconds before the
+    // step started, though the baseline came less than ten periods ago. A
+    // single frame after the key shows that the device goes on.
+    for (timeout, frame, stalls) in [
+        (28, None, false),
+        (29, None, true),
+        (150, None, true),
+        (150, Some(2751), false),
+    ] {
+        let mut script = passing();
+        script.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at < 2740);
+        script.extend(frame.map(|at| (at, Act::Frame(OLD))));
+        script.sort_by_key(|(at, _)| *at);
+        let to = format!("timeout_ms = {timeout}, max_latency_ns");
+        assert_eq!(stalled(&script, limit, &to), stalls, "{timeout} ms");
     }
     // A step without a key sees no frame before its start: nothing tells
     // before two frame periods, 33.3 ms, have passed.

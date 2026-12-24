@@ -28,13 +28,11 @@ jobs:
           mkdir -p out && cp -R electrical/trial-board out/board && chmod -R a+rwX out
           run() { docker run --rm --network none --volume "$PWD/out:/work" --workdir /work/board "$image" kicad-cli "$@"; echo "status $?"; }
           run sch export svg --no-background-color --output /work/schematic trial-board.kicad_sch
-          run pcb upgrade --help | head -5
-          run pcb export svg --help
           for layers in F.Cu,Edge.Cuts B.Cu,Edge.Cuts In1.Cu,Edge.Cuts In2.Cu,Edge.Cuts F.Cu,F.Mask,F.SilkS,F.CrtYd,Edge.Cuts; do
-            run pcb export svg --mode-single --page-size-mode 2 --exclude-drawing-sheet --layers "$layers" --output "/work/$(echo "$layers" | tr ',.' '--').svg" trial-board.kicad_pcb
+            run pcb export svg --mode-single --check-zones --page-size-mode 2 --exclude-drawing-sheet --layers "$layers" --output "/work/$(echo "$layers" | tr ',.' '--').svg" trial-board.kicad_pcb
           done
           run pcb render --side top --output /work/top.png trial-board.kicad_pcb
-          ls -la out out/schematic
+          run pcb render --side bottom --output /work/bottom.png trial-board.kicad_pcb
 
       - name: Upload the pictures
         if: always()

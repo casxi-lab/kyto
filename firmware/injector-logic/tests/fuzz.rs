@@ -7,7 +7,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{A, MS, start};
-use injector_logic::{BusEvent, Injector, Input, LAPSE_US, Outcome, Output, RELEASE_US};
+use injector_logic::{BusEvent, Injector, Input, LAPSE_US, OFF_US, Outcome, Output, RELEASE_US};
 use kyto_link::{
     Answer, Cause, Command, CommandKind, Faults, Frames, KeyReport, MAX_FRAME, Reason, Release,
     Reply, Reset, Usb, Why, decode, encode,
@@ -44,6 +44,14 @@ impl Rng {
     }
 }
 
+/// A report of a `keys` command after it was given to the USB controller.
+struct Sent {
+    /// The time that the board has for it is over then.
+    due: u64,
+    /// Whether the bus did not run at some time since.
+    bus_stopped: bool,
+}
+
 /// The chip and the board, as the firmware would see them.
 struct Model {
     injector: Injector,
@@ -57,12 +65,18 @@ struct Model {
     wanted: bool,
     /// The time by which it has to go off after a `detach`.
     off_by: Option<u64>,
-    /// Whether there was a fault.
+    /// The time since which it is off.
+    off_since: u64,
+    /// Whether there was a fault, and whether it was given as one.
     faulted: bool,
+    told: bool,
     /// The times of the commands that counted as signs of life.
     signs: Vec<u64>,
+    frames: Frames,
     /// The report in the buffer of the USB controller.
     buffer: Option<(u32, KeyReport)>,
+    /// The reports of `keys` commands, by their tickets.
+    sent: BTreeMap<u32, Sent>,
     /// The report that the board took last.
     held: KeyReport,
     /// The data packet, DATA0 or DATA1, of the next report, and the one that the
@@ -75,10 +89,15 @@ struct Model {
     session: u32,
     /// The `keys` commands whose reports have no word yet, with their tickets.
     open: BTreeMap<u16, u32>,
-    /// How often the host read that the keyboard is disconnected.
-    detached: usize,
-    /// The tickets that the board took.
-    taken: Vec<u32>,
+    /// Those that waited when the host or a lapse began to disconnect the
+    /// keyboard, which get no word, and those of which only the injector knows
+    /// whether that or a fault came first.
+    silent: BTreeSet<u16>,
+    either: BTreeSet<u16>,
+    /// The ticket of the last word that the host read.
+    word: u32,
+    /// The tickets that the board took, with the times.
+    taken: BTreeMap<u32, u64>,
     sequence: u16,
     restarted: bool,
     seen: Seen,
@@ -104,17 +123,23 @@ impl Model {
             stuck: false,
             wanted: false,
             off_by: None,
+            off_since: 0,
             faulted: false,
+            told: false,
             signs: Vec::new(),
+            frames: Frames::Stopped,
             buffer: None,
+            sent: BTreeMap::new(),
             held: KeyReport::NONE,
             device: false,
             board: false,
             ends: BTreeMap::new(),
             session: 0,
             open: BTreeMap::new(),
-            detached: 0,
-            taken: Vec::new(),
+            silent: BTreeSet::new(),
+            either: BTreeSet::new(),
+            word: 0,
+            taken: BTreeMap::new(),
             sequence: 0,
             restarted: false,
             seen,
@@ -125,14 +150,52 @@ impl Model {
 
     /// Gives an input and carries out what comes back.
     fn give(&mut self, input: Input) {
+        let is_fault = match input {
+            Input::Fault(faults) => !faults.is_none(),
+            Input::PullUp(on) => on != self.wanted,
+            _ => false,
+        };
+        self.faulted |= is_fault;
         match input {
-            Input::Fault(faults) => self.faulted |= !faults.is_none(),
-            Input::PullUp(on) => self.faulted |= on != self.wanted,
+            Input::Fault(_) => self.told |= is_fault,
             Input::Command(_, Command::Detach) if self.wanted && self.off_by.is_none() => {
                 self.off_by = Some(self.now + RELEASE_US);
             }
+            Input::Bus(BusEvent::Frames(frames)) if self.pull_up => {
+                self.frames = frames;
+                if let Some((ticket, _)) = self.buffer
+                    && let Some(sent) = self.sent.get_mut(&ticket)
+                {
+                    sent.bus_stopped |= frames != Frames::Running;
+                }
+            }
             _ => {}
         }
+        let before = self.injector.state(self.now);
+        let last = self.sequence_that_waits();
+        self.carry_out(input);
+        // The keyboard began to be disconnected while a report waited.
+        if before.waiting
+            && before.session != 0
+            && self.injector.state(self.now).session == 0
+            && let Some(sequence) = last
+        {
+            if is_fault {
+                self.either.insert(sequence);
+            } else {
+                self.silent.insert(sequence);
+            }
+        }
+        assert!(self.off_by.is_none_or(|by| self.now < by));
+    }
+
+    /// The number of the last `keys` command whose report went out.
+    fn sequence_that_waits(&self) -> Option<u16> {
+        let last = self.open.iter().max_by_key(|(_, ticket)| **ticket);
+        last.map(|(sequence, _)| *sequence)
+    }
+
+    fn carry_out(&mut self, input: Input) {
         let mut next = Some(input);
         while let Some(input) = next.take() {
             let Some(output) = self.injector.handle(self.now, input) else {
@@ -154,6 +217,8 @@ impl Model {
                     assert_ne!(session, 0);
                     assert_eq!(session, self.session);
                     assert!(!self.pull_up);
+                    assert!(!self.told, "after a fault");
+                    assert!(self.now >= self.off_since + OFF_US, "too soon");
                     self.wanted = true;
                     self.pull_up = !self.stuck;
                     self.faulted |= self.stuck;
@@ -166,10 +231,15 @@ impl Model {
                     self.buffer = Some((ticket, report));
                     // Else it is the one without keys, which may also come with a
                     // command that is refused.
-                    if let Input::Command(sequence, Command::Keys { .. }) = input
+                    if let Input::Command(sequence, Command::Keys { within_ms, .. }) = input
                         && self.injector.state(self.now).session != 0
                     {
                         self.open.insert(sequence, ticket);
+                        let sent = Sent {
+                            due: self.now + u64::from(within_ms) * MS,
+                            bus_stopped: self.frames != Frames::Running,
+                        };
+                        self.sent.insert(ticket, sent);
                         self.signs.push(self.now);
                     } else {
                         assert_eq!(report, KeyReport::NONE);
@@ -185,7 +255,7 @@ impl Model {
                         0 => self.take(buffer),
                         1 => {
                             if self.chance.one_in(2) {
-                                self.get(buffer);
+                                self.get(buffer, self.now);
                             }
                             self.device = self.chance.one_in(2);
                             Input::Report(ticket, Outcome::Unacknowledged)
@@ -194,6 +264,10 @@ impl Model {
                     })
                 }
                 Output::Disconnect => {
+                    if self.wanted {
+                        self.off_since = self.now;
+                    }
+                    self.frames = Frames::Stopped;
                     self.wanted = false;
                     self.off_by = None;
                     self.pull_up = self.pull_up && self.stuck;
@@ -210,7 +284,6 @@ impl Model {
                 }
             };
         }
-        assert!(self.off_by.is_none_or(|by| self.now < by));
     }
 
     /// The next report is DATA0 again.
@@ -220,19 +293,21 @@ impl Model {
     }
 
     /// The board gets a report.
-    fn get(&mut self, (ticket, report): (u32, KeyReport)) {
+    fn get(&mut self, (ticket, report): (u32, KeyReport), at: u64) {
         if self.device == self.board {
             self.held = report;
-            self.taken.push(ticket);
+            self.taken.insert(ticket, at);
             self.board = !self.board;
         }
     }
 
-    /// The board gets a report, and its acknowledgment arrives.
+    /// The board gets a report, and its acknowledgment arrives. The firmware sees
+    /// it a little later.
     fn take(&mut self, buffer: (u32, KeyReport)) -> Input {
-        self.get(buffer);
+        let taken_us = self.now.saturating_sub(self.chance.below(MS));
+        self.get(buffer, taken_us);
         self.device = !self.device;
-        Input::Report(buffer.0, Outcome::Taken { taken_us: self.now })
+        Input::Report(buffer.0, Outcome::Taken { taken_us })
     }
 
     /// One step: something happens after some time.
@@ -261,8 +336,9 @@ impl Model {
             }
             // The word on a report from before.
             8 if !self.taken.is_empty() => {
-                let ticket = rng.of(&self.taken);
-                Input::Report(ticket, Outcome::Taken { taken_us: self.now })
+                let tickets: Vec<u32> = self.taken.keys().copied().collect();
+                let taken_us = self.now;
+                Input::Report(rng.of(&tickets), Outcome::Taken { taken_us })
             }
             11 | 12 => {
                 let event = rng.of(&[
@@ -290,10 +366,14 @@ impl Model {
                 }
                 None => Input::PullUp(self.pull_up),
             },
-            14 if rng.one_in(16) => {
-                let fault = rng.of(&[Faults::NONE, Faults::CONTROLLER, Faults::LINE_STATE]);
-                Input::Fault(fault)
-            }
+            14 if rng.one_in(16) => Input::Fault(rng.of(&[
+                Faults::NONE,
+                Faults::LINE_STATE,
+                Faults::WATCHDOG_SCOPE,
+                Faults::WATCHDOG_PAUSE,
+                Faults::PULL_UP,
+                Faults::CONTROLLER,
+            ])),
             15 => {
                 self.stuck = rng.one_in(64);
                 Input::BadFrame
@@ -354,6 +434,8 @@ impl Model {
     /// Reads what the injector says, and checks it against the model.
     fn read(&mut self) {
         let mut lapses = Vec::new();
+        // All that is read here waited together.
+        let mut others = false;
         while let Some((sequence, answer)) = self.injector.next_answer() {
             let Answer { reply, state } = answer;
             let mut frame = [0; MAX_FRAME];
@@ -367,10 +449,17 @@ impl Model {
                 Reply::Detached { .. } => 5,
                 Reply::Started => 6,
             });
-            if self.sequence.is_multiple_of(64) {
-                assert_eq!(decode(&line[..line.len() - 1]), Ok((sequence, answer)));
-            }
+            assert_eq!(decode(&line[..line.len() - 1]), Ok((sequence, answer)));
             assert!(state.now_us <= self.now);
+            if matches!(reply, Reply::Taken { .. } | Reply::NotTaken { .. }) {
+                assert!(!others, "a word on a report comes after another packet");
+                assert!(!self.silent.contains(&sequence), "a word on {sequence}");
+                let ticket = self.open[&sequence];
+                assert!(ticket > self.word, "the words are out of order");
+                self.word = ticket;
+            } else {
+                others = true;
+            }
             match reply {
                 Reply::Done {
                     command: CommandKind::Open | CommandKind::Attach | CommandKind::Beat,
@@ -379,17 +468,27 @@ impl Model {
                 Reply::Refused { reason, .. } => {
                     self.seen.reasons.insert(reason);
                 }
-                Reply::Taken { .. } => {
+                Reply::Taken { taken_us } => {
                     let ticket = self.open.remove(&sequence).expect("no word on it yet");
-                    assert!(self.taken.contains(&ticket), "the board took no {ticket}");
+                    assert_eq!(self.taken.get(&ticket), Some(&taken_us), "{ticket}");
                 }
                 Reply::NotTaken { why, .. } => {
                     self.seen.whys.insert(why);
                     let ticket = self.open.remove(&sequence).expect("no word on it yet");
                     assert!(
-                        why == Why::Unacknowledged || !self.taken.contains(&ticket),
+                        why == Why::Unacknowledged || !self.taken.contains_key(&ticket),
                         "the board took {ticket}"
                     );
+                    let sent = &self.sent[&ticket];
+                    match why {
+                        // The board is blamed only when the bus ran all the time.
+                        Why::NotAsked | Why::BusStopped => {
+                            assert_eq!(sent.bus_stopped, why == Why::BusStopped);
+                            assert!(state.now_us >= sent.due);
+                        }
+                        Why::ControllerFault => assert!(self.faulted),
+                        _ => {}
+                    }
                 }
                 Reply::Detached {
                     cause,
@@ -407,7 +506,7 @@ impl Model {
                     }
                     assert!(!state.pull_up);
                     assert_eq!((state.usb, state.session), (Usb::Detached, 0));
-                    self.detached += 1;
+                    assert_eq!(state.frames, Frames::Stopped);
                 }
                 _ => {}
             }
@@ -433,7 +532,9 @@ impl Model {
         }
         assert!(!self.pull_up);
         // Only a report that waited when the keyboard was disconnected has none.
-        assert!(self.open.len() <= self.detached);
+        for sequence in self.open.keys() {
+            assert!(self.silent.contains(sequence) || self.either.contains(sequence));
+        }
         assert_eq!(self.injector.state(self.now).session, 0);
     }
 }

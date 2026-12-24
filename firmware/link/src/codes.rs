@@ -121,7 +121,8 @@ codes! {
     Usb {
         /// The pull-up is off.
         Detached = 0,
-        /// The pull-up is on, and the board has not reset the bus since.
+        /// An `attach` turned the pull-up on, and the board has not reset the bus
+        /// since.
         Attached = 1,
         /// The board reset the bus.
         Reset = 2,

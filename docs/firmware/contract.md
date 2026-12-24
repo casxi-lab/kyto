@@ -8,8 +8,8 @@ hold, and lists what no test shows yet.
 
 | Function | Package | Requirements |
 | --- | --- | --- |
-| `Receiver::push`, `decode`, `encode` | `kyto-link` | `LINK-R01` to `LINK-R03` |
-| `Injector::new`, `Injector::handle`, `Injector::next_answer` | `injector-logic` | `INJ-R01` to `INJ-R13` |
+| `Receiver::push`, `decode`, `encode` | `kyto-link` | `LINK-R01` to `LINK-R04` |
+| `Injector::new`, `Injector::handle`, `Injector::next_answer`, `Injector::state` | `injector-logic` | `INJ-R01` to `INJ-R13` |
 | `MainLoop::runs`, `MainLoop::hangs` | `injector-logic` | `INJ-R14` |
 | `pullup::off`, `pullup::is_on`, `pullup::Driver` | `injector-chip` | `CHIP-R01` |
 | `Keyboard::will_write`, `Keyboard::is_taken`, `Keyboard::heard`, `Keyboard::take_back`, `Bus` | `injector-chip` | `CHIP-R02`, `CHIP-R03` |
@@ -97,6 +97,7 @@ there.
 | [INJ-R07](requirements.md#inj-r07) | `a_bus_that_does_not_run_is_not_a_board_that_does_not_ask` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R07](requirements.md#inj-r07) | `a_report_without_its_acknowledgment_leaves_the_next_one_open_too` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R04](requirements.md#inj-r04), [INJ-R07](requirements.md#inj-r07) | `a_release_that_may_be_a_repetition_is_not_confirmed` | `firmware/injector-logic/tests/rules.rs` | negative |
+| [INJ-R04](requirements.md#inj-r04), [INJ-R07](requirements.md#inj-r07) | `a_report_that_waits_gets_no_word_while_the_keyboard_is_disconnected` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R08](requirements.md#inj-r08) | `keys_need_a_keyboard_that_is_configured_and_free` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R09](requirements.md#inj-r09) | `the_word_on_a_report_goes_first` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R10](requirements.md#inj-r10) | `a_host_that_does_not_read_loses_answers_but_no_event` | `firmware/injector-logic/tests/rules.rs` | negative |
@@ -105,10 +106,11 @@ there.
 | [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_stays_on_restarts_the_chip` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_is_on_after_the_start_is_not_said_to_be_off` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_changes_by_itself_is_a_fault` | `firmware/injector-logic/tests/rules.rs` | negative |
+| [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_reads_back_as_it_was_set_is_no_fault` | `firmware/injector-logic/tests/rules.rs` | positive |
 | [INJ-R12](requirements.md#inj-r12) | `attach_waits_until_the_pull_up_was_off_long_enough` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R13](requirements.md#inj-r13) | `detach_is_answered_whatever_the_state` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R13](requirements.md#inj-r13) | `a_detach_again_says_what_became_of_the_keys` | `firmware/injector-logic/tests/rules.rs` | negative |
-| [INJ-R01](requirements.md#inj-r01), [INJ-R05](requirements.md#inj-r05), [INJ-R06](requirements.md#inj-r06), [INJ-R07](requirements.md#inj-r07), [INJ-R08](requirements.md#inj-r08) | `no_sequence_breaks_the_rules_of_the_injector` | `firmware/injector-logic/tests/fuzz.rs` | negative |
+| [INJ-R01](requirements.md#inj-r01), [INJ-R05](requirements.md#inj-r05), [INJ-R06](requirements.md#inj-r06), [INJ-R07](requirements.md#inj-r07), [INJ-R08](requirements.md#inj-r08), [INJ-R09](requirements.md#inj-r09), [INJ-R12](requirements.md#inj-r12) | `no_sequence_breaks_the_rules_of_the_injector` | `firmware/injector-logic/tests/fuzz.rs` | negative |
 | [INJ-R14](requirements.md#inj-r14) | `a_main_loop_that_hangs_is_seen_before_the_watchdog_ends_it` | `firmware/injector-logic/tests/watch.rs` | negative |
 | [INJ-R14](requirements.md#inj-r14) | `a_main_loop_that_runs_between_two_looks_never_hangs` | `firmware/injector-logic/tests/watch.rs` | positive |
 | [CHIP-R01](requirements.md#chip-r01) | `it_is_off_after_every_start_until_the_driver_starts` | `firmware/injector-chip/tests/pullup.rs` | negative |

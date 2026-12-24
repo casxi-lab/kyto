@@ -91,7 +91,7 @@ Every time is the clock of the injector in microseconds.
 
 | Kind | Answer | Fields | When |
 | --- | --- | --- | --- |
-| 0x81 | `identity` | link version (1), product (1), version (3), chip (1), stepping (1), length (4), SHA-256 (32) | The answer to `identify`. The link version is 1, the product 1 for the key injector, and the chip 1 for an RP2040 and 2 for an RP2350. The last two fields are of the image in flash, worked out at the start. They are the `bytes` and the `sha256` of `image` in the manifest of the firmware |
+| 0x81 | `identity` | link version (1), product (1), version (3), chip (1), stepping (1), length (4), SHA-256 (32) | The answer to `identify`. The link version is 1, the product 1 for the key injector, and the chip 1 for an RP2040 and 2 for an RP2350. The version is that of the image: major, minor and patch. The stepping is the revision that the chip gives for itself. The last two fields are of the image in flash, worked out at the start. They are the `bytes` and the `sha256` of `image` in the manifest of the firmware |
 | 0x82 | `done` | kind of the command (1), time (8) | The command was carried out, and came at this time. For `attach`: the pull-up reads back as on. For `keys`: the report is with the USB controller |
 | 0x83 | `refused` | kind of the command (1), [reason](#reasons) (1) | Nothing was done, or, for an `attach` that waited for the pull-up, that goes off again |
 | 0x84 | `taken` | time (8) | The board took the report of the `keys` command with this sequence number, at this time |
@@ -104,9 +104,10 @@ Every time is the clock of the injector in microseconds.
 the session, and a fault then only shows in the state. `taken` and `not-taken`
 go before all other packets that wait, so `taken` can come before the `done` of
 its own `keys`. A report that still waits when a `detach` or a lapse begins to
-disconnect the keyboard gets no word of its own: `detached` ends it too. After a
-fault it gets `not-taken` first. The board can still take such a report, so a key
-can go down after the `detach`; the release follows it.
+disconnect the keyboard gets no word of its own: `detached` ends it too. The board
+can still take such a report, so a key can go down after the `detach`; the release
+follows it. When it is a fault that disconnects the keyboard, a report that waits
+gets `not-taken` first.
 
 Every answer then has the same state (24 bytes), as it was when the answer was
 made. Since some packets go before others that wait, the clock in it can go back
@@ -119,7 +120,7 @@ from one packet to the next:
 | reset | 1 | Why it started: 0 unknown, 1 power, 2 brown-out, 3 the RUN pin, 4 a debugger, 5 the watchdog ran out, 6 a fault that the firmware found, 7 the boot ROM, as after a UF2 file was copied, 8 the main loop hung |
 | session | 4 | The open session, or zero |
 | pull-up | 1 | 1 when its register said at the last look that it is on. The firmware looks after every change, at its start and every few milliseconds |
-| USB | 1 | 0 `detached`, 1 `attached`: connected, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured`. A board that takes the configuration away brings it back to 2 |
+| USB | 1 | 0 `detached`, 1 `attached`: an `attach` turned the pull-up on, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured`. A board that takes the configuration away brings it back to 2 |
 | frames | 1 | 0 the bus stands still, 1 it runs, 2 it is suspended |
 | faults | 1 | One bit each: 0 the register of the line states lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller says that its state machine hung |
 | waiting | 1 | 1 while a report waits to be taken |

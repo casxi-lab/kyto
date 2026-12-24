@@ -701,7 +701,11 @@ impl Injector {
         } else {
             self.release
         };
-        self.not_taken(now, Why::ControllerFault);
+        // While the keyboard is being disconnected the report that waits has no
+        // word of its own, whatever happens to it.
+        if matches!(self.phase, Phase::Attached { .. }) {
+            self.not_taken(now, Why::ControllerFault);
+        }
         self.close(end, release)
     }
 }

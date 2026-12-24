@@ -73,8 +73,9 @@ pub fn decode<P: Packet>(frame: &[u8]) -> Result<(u16, P), FrameError> {
     Ok((sequence, packet))
 }
 
-/// The distance between two places of a frame, which has fewer than 255 bytes.
+/// The distance between two places of a frame.
 fn distance(from: usize, to: usize) -> u8 {
+    const { assert!(MAX_FRAME < 0xff, "a distance does not fit in a byte") }
     (to - from) as u8
 }
 

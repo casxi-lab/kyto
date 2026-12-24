@@ -158,6 +158,14 @@ fn a_wrong_frame_is_dropped_with_its_reason() {
     assert_eq!(command(&[2, 9]), Err(FrameError::TooShort));
     assert_eq!(command(&[]), Err(FrameError::TooShort));
     assert_eq!(decode::<Command>(&[]), Err(FrameError::TooShort));
+    // With its zeros in it, though its first mark leads to its end.
+    let packet = [&[2, 9, 0][..], &crc(&[2, 9, 0])].concat();
+    let raw = [&[packet.len() as u8 + 1][..], &packet].concat();
+    assert_eq!(decode::<Command>(&raw), Err(FrameError::Stuffing));
+    // As long as a frame can be without its zero, and one byte longer.
+    let longest = [1; MAX_FRAME];
+    assert_eq!(decode::<Command>(&longest[1..]), Err(FrameError::Crc));
+    assert_eq!(decode::<Command>(&longest), Err(FrameError::TooLong));
     // Of no kind, or of the other direction.
     for kind in [0x00, 0x08, 0x7f, 0x80, 0x87, 0xff] {
         assert_eq!(command(&[kind, 9, 0]), Err(FrameError::Kind));
@@ -196,6 +204,8 @@ fn a_wrong_frame_is_dropped_with_its_reason() {
         (23, 4),
         (24, 3),
         (25, 0x20),
+        (25, 0x40),
+        (25, 0x80),
         (26, 2),
     ] {
         assert_eq!(refused(&[(at, byte)]), Err(FrameError::Field), "{at}");
@@ -211,6 +221,11 @@ fn a_wrong_frame_is_dropped_with_its_reason() {
     ] {
         assert!(all.state.faults.contains(fault));
         assert!(!good.state.faults.contains(fault));
+        assert!(good.state.faults.contains(Faults::NONE));
+        // One of two is not both.
+        let both = fault.with(Faults::PULL_UP).with(Faults::CONTROLLER);
+        assert!(!fault.contains(both));
+        assert!(all.state.faults.contains(both));
     }
 }
 

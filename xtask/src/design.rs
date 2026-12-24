@@ -98,7 +98,8 @@ impl Project {
 }
 
 /// Every project among the tracked files. A KiCad file that belongs to no
-/// project would not be checked, so a board or a schematic needs one.
+/// project would not be checked, so a board needs one of its name, and a
+/// schematic, which may be a sheet of another, one in its directory or above.
 fn projects(tree: &Tree) -> Result<Vec<Project>, String> {
     let named = |extension: &'static str| {
         tree.entries().filter_map(move |(path, _)| {
@@ -127,6 +128,17 @@ fn projects(tree: &Tree) -> Result<Vec<Project>, String> {
         problems.push(format!(
             "{}: is the board of no project",
             board.file("kicad_pcb")
+        ));
+    }
+    let above = |sheet: &Project| {
+        projects
+            .iter()
+            .any(|project| format!("{}/", sheet.dir).starts_with(&format!("{}/", project.dir)))
+    };
+    for sheet in named("kicad_sch").filter(|sheet| !above(sheet)) {
+        problems.push(format!(
+            "{}: is a schematic of no project",
+            sheet.file("kicad_sch")
         ));
     }
     if problems.is_empty() {
@@ -488,8 +500,8 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     ))
 }
 
-/// A change of the check board that a rule check must find.
-struct NegativeCase {
+/// A change of the check board.
+struct Change {
     name: &'static str,
     /// The extension of the file that changes.
     file: &'static str,
@@ -497,81 +509,10 @@ struct NegativeCase {
     from: &'static str,
     count: usize,
     to: &'static str,
-    /// The kind of the violation, and a part of the problem that names it.
-    kind: &'static str,
-    problem: &'static str,
 }
 
-/// The negative cases. Each leaves the rest of the board as it is.
-const NEGATIVE_CASES: [NegativeCase; 4] = [
-    NegativeCase {
-        name: "a broken track",
-        file: "kicad_pcb",
-        from: "(end 111.175 106)",
-        count: 1,
-        to: "(end 109.5 106)",
-        kind: "unconnected_items",
-        problem: "unconnected_items: ",
-    },
-    NegativeCase {
-        name: "two vias too close to each other",
-        file: "kicad_pcb",
-        from: " 109 103)",
-        count: 2,
-        to: " 108.2 103)",
-        kind: "clearance",
-        problem: "clearance: ",
-    },
-    NegativeCase {
-        name: "an exclusion without a reason",
-        file: "kicad_pro",
-        from: "\"test point: the via is probed from the back of the board\"",
-        count: 1,
-        to: "\"\"",
-        kind: "via_dangling",
-        problem: "excluded without a reason: via_dangling: ",
-    },
-    NegativeCase {
-        name: "a track that breaks a rule on its way between two pads",
-        file: "kicad_pcb",
-        from: "(width 0.3)",
-        count: 2,
-        to: "(width 0.25)",
-        kind: "track_width",
-        problem: "(rule 'signal from J1 to R1' min width 0.3000 mm; actual 0.2500 mm)",
-    },
-];
-
-/// The step `negative-cases`: the design rule check finds what each of
-/// [`NEGATIVE_CASES`] breaks.
-fn check_negative_cases(root: &Path, facts: &mut Facts) -> Result<(), String> {
-    let session = Session::open(root)?;
-    let mut missed = Vec::new();
-    for case in &NEGATIVE_CASES {
-        let copy = session.copy("negative-case")?;
-        let path = CHECK_BOARD.file(case.file);
-        let changed = case.apply(&copy.read(&path)?)?;
-        copy.write(&path, changed.as_bytes())?;
-        let (report, _) = copy.design(&CHECK_BOARD, true)?;
-        let problems = report.problems(&session.tools.kicad);
-        println!("{}:\n  {}", case.name, problems.join("\n  "));
-        facts.push((case.name.to_string(), problems.join("; ")));
-        if !case.is_found(&report, &problems) {
-            missed.push(format!(
-                "{}: KiCad did not report `{}`",
-                case.name, case.problem
-            ));
-        }
-    }
-    if missed.is_empty() {
-        Ok(())
-    } else {
-        Err(missed.join("\n"))
-    }
-}
-
-impl NegativeCase {
-    /// The file `text` with the change of the case.
+impl Change {
+    /// The file `text` with the change.
     fn apply(&self, text: &str) -> Result<String, String> {
         let count = text.matches(self.from).count();
         if count == self.count {
@@ -584,12 +525,111 @@ impl NegativeCase {
         }
     }
 
+    /// Makes the change in `copy`.
+    fn make(&self, copy: &Copy) -> Result<(), String> {
+        let path = CHECK_BOARD.file(self.file);
+        let changed = self.apply(&copy.read(&path)?)?;
+        copy.write(&path, changed.as_bytes())
+    }
+}
+
+/// A change that the design rule check must find.
+struct NegativeCase {
+    change: Change,
+    /// The kind of the violation, and a part of the problem that names it.
+    kind: &'static str,
+    problem: &'static str,
+}
+
+impl NegativeCase {
     fn is_found(&self, report: &Report, problems: &[String]) -> bool {
         report
             .violations
             .iter()
             .any(|violation| violation.kind == self.kind)
             && problems.iter().any(|found| found.contains(self.problem))
+    }
+}
+
+/// The negative cases of the design rule check. Each leaves the rest of the
+/// board as it is.
+const NEGATIVE_CASES: [NegativeCase; 4] = [
+    NegativeCase {
+        change: Change {
+            name: "a broken track",
+            file: "kicad_pcb",
+            from: "(end 111.175 106)",
+            count: 1,
+            to: "(end 109.5 106)",
+        },
+        kind: "unconnected_items",
+        problem: "unconnected_items: ",
+    },
+    NegativeCase {
+        change: Change {
+            name: "two vias too close to each other",
+            file: "kicad_pcb",
+            from: " 109 103)",
+            count: 2,
+            to: " 108.2 103)",
+        },
+        kind: "clearance",
+        problem: "clearance: ",
+    },
+    NegativeCase {
+        change: Change {
+            name: "an exclusion without a reason",
+            file: "kicad_pro",
+            from: "\"test point: the via is probed from the back of the board\"",
+            count: 1,
+            to: "\"\"",
+        },
+        kind: "via_dangling",
+        problem: "excluded without a reason: via_dangling: ",
+    },
+    NegativeCase {
+        change: Change {
+            name: "a track that breaks a rule on its way between two pads",
+            file: "kicad_pcb",
+            from: "(width 0.3)",
+            count: 2,
+            to: "(width 0.25)",
+        },
+        kind: "track_width",
+        problem: "(rule 'signal from J1 to R1' min width 0.3000 mm; actual 0.2500 mm)",
+    },
+];
+
+/// The negative case of the STEP export.
+const MISSING_MODEL: Change = Change {
+    name: "a part without its 3D model",
+    file: "kicad_pcb",
+    from: "R_0603_1608Metric.step",
+    count: 1,
+    to: "missing.step",
+};
+
+/// The step `negative-cases`: the design rule check finds what each of
+/// [`NEGATIVE_CASES`] breaks.
+fn check_negative_cases(root: &Path, facts: &mut Facts) -> Result<(), String> {
+    let session = Session::open(root)?;
+    let mut missed = Vec::new();
+    for case in &NEGATIVE_CASES {
+        let name = case.change.name;
+        let copy = session.copy("negative-case")?;
+        case.change.make(&copy)?;
+        let (report, _) = copy.design(&CHECK_BOARD, true)?;
+        let problems = report.problems(&session.tools.kicad);
+        println!("{name}:\n  {}", problems.join("\n  "));
+        facts.push((name.to_string(), problems.join("; ")));
+        if !case.is_found(&report, &problems) {
+            missed.push(format!("{name}: KiCad did not report `{}`", case.problem));
+        }
+    }
+    if missed.is_empty() {
+        Ok(())
+    } else {
+        Err(missed.join("\n"))
     }
 }
 
@@ -709,8 +749,20 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
     Ok(files)
 }
 
+/// Exports the board of `project` as the STEP file `name` in the copy. KiCad
+/// leaves out a part whose 3D model it cannot read and exits with status 0, so
+/// the problem is read from what it prints.
+fn export_model(copy: &Copy, project: &Project, name: &str) -> Result<Option<String>, String> {
+    let board = project.file("kicad_pcb");
+    let output = copy.kicad(&["pcb", "export", "step", "--output", name, &board])?;
+    Ok(output
+        .contains("Could not add 3D model")
+        .then(|| format!("a part has no 3D model:\n{output}")))
+}
+
 /// The step `board-models`: two STEP exports of a board describe the same
-/// shape. The first one stays among the results.
+/// shape, and the export of a board with a part whose 3D model is missing is
+/// refused. The first export stays among the results.
 fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let session = Session::open(root)?;
     let mut problems = Vec::new();
@@ -719,21 +771,8 @@ fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
         copy.design(project, true)?;
         let models = ["model-1.step", "model-2.step"];
         for model in models {
-            let output = copy.kicad(&[
-                "pcb",
-                "export",
-                "step",
-                "--output",
-                model,
-                &project.file("kicad_pcb"),
-            ])?;
-            // KiCad leaves out a part whose model it cannot read, and exits
-            // with status 0.
-            if output.contains("Could not add 3D model") {
-                return Err(format!(
-                    "{}: a part has no 3D model:\n{output}",
-                    project.dir
-                ));
+            if let Some(problem) = export_model(&copy, project, model)? {
+                return Err(format!("{}: {problem}", project.dir));
             }
         }
         let output = output_of(
@@ -759,6 +798,13 @@ fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
         if let Some(problem) = exports::geometry_problem(&first, &second) {
             problems.push(format!("{}: the STEP file {problem}", project.dir));
         }
+    }
+
+    let copy = session.copy("negative-case")?;
+    MISSING_MODEL.make(&copy)?;
+    match export_model(&copy, &CHECK_BOARD, "model.step")? {
+        Some(problem) => facts.push((MISSING_MODEL.name.to_string(), problem)),
+        None => problems.push(format!("{}: was not found", MISSING_MODEL.name)),
     }
     if problems.is_empty() {
         Ok(())
@@ -788,17 +834,18 @@ mod tests {
     #[test]
     fn every_negative_case_changes_the_check_board() {
         let tree = tree();
-        for case in &NEGATIVE_CASES {
-            let path = CHECK_BOARD.file(case.file);
+        let changes = NEGATIVE_CASES.iter().map(|case| &case.change);
+        for change in changes.chain([&MISSING_MODEL]) {
+            let path = CHECK_BOARD.file(change.file);
             let text = tree.text(&path).expect("the file is tracked");
-            let changed = case.apply(text).expect("the case fits the check board");
-            assert_ne!(changed, text, "{}", case.name);
+            let changed = change.apply(text).expect("the case fits the check board");
+            assert_ne!(changed, text, "{}", change.name);
         }
     }
 
     #[test]
     fn a_case_that_no_longer_fits_the_check_board_fails() {
-        assert!(NEGATIVE_CASES[0].apply("(end 1 2)").is_err());
+        assert!(NEGATIVE_CASES[0].change.apply("(end 1 2)").is_err());
     }
 
     #[test]
@@ -850,5 +897,23 @@ mod tests {
             };
             assert!(problem.contains(expected), "{problem}");
         }
+    }
+
+    #[test]
+    fn a_schematic_is_a_sheet_of_a_project() {
+        let project = [
+            ("electrical/a/a.kicad_pro", ""),
+            ("electrical/a/a.kicad_sch", ""),
+            ("electrical/a/a.kicad_pcb", ""),
+            ("electrical/a/a.kicad_dru", ""),
+        ];
+        let with = |sheet| projects(&Tree::from_files(&[&project[..], &[(sheet, "")]].concat()));
+        assert!(with("electrical/a/usb.kicad_sch").is_ok());
+        assert!(with("electrical/a/sheets/usb.kicad_sch").is_ok());
+        let problem = with("electrical/ab/usb.kicad_sch").expect_err("no project is there");
+        assert!(
+            problem.contains("is a schematic of no project"),
+            "{problem}"
+        );
     }
 }

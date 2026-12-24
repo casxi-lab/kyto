@@ -19,10 +19,12 @@
 //! 4. **Paths.** A library table names a library in the repository, relative
 //!    to the project as `${KIPRJMOD}/...`, or one of KiCad's own libraries
 //!    through the variable of its container image. A footprint names its 3D
-//!    model in the same two ways. A file of a sheet or of a simulation model is
-//!    named relative to the file that names it. No string of a KiCad file is a
-//!    path on one machine, except where it is the name of a net or a sheet, and
-//!    no KiCad file has another file or an image embedded in it.
+//!    model in the same two ways. A file of a sheet or of a simulation model
+//!    and the directory of the plots are named relative to the file that names
+//!    them, and no path in a project file leaves the repository. No string of a
+//!    KiCad file is a path on one machine, except where it is the name of a net
+//!    or a sheet, and no KiCad file has another file or an image embedded in
+//!    it.
 //! 5. **Third-party models.** A model from another maker is tracked only when
 //!    [`REGISTER`] lists it with its digest and a license that was checked.
 //!    While the license is [`UNCHECKED`], the register holds only where the
@@ -84,15 +86,15 @@ const SOURCES: [&str; 12] = [
 
 /// The lists of a KiCad file whose strings name nets and sheets, which start
 /// with `/` as a path does.
-const NAMES: [&str; 4] = ["add_net", "net", "net_name", "sheetname"];
+const NAMES: [&str; 5] = ["add_net", "last_netname", "net", "net_name", "sheetname"];
 
 /// The names of KiCad's library tables.
 const LIBRARY_TABLES: [&str; 2] = ["fp-lib-table", "sym-lib-table"];
 
 /// The kinds of 3D model, tracked only as rule 5 allows.
-const MODELS: [&str; 17] = [
-    "3mf", "amf", "brep", "dae", "fbx", "glb", "gltf", "iges", "igs", "obj", "ply", "step", "stl",
-    "stp", "stpz", "vrml", "wrl",
+const MODELS: [&str; 18] = [
+    "3mf", "amf", "brep", "brp", "dae", "fbx", "glb", "gltf", "iges", "igs", "obj", "ply", "step",
+    "stl", "stp", "stpz", "vrml", "wrl",
 ];
 
 /// The kinds of manufacturing output that nothing else in the repository uses.
@@ -122,7 +124,7 @@ pub const UNCHECKED: &str = "unchecked";
 /// The directories at the root of a file system below which the files of one
 /// machine lie. A path that starts with any other name after its first `/`
 /// may be the name of a net or a sheet.
-const LOCAL_ROOTS: [&str; 15] = [
+const LOCAL_ROOTS: [&str; 16] = [
     "Applications",
     "Library",
     "Users",
@@ -134,6 +136,7 @@ const LOCAL_ROOTS: [&str; 15] = [
     "opt",
     "private",
     "root",
+    "run",
     "srv",
     "tmp",
     "usr",
@@ -260,7 +263,8 @@ fn kind_problem(path: &str, models: &BTreeSet<String>) -> Option<String> {
     let local_directory = path.split('/').any(|part| {
         matches!(part, ".history" | ".venv" | "__pycache__") || part.ends_with("-backups")
     });
-    let backup = kind.as_deref().is_some_and(|kind| kind.ends_with("-bak"));
+    let backup = kind.as_deref().is_some_and(|kind| kind.ends_with("-bak"))
+        || file_name(path).starts_with("_autosave-");
     if local_directory
         || backup
         || is(&["kicad_prl", "lck", "pyc"])
@@ -437,7 +441,7 @@ fn relative_problem(path: &str, target: &str) -> Option<String> {
     let relative = below_project(target).unwrap_or(target);
     let problem = if is_absolute(target) {
         "a path that is not relative"
-    } else if relative.contains('$') {
+    } else if relative.starts_with('$') {
         "a path through a variable"
     } else if leaves(path, relative) {
         "a path outside the repository"
@@ -651,10 +655,10 @@ mod tests {
     fn a_design_with_its_library_passes() {
         let symbols = "(sym_lib_table\n  (version 7)\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.kicad_sym\") (options \"\") (descr \"\"))\n  (lib (name \"Device\") (type \"KiCad\") (uri \"${KICAD10_SYMBOL_DIR}/Device.kicad_sym\") (options \"\") (descr \"\"))\n)\n";
         let footprints = "(fp_lib_table\n  (lib (name \"own\") (type \"KiCad\") (uri \"${KIPRJMOD}/../lib/own.pretty\") (options \"\") (descr \"\"))\n  (lib (name \"Resistor_SMD\") (type \"KiCad\") (uri \"${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty/\") (options \"\") (descr \"\"))\n)\n";
-        let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"\")))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetname \"/home/keys/\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/home/KEY_ROW\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part/part.step\"))\n)\n";
+        let board = "(kicad_pcb\n  (setup (pcbplotparams (outputdirectory \"out/${PROJECTNAME}\")))\n  (net_class \"USB\" (add_net \"/home/USB_P\"))\n  (zone (net_name \"/home/USB_P\"))\n  (footprint \"own:part\"\n    (path \"/6d1c\")\n    (sheetname \"/home/keys/\")\n    (sheetfile \"board.kicad_sch\")\n    (pad \"1\" smd rect (net \"/home/KEY_ROW\"))\n    (generated (last_netname \"/media/PAIR_N\"))\n    (embedded_fonts no)\n    (model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0402_1005Metric.step\")\n    (model \"${KIPRJMOD}/../lib/part/part.step\"))\n)\n";
         let part = "electrical/lib/part/part.step";
         let models = register("MIT", &format!("{SOURCE}{}", copy_at(part, "solid")));
-        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
+        let project = "{\"last_paths\": {\"step\": \"\", \"plot\": \"../out/\"}, \"component_class_settings\": {\"sheet\": \"/\"}, \"net_settings\": {\"netclass_patterns\": [{\"netclass\": \"USB\", \"pattern\": \"/home/USB_*\"}]}}";
         assert_eq!(
             problems(&[
                 ("README.md", ""),
@@ -665,7 +669,7 @@ mod tests {
                 ("electrical/board/board.kicad_pro", project),
                 (
                     "electrical/board/board.kicad_sch",
-                    "(kicad_sch (property \"Datasheet\" \"https://example.org/home/x\") (property \"Sheetfile\" \"sub.kicad_sch\") (property \"Sim.Library\" \"${KICAD10_SYMBOL_DIR}/Simulation_SPICE.sp\"))"
+                    "(kicad_sch (property \"Datasheet\" \"https://example.org/home/x\") (property \"Sheetname\" \"/home/keys\") (property \"Sheetfile\" \"sub.kicad_sch\") (property \"Sheetfile\" \"../lib/sub.kicad_sch\") (property \"Sheetfile\" \"${KIPRJMOD}/sub.kicad_sch\") (property \"Sim.Library\" \"${KICAD10_SYMBOL_DIR}/Simulation_SPICE.sp\"))"
                 ),
                 ("electrical/board/fp-lib-table", footprints),
                 ("electrical/board/sym-lib-table", symbols),
@@ -771,11 +775,14 @@ mod tests {
         for path in [
             "electrical/board/board.kicad_prl",
             "electrical/board/fp-info-cache",
+            "electrical/board/_autosave-board.kicad_pcb",
             "electrical/board/.history/a.md",
             "electrical/board/board-backups/a.md",
             "electrical/board/~board.kicad_pcb.lck",
             "electrical/board/board.kicad_pcb-bak",
             "mechanical/shared/__pycache__/a.md",
+            "mechanical/shared/.venv/a.md",
+            "tools/a.pyc",
         ] {
             assert_one(path, "", "is a file that a design tool keeps for itself");
         }
@@ -961,6 +968,11 @@ mod tests {
                 "names a path outside the repository: `../../../sub.kicad_sch`",
             ),
             (
+                "electrical/board/board.kicad_pcb",
+                "(kicad_pcb (footprint \"part\" (sheetfile \"/sheets/sub.kicad_sch\")))",
+                "names a path that is not relative: `/sheets/sub.kicad_sch`",
+            ),
+            (
                 "electrical/board/board.kicad_sch",
                 "(kicad_sch (property \"Sim.Library\" \"/models/a.lib\"))",
                 "names a path that is not relative: `/models/a.lib`",
@@ -1074,6 +1086,15 @@ mod tests {
             problems(&[(REGISTER, &text), (MODEL, "solid")]),
             Vec::<String>::new()
         );
+        // A model need not be text.
+        let bytes = b"\x89\xff";
+        let text = format!(
+            "{}{SOURCE}file = \"{MODEL}\"\nfile-sha256 = \"{}\"\n",
+            register("MIT", ""),
+            sha256(bytes)
+        );
+        let tree = Tree::from_files(&[(REGISTER, &text)]).with(MODEL, Entry::File(bytes.to_vec()));
+        assert_eq!(check(&tree), Vec::<String>::new());
         // Without a copy, a license may be registered all the same.
         for text in [
             register("MIT", SOURCE),

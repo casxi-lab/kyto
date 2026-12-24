@@ -162,9 +162,11 @@ and the rules below apply from the first one.
 | `bench/<item>/` | The design files of one piece of bench hardware |
 
 The `files` step of the check accepts only these kinds of file there: KiCad's
-sources and library tables, Python programs, Markdown, SVG, CSV and TOML. It
-refuses submodules, images other than SVG, PDF files, archives and exports in
-the whole repository, and every file outside `tools/` that is not UTF-8 text.
+sources and library tables, Python programs, Markdown, SVG, CSV and TOML, and
+the third-party models that `mechanical/third-party-models.toml` lists with a
+checked license. It refuses submodules, images other than SVG, PDF files,
+archives and exports in the whole repository, and every file outside `tools/`
+that is not UTF-8 text.
 A new directory at the root of the repository, or a new kind of design file,
 is added to `xtask/src/files.rs` by the change that needs it.
 
@@ -189,12 +191,14 @@ is added to `xtask/src/files.rs` by the change that needs it.
   keyboard or the power circuit) keeps its editable schematic and board layout
   as KiCad files: `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`,
   `.kicad_pro` and `.kicad_dru`, and `.kicad_jobset` when output jobs are
-  used. `.kicad_prl`, `fp-info-cache` and the `.history` directory are local
-  files, not sources, and are not tracked. A library or a 3D model is named
-  relative to the project, as `${KIPRJMOD}/../lib/...`, or through the variable
-  of one of KiCad's own libraries, such as
-  `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. No KiCad file names a path on
-  one machine or has another file or an image embedded in it.
+  used. `.kicad_prl`, `fp-info-cache`, the automatic saves `_autosave-*` and
+  the `.history` directory are local files, not sources, and are not tracked. A
+  library or a 3D model is named relative to the project, as
+  `${KIPRJMOD}/../lib/...`, or through the variable of one of KiCad's own
+  libraries, such as `${KICAD10_FOOTPRINT_DIR}/Resistor_SMD.pretty`. The
+  directory of the plots is relative to the board, and no path in a project
+  file leaves the repository. No KiCad file names a path on one machine or has
+  another file or an image embedded in it.
 - **Models.** Each part (for example the enclosure, the keycaps or a bracket)
   is a build123d model: a Python program (`.py`) that builds the part and its
   assembly. Sources and models are the only design files that are edited by

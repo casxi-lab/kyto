@@ -937,7 +937,7 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             (
                 "wait_ms = 17",
                 "wait_ms = 17.0",
-                "step 2: invalid type: floating point `17.0`, expected u64, in `wait_ms`",
+                "entries.keys: step 2: invalid type: floating point `17.0`, expected u64, in `wait_ms`",
             ),
             (
                 "expect_region = \"code\"",

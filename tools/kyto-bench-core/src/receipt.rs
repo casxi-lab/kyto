@@ -25,7 +25,7 @@ use crate::instance::{Parameters, Quantity, Role};
 use crate::lines;
 use crate::names::{GenerationName, PayloadName};
 use crate::observe::Observations;
-use crate::plan::{Entry, RunPlan};
+use crate::plan::{self, Entry, RunPlan};
 use crate::records::{self, Capabilities, DeviceRecord, Measurement, PictureRecord, Series};
 use crate::steps::{Comparison, Keys};
 
@@ -711,11 +711,13 @@ impl Receipt {
         Ok(receipt)
     }
 
-    /// Checks that the receipt, whose board description is `board`, has no
-    /// identity record, description, event, device role or reason of version 2.
+    /// Checks that the receipt, whose board description is `board`, holds no
+    /// document, event, device role or reason of version 2.
     pub(crate) fn check_version_1(&self, board: &Board) -> Result<(), ReceiptError> {
         let identity = &self.inputs.instance.parameters.identity;
+        let plan = plan::version_of(&self.inputs.run_plan.text);
         check! {
+            "/inputs/run_plan/text" => plan == Some(Version::V1), HOLDS_V1;
             "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
             "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
             "/start/events" => !self.start.events.iter().any(records::is_new), OLD_EVENTS;
@@ -751,7 +753,6 @@ impl Receipt {
         if self.format_version == FORMAT_VERSION {
             self.check_new(&plan, &read)?;
         } else {
-            check! { plan_at => plan.version() == Version::V1, HOLDS_V1; }
             self.check_version_1(&read)?;
         }
         let applies = [

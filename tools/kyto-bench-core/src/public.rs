@@ -606,8 +606,9 @@ mod tests {
     use crate::receipt::tests::{example, first, instance_text};
     use crate::receipt::{Command, EventKind, Serial};
 
-    /// A board description of version 2.
-    const VERSION_2: &str = include_str!("../../kyto-bench/tests/data/version-2/board.toml");
+    /// A board description and a run plan of version 2.
+    const BOARD_2: &str = include_str!("../../kyto-bench/tests/data/version-2/board.toml");
+    const PLAN_2: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
 
     /// Console output with the sensitive lines of a network boot, in
     /// documentation values: the board serial 1234abcd, the board's MAC
@@ -1189,7 +1190,7 @@ mod tests {
             }
         };
         refused(
-            &|receipt| receipt["inputs"]["board_description"]["text"] = VERSION_2.into(),
+            &|receipt| receipt["inputs"]["board_description"]["text"] = BOARD_2.into(),
             "/receipt/inputs/board_description/text",
         );
         refused(
@@ -1198,6 +1199,10 @@ mod tests {
                 parameters["identity"]["format_version"] = 2.into();
             },
             "/receipt/inputs/instance/parameters/identity",
+        );
+        refused(
+            &|receipt| receipt["inputs"]["run_plan"]["text"] = PLAN_2.into(),
+            "/receipt/inputs/run_plan/text",
         );
         let failed = serde_json::json!({
             "at_ns": 0, "received": 0, "event": "device_error", "role": "input", "detail": "x",

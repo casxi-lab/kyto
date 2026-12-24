@@ -88,7 +88,7 @@ changes this table and the formats page in the same change.
 | `boot.usb_load` | `VERD-R05` | fail or fault | `verdict::Judging::usb_load` | [new checks](formats.md#new-checks) |
 | `step.taken` | `VERD-R13` | fail or fault | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
 | `step.region` | `VERD-R14` | fail or fault | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
-| `step.latency` | `VERD-R14` | fail | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
+| `step.latency` | `VERD-R14` | fail or fault | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
 | `display.no_signal` | `VERD-R14`, `POWER-R03` | fail or fault | `verdict::judge` | [new checks](formats.md#new-checks) |
 | `display.look_limit` | `VERD-R14` | fail | `verdict::Judging::look_limit` | [new checks](formats.md#new-checks) |
 | `system_log.incomplete` | `VERD-R13` | fail | `verdict::Judging::system_log` | [new checks](formats.md#new-checks) |

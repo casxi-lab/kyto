@@ -771,6 +771,15 @@ fn a_region_shows_what_its_key_did_and_in_time() {
         }
     }
     breaks(&blind, "display.no_signal", "capture", Outcome::Fault);
+    // So it did when its last frame, ten periods before the key or earlier,
+    // showed the picture that the step expects already.
+    let at = blind.iter().position(|(at, _)| *at > 2573).unwrap();
+    for (last, late) in [(2573, false), (2574, true)] {
+        let mut old = blind.clone();
+        old.insert(at, (last, new.clone()));
+        breaks(&old, "step.region", "3", fail);
+        assert_eq!(stalled(&old), !late, "{last}");
+    }
     // The picture left the board before the key was taken: 2752 - 20 is
     // less than 2745 - 2.
     let before = [(2751, old.clone()), (2752, new.clone())];
@@ -794,6 +803,12 @@ fn frames_that_the_capture_device_lost_are_no_failure_of_the_board() {
     breaks(&missed(2782, 2816), "step.region", "3", Outcome::Fault);
     // What is known in spite of the gap is a failure all the same.
     breaks(&missed(2747, 2749), "step.region", "3", Outcome::Fail);
+    // The missing frames alone can be why the picture may have come after
+    // the limit of 100 ms, unless even the shortest time is above it.
+    assert_eq!(failures(&receipt(&missed(2790, 2863))), []);
+    breaks(&missed(2790, 2864), "step.latency", "3", Outcome::Fault);
+    breaks(&missed(2883, 2900), "step.latency", "3", Outcome::Fault);
+    breaks(&missed(2884, 2900), "step.latency", "3", Outcome::Fail);
     // A key that the board did not take is no fault of the bench.
     let mut untaken = missed(2782, 2816);
     for (_, act) in &mut untaken {

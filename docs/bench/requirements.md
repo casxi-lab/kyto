@@ -282,16 +282,17 @@ signal was lost, or matched in a picture that left the board before the key
 was taken. Frames that the capture device lost just before the match are no
 failure of the board: they change nothing when the frame before them left the
 board after the key was taken, and are a fault of the bench when that is not
-known. `step.latency` fails when the longest time that the record allows from
-the taking of the key to the picture is above the limit of the step, and
-`display.look_limit` when the cold boot reached the limit of its looks.
+known. `step.latency` does not pass when the longest time that the record
+allows from the taking of the key to the picture is above the limit of the
+step, a fault of the bench when missing frames alone can be why, and
+`display.look_limit` fails when the cold boot reached the limit of its looks.
 
 **Evidence.** Receipts of version 2 built in code: a region that matched in
 the baseline, never, too late, after a lost signal and before the key was
 taken; missing frames on either side of the instant from which the frame
 before them is known to be later than the key, and after a key that was not
-taken; a latency at its limit and a millisecond above it; and a cold boot that
-ended at its limit of looks.
+taken; a latency at its limit and a millisecond above it, with and without
+missing frames; and a cold boot that ended at its limit of looks.
 
 ## Payload digests and the tool's revision
 

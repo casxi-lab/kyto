@@ -112,6 +112,15 @@ pub struct RegionSeen {
     pub latency: Option<Latency>,
 }
 
+impl RegionSeen {
+    /// Whether no frame is missing between the match and the one before it.
+    fn follows(&self) -> bool {
+        let frames = self.before.zip(self.matched);
+        frames
+            .is_some_and(|(before, matched)| before.sequence.saturating_add(1) == matched.sequence)
+    }
+}
+
 /// The bounds of the time from the taking of a key to its picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -290,9 +299,8 @@ impl<'a> Shown<'a> {
         if early {
             return failure("its picture left the board before the key was taken");
         }
-        let follows = |before: FrameSeen| before.sequence.saturating_add(1) == matched.sequence;
         let after_key = seen.latency.is_some_and(|latency| latency.min_ns >= 0);
-        let known = after_key || self.taken(key_step).is_none() || seen.before.is_some_and(follows);
+        let known = after_key || self.taken(key_step).is_none() || seen.follows();
         (!known).then(|| Unmet::faulted("frames are missing just before the one that matched"))
     }
 
@@ -318,21 +326,31 @@ impl<'a> Shown<'a> {
         (at_ns <= now).then_some(Outcome { at_ns, failed })
     }
 
-    /// Why `step` fails the rule `step.latency`, or `None` when it passes or
-    /// has no limit.
-    pub fn latency_failure(&self, step: usize) -> Option<String> {
+    /// Why `step` does not pass the rule `step.latency`, or `None` when it
+    /// passes or has no limit. When only frames that are missing just before
+    /// the match can be why it may have come too late, that is a fault of the
+    /// bench.
+    pub fn latency_failure(&self, step: usize) -> Option<Unmet> {
         let (expect, _) = self.expected(step)?;
         let limit = i64::try_from(expect.max_latency_ns?).unwrap_or(i64::MAX);
-        let Some(latency) = self.region(step).and_then(|seen| seen.latency) else {
-            return Some("no latency could be worked out".into());
+        let seen = self.region(step);
+        let Some(Latency { min_ns, max_ns }) = seen.as_ref().and_then(|seen| seen.latency) else {
+            return Some(Unmet::failed("no latency could be worked out"));
         };
-        let Latency { min_ns, max_ns } = latency;
-        let within = if min_ns <= limit {
-            ", though at least one that the limit allows"
-        } else {
-            ""
-        };
-        (max_ns > limit).then(|| format!("at most {max_ns} ns, above {limit} ns{within}"))
+        if max_ns <= limit {
+            return None;
+        }
+        let above = format!("at most {max_ns} ns, above {limit} ns");
+        if min_ns > limit {
+            return Some(Unmet::failed(above));
+        }
+        let within = format!("{above}, though at least one that the limit allows");
+        Some(match seen.is_some_and(|seen| seen.follows()) {
+            true => Unmet::failed(within),
+            false => Unmet::faulted(format!(
+                "{within}; frames are missing just before the match"
+            )),
+        })
     }
 
     /// Why no frame of the board came for a step that waited for one, the
@@ -367,8 +385,8 @@ impl<'a> Shown<'a> {
     /// Whether the capture device stalled while `step`, which has no match,
     /// waited: no frame arrived in the last ten frame periods of its wait, or
     /// in all of one that a shorter timeout ended, though the signal was
-    /// locked. A step that failed at once did not wait; when that was for
-    /// want of a baseline, the ten periods before its key count.
+    /// locked. For a step that failed at once, which did not wait, the ten
+    /// periods before its key was sent count.
     fn stalled(&self, step: usize) -> bool {
         let (Some(started), Some((expect, pixels)), Some(capture)) = (
             self.started(step),
@@ -379,15 +397,14 @@ impl<'a> Shown<'a> {
         };
         let periods = capture.frame_period_ns.saturating_mul(STALLED_PERIODS);
         let (baseline, after) = self.looks(step);
-        if let Some(key_step) = key_of(self.entry.steps(), step) {
-            let Some(baseline) = baseline else {
-                let sent = self.pressed(key_step).map(|(sent, _)| sent);
-                let from = sent.and_then(|sent| Some((sent.checked_sub(periods)?, sent)));
-                return from.is_some_and(|(from, sent)| self.locked(from, sent));
-            };
-            if expect.comparison.matches(&baseline.reading(), pixels) {
-                return false;
-            }
+        let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
+        let key_step = key_of(self.entry.steps(), step).filter(|_| baseline.is_none_or(matches));
+        if let Some(key_step) = key_step {
+            let sent = self.pressed(key_step).map(|(sent, _)| sent);
+            let from = sent.and_then(|sent| Some((sent.checked_sub(periods)?, sent)));
+            return from.is_some_and(|(from, sent)| {
+                baseline.is_none_or(|look| look.last.at_ns < from) && self.locked(from, sent)
+            });
         }
         let limit = started.saturating_add(nanos(expect.timeout_ms));
         let mut events = self.events.iter();

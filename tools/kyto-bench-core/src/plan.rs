@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::board::{Board, Level, NETWORK};
 use crate::capability::{self, Capability};
@@ -761,7 +761,29 @@ struct RawPlan {
     reference: Option<String>,
     #[serde(default)]
     pictures: Vec<Picture>,
+    #[serde(deserialize_with = "named")]
     entries: Vec<Entry>,
+}
+
+/// Reads the entries of a plan; the error names the entry that it is in.
+fn named<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::Error> {
+    let tables = Vec::<toml::Table>::deserialize(deserializer)?;
+    let entry = |(index, table): (usize, toml::Table)| {
+        let name = table.get("name").and_then(toml::Value::as_str);
+        let at = name.map_or(format!("entries[{index}]"), |name| {
+            format!("entries.{name}")
+        });
+        let broken = |error| D::Error::custom(format!("{at}: {}", steps::message(error)));
+        table.try_into().map_err(broken)
+    };
+    tables.into_iter().enumerate().map(entry).collect()
+}
+
+/// The version of the format that `text` says it is of, whether or not it
+/// keeps its rules; `None` for anything but a run plan of version 1 or 2.
+pub(crate) fn version_of(text: &str) -> Option<Version> {
+    let mut table = toml::from_str(text).ok()?;
+    Header::take(&mut table).ok()?.version(FORMAT)
 }
 
 #[cfg(test)]

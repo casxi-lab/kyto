@@ -308,7 +308,7 @@ impl Judging<'_> {
                 Action::ExpectRegion(expect) => {
                     self.either("step.region", &subject, shown.region_failure(number));
                     if expect.max_latency_ns.is_some() {
-                        self.fail("step.latency", &subject, shown.latency_failure(number));
+                        self.either("step.latency", &subject, shown.latency_failure(number));
                     }
                 }
             }

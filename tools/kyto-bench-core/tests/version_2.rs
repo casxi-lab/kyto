@@ -26,8 +26,9 @@ fn edited(text: &str, from: &str, to: &str) -> String {
 
 /// The identity record in the instance configuration, as a document.
 fn record(instance: &str) -> String {
-    let table: toml::Table = toml::from_str(instance).unwrap();
-    toml::to_string(&table["identity"]).unwrap()
+    let (_, record) = instance.split_once("\n[identity]\n").unwrap();
+    let (record, _) = record.split_once("\n[").unwrap();
+    record.to_string()
 }
 
 /// Reads and checks a set of documents as a run does before anything is

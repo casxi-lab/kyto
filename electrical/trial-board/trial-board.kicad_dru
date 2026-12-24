@@ -1,0 +1,26 @@
+(version 1)
+
+# The width and the gap give 90 ohms on this stackup; the note of the board has
+# the calculation.
+(rule "width of the USB pair"
+  (constraint track_width (min 0.147mm) (max 0.147mm))
+  (condition "A.NetClass == 'USB90'"))
+
+# Copper counts as coupled only within this gap. The totals include the tracks
+# that join the two contacts of each signal under the receptacle, and the
+# places where the pair opens for the contacts and the resistors.
+(rule "USB pair"
+  (constraint diff_pair_gap (min 0.24mm) (opt 0.253mm) (max 0.27mm))
+  (constraint diff_pair_uncoupled (max 5mm))
+  (constraint skew (max 1mm) (within_diff_pairs))
+  (condition "A.inDiffPair('/USB_CONN') || A.inDiffPair('/USB')"))
+
+# The regulator of the core supply feeds its output capacitor first.
+(rule "core supply from the regulator to its capacitor"
+  (constraint track_width (min 0.2mm))
+  (condition "A.fromTo('U1-45','C5-1')"))
+
+# The feedback node of the converter keeps away from the switch node.
+(rule "feedback away from the switch node"
+  (constraint clearance (min 0.5mm))
+  (condition "A.NetName == '/SW' && B.NetName == '/FB'"))

@@ -1,0 +1,44 @@
+# Only on this trial branch: pictures of the trial board from KiCad's pinned
+# container image.
+name: preview
+
+on:
+  push:
+    branches: [try/trial-board]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Export the pictures
+        run: |
+          set -u
+          image=kicad/kicad@sha256:84c0217c45469c2b4498aae97e927d784b0325c1b31c3f17a59a0a20417c5372
+          docker pull --quiet "$image"
+          mkdir -p out && cp -R electrical/trial-board out/board && chmod -R a+rwX out
+          run() { docker run --rm --network none --volume "$PWD/out:/work" --workdir /work/board "$image" kicad-cli "$@"; echo "status $?"; }
+          run sch export svg --no-background-color --output /work/schematic trial-board.kicad_sch
+          run pcb upgrade --help | head -5
+          run pcb export svg --help
+          for layers in F.Cu,Edge.Cuts B.Cu,Edge.Cuts In1.Cu,Edge.Cuts In2.Cu,Edge.Cuts F.Cu,F.Mask,F.SilkS,F.CrtYd,Edge.Cuts; do
+            run pcb export svg --mode-single --page-size-mode 2 --exclude-drawing-sheet --layers "$layers" --output "/work/$(echo "$layers" | tr ',.' '--').svg" trial-board.kicad_pcb
+          done
+          run pcb render --side top --output /work/top.png trial-board.kicad_pcb
+          ls -la out out/schematic
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview
+          path: out/

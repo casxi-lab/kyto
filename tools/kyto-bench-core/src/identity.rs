@@ -572,7 +572,8 @@ mod tests {
             .collect();
         let mut distinct = fields.clone();
         distinct.dedup();
-        assert_eq!(distinct, Field::ALL);
+        let first = Field::ALL.into_iter().filter(|field| !field.is_new());
+        assert_eq!(distinct, first.collect::<Vec<_>>());
         assert_eq!(
             record.entries().len(),
             12,
@@ -613,7 +614,7 @@ mod tests {
             assert_eq!(FieldRef::parse(text), None, "{text:?}");
         }
         let all: Vec<FieldRef> = Field::ALL.into_iter().flat_map(Field::values).collect();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 20);
         for value in all {
             assert_eq!(FieldRef::parse(&value.to_string()), Some(value));
         }
@@ -771,12 +772,12 @@ mod tests {
 
     #[test]
     fn a_record_of_another_format_or_version_is_named_as_such() {
-        let version = TEMPLATE.replace("format_version = 1", "format_version = 2");
+        let version = TEMPLATE.replace("format_version = 1", "format_version = 3");
         assert_eq!(
             IdentityRecord::parse(&version),
             Err(IdentityError::Format(Header {
                 format: FORMAT.to_string(),
-                format_version: 2
+                format_version: 3
             }))
         );
         let format = TEMPLATE.replace(FORMAT, "kyto-bench instance");

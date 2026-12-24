@@ -1567,13 +1567,13 @@ B = { z = "", y = "q\"b\\c\n\t\u0001é/" }
         );
         let version = edited(
             "format = \"kyto-bench instance\"\nformat_version = 1",
-            "format = \"kyto-bench instance\"\nformat_version = 2",
+            "format = \"kyto-bench instance\"\nformat_version = 3",
         );
         assert_eq!(
             Instance::parse(&version),
             Err(InstanceError::Format(Header {
                 format: FORMAT.to_string(),
-                format_version: 2
+                format_version: 3
             }))
         );
     }

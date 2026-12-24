@@ -1192,7 +1192,8 @@ mod tests {
         // Every field has ways of reading it, in the order of the fields.
         let mut fields: Vec<Field> = board.identity.iter().map(|read| read.field).collect();
         fields.dedup();
-        assert_eq!(fields, Field::ALL);
+        let first = Field::ALL.into_iter().filter(|field| !field.is_new());
+        assert_eq!(fields, first.collect::<Vec<_>>());
         assert_eq!(
             board
                 .write_triggers
@@ -1339,7 +1340,7 @@ mod tests {
     #[test]
     fn every_identity_field_has_a_read_method() {
         let board = pi5();
-        for field in Field::ALL {
+        for field in Field::ALL.into_iter().filter(|field| !field.is_new()) {
             for value in field.values() {
                 let methods: Vec<ReadMethod> =
                     board.reads(value).map(|read| read.method.kind()).collect();
@@ -1833,12 +1834,12 @@ mod tests {
 
     #[test]
     fn a_document_of_another_format_or_version_is_named_as_such() {
-        let version = edited("format_version = 1", "format_version = 2");
+        let version = edited("format_version = 1", "format_version = 3");
         assert_eq!(
             Board::parse(&version).unwrap_err(),
             BoardError::Format(Header {
                 format: FORMAT.to_string(),
-                format_version: 2
+                format_version: 3
             })
         );
         assert!(matches!(

@@ -902,9 +902,9 @@ mod tests {
         let timeout =
             RunPlan::parse(&edited("end = { marker = \"ready\" }", "end = \"timeout\"")).unwrap();
         assert_eq!(timeout.entries[1].end, End::Timeout(Timeout::Timeout));
-        let other = edited("format_version = 1", "format_version = 2");
+        let other = edited("format_version = 1", "format_version = 3");
         assert!(
-            matches!(RunPlan::parse(&other), Err(PlanError::Format(header)) if header.format_version == 2)
+            matches!(RunPlan::parse(&other), Err(PlanError::Format(header)) if header.format_version == 3)
         );
     }
 

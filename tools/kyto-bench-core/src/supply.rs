@@ -338,9 +338,9 @@ mod tests {
         let least = sample(0, i64::MAX, i64::MIN);
         assert_eq!(energy(&[&least, &least, &least], 60_000 * MS), i64::MIN);
         // Just under one microjoule, on either side of zero.
-        let small = sample(0, 9_999_999, 10_000);
+        let small = sample(0, 9_999, 10_000);
         assert_eq!(energy(&[&small], 10 * MS), 0);
-        let small = sample(0, 9_999_999, -10_000);
+        let small = sample(0, 9_999, -10_000);
         assert_eq!(energy(&[&small], 10 * MS), 0);
     }
 

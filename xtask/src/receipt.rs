@@ -1,5 +1,6 @@
-//! The receipt of `cargo xtask check --receipt <path>`: a JSON record of one
-//! run, written whether the check passes or fails.
+//! The receipt that `--receipt <path>` asks of `cargo xtask check` and
+//! `cargo xtask design`: a JSON record of one run, written whether the run
+//! passes or fails.
 //!
 //! The receipt holds the format version, the command, the commit checked out
 //! when the run started, whether the working tree was clean before and after
@@ -185,8 +186,10 @@ fn step(outcome: &Outcome) -> Value {
     step
 }
 
-/// The receipt of a run, as JSON text ending in a newline.
+/// The receipt of a run of `cargo xtask <name>`, as JSON text ending in a
+/// newline.
 pub fn render(
+    name: &str,
     before: &GitState,
     after: &GitState,
     outcomes: &[Outcome],
@@ -199,7 +202,7 @@ pub fn render(
     let steps: Vec<Value> = outcomes.iter().map(step).collect();
     let receipt = json!({
         "format": FORMAT,
-        "command": "cargo xtask check",
+        "command": format!("cargo xtask {name}"),
         "commit": before.commit,
         "clean_before": before.clean,
         "clean_after": after.clean,
@@ -366,7 +369,7 @@ mod tests {
 }
 "#;
         assert_eq!(
-            render(&before, &after, &outcomes, &tools, &environment),
+            render("check", &before, &after, &outcomes, &tools, &environment),
             expected
         );
     }
@@ -390,12 +393,19 @@ mod tests {
         }];
         let tools = Tools { rustc: None };
         let environment = Environment::from_sources(|_| None, None);
-        let receipt = parsed(&render(&state, &state, &outcomes, &tools, &environment));
+        let receipt = parsed(&render(
+            "check",
+            &state,
+            &state,
+            &outcomes,
+            &tools,
+            &environment,
+        ));
         assert_eq!(receipt["commit"], Value::Null);
         assert_eq!(receipt["clean_before"], false);
         assert_eq!(receipt["result"], "passed");
         assert_eq!(receipt["tools"], json!({ "rustc": null }));
-        let empty = parsed(&render(&state, &state, &[], &tools, &environment));
+        let empty = parsed(&render("check", &state, &state, &[], &tools, &environment));
         assert_eq!(empty["steps"], json!([]));
         assert_eq!(empty["result"], "passed");
     }
@@ -422,7 +432,14 @@ mod tests {
         );
         // The reader rejects a control character that is not escaped inside
         // a string, so reading the receipt back also checks the escapes.
-        let receipt = parsed(&render(&state, &state, &outcomes, &tools, &environment));
+        let receipt = parsed(&render(
+            "check",
+            &state,
+            &state,
+            &outcomes,
+            &tools,
+            &environment,
+        ));
         assert_eq!(receipt["commit"], text);
         assert_eq!(receipt["steps"][0]["detail"], text);
         assert_eq!(receipt["steps"][0]["facts"][text], text);

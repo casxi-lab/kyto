@@ -44,6 +44,16 @@ pub const LIST: &str = "firmware/allowed-crates.toml";
 /// The licenses of a package in an image.
 const IMAGE_LICENSES: [&str; 3] = ["Apache-2.0", "BSD-3-Clause", "MIT"];
 
+/// Words that the text of each of these licenses holds.
+const LICENSE_TEXTS: [(&str, &str); 3] = [
+    ("Apache-2.0", "Apache License"),
+    (
+        "BSD-3-Clause",
+        "Redistribution and use in source and binary forms",
+    ),
+    ("MIT", "Permission is hereby granted, free of charge"),
+];
+
 /// The licenses that only a package of the build may have as well.
 const BUILD_LICENSES: [&str; 1] = ["Unicode-3.0"];
 
@@ -370,13 +380,16 @@ fn license_texts(
             std::fs::read_to_string(&path).map_err(|error| error.to_string())
         };
         match text {
-            Ok(text) if !text.trim().is_empty() => texts.push(Licensed {
+            Ok(text) if is_text_of(&entry.license, &text) => texts.push(Licensed {
                 name: name.clone(),
                 version: version.clone(),
                 license: entry.license.clone(),
                 text,
             }),
-            Ok(_) => problems.push(format!("{name} {version}: `{file}` is empty")),
+            Ok(_) => problems.push(format!(
+                "{name} {version}: `{file}` does not hold the text of {}",
+                entry.license
+            )),
             Err(error) => problems.push(format!(
                 "{name} {version}: has no license text `{file}`: {error}"
             )),
@@ -387,6 +400,14 @@ fn license_texts(
     } else {
         Err(problems.join("\n"))
     }
+}
+
+/// Whether `text` holds the words of `license`, however its lines are broken.
+fn is_text_of(license: &str, text: &str) -> bool {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    LICENSE_TEXTS
+        .iter()
+        .any(|(name, words)| *name == license && text.contains(words))
 }
 
 /// Reads [`LIST`].
@@ -851,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_empty_license_text_is_a_problem() {
+    fn a_missing_or_wrong_license_text_is_a_problem() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let tree = Tree::load(root).unwrap();
         let mut packages = read(&metadata()).unwrap();
@@ -866,6 +887,12 @@ mod tests {
             texts("licenses/none.txt")
                 .unwrap_err()
                 .contains("not a tracked file")
+        );
+        // The text of another license.
+        assert!(
+            texts("licenses/void.txt")
+                .unwrap_err()
+                .contains("does not hold the text")
         );
         // Not in a package that is not on this machine either.
         assert!(

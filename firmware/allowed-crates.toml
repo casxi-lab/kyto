@@ -25,6 +25,9 @@
 #     the conditions of LICENSE.TXT of github.com/raspberrypi/pico-sdk at
 #     079c6f39023649b154152db30f1d781e884879bc. Both packages state
 #     BSD-3-Clause and have no license file.
+#   - `sha2-const-stable.txt`: the text of the MIT License. The package states
+#     MIT OR Apache-2.0; its license file is empty, and its repository,
+#     github.com/saleemrashid/sha2-const, has none.
 # - `purpose` is for a direct dependency of the firmware.
 crates = [
     { name = "arrayvec", version = "0.7.9", features = [], license = "MIT", place = "image" },
@@ -77,7 +80,7 @@ crates = [
     { name = "rgb", version = "0.8.53", features = [], license = "MIT", place = "image", text = "LICENSE" },
     { name = "rp-pac", version = "7.0.0", features = ["cortex-m-rt", "default", "rp235x", "rt"], license = "BSD-3-Clause", place = "image", text = "licenses/rp-pac.txt" },
     { name = "rp2040-boot2", version = "0.3.0", features = [], license = "BSD-3-Clause", place = "image", text = "licenses/rp2040-boot2.txt" },
-    { name = "sha2-const-stable", version = "0.1.0", features = [], license = "MIT", place = "image", text = "LICENSE.md" },
+    { name = "sha2-const-stable", version = "0.1.0", features = [], license = "MIT", place = "image", text = "licenses/sha2-const-stable.txt" },
     { name = "smart-leds", version = "0.4.0", features = [], license = "MIT", place = "image" },
     { name = "smart-leds-trait", version = "0.3.2", features = [], license = "MIT", place = "image" },
     { name = "stable_deref_trait", version = "1.2.1", features = [], license = "MIT", place = "image" },

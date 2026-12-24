@@ -354,9 +354,14 @@ impl RunPlan {
         check_sizes(&table, version)?;
         let raw: RawPlan = table.try_into().map_err(syntax)?;
         let entries = &raw.entries;
-        let mut steps = entries.iter().flat_map(Entry::steps);
-        if version == Version::V1 && steps.any(|step| step.after.is_none()) {
-            return Err(PlanError::Syntax("a step of version 1 has after".into()));
+        for entry in entries.iter().filter(|_| version == Version::V1) {
+            if let Some(step) = entry.steps().iter().position(|step| step.after.is_none()) {
+                let message = format!(
+                    "entries.{}, step {step}: a step of version 1 has after",
+                    entry.name
+                );
+                return Err(PlanError::Syntax(message));
+            }
         }
         check! {
             "board" => is_name(&raw.board), NOT_A_NAME;
@@ -624,6 +629,11 @@ impl Entry {
                 at("regions") => side(region.width) && side(region.height), SIDE;
             }
         }
+        let looks = self
+            .steps()
+            .iter()
+            .any(|step| step.expect_region().is_some());
+        check! { at("regions") => looks || self.regions.is_empty(), "only an entry with expect_region steps has them"; }
         steps::check(self.steps(), &self.regions, pictures)
             .map_err(|broken| invalid(at("steps"), broken))?;
         if let Some(log) = &self.system_log {

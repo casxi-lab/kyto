@@ -300,7 +300,7 @@ fn version_1_has_none_of_the_new_keys_and_words() {
         "console = { kind = \"simulated\", model = \"simulated\", firmware = { version = \"1\" } }";
     let inventory = format!("{console}\ninventory_sha256 = \"\"");
     for (to, new) in [
-        (firmware, "devices.*.firmware"),
+        (firmware, "devices.console.firmware"),
         (inventory.as_str(), "devices.inventory_sha256"),
     ] {
         let error = Instance::parse(&edited(INSTANCE_1, console, to))
@@ -345,6 +345,17 @@ fn version_1_has_none_of_the_new_keys_and_words() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("version 1"), "{to}: {error}");
+    }
+    // The message names the place.
+    for (to, place) in [
+        ("steps = [{ ", "entries.echo, step 0: "),
+        (
+            "steps = [{ after = \"ready\", wait_ms = 1, ",
+            "no entries[1].steps[0].wait_ms",
+        ),
+    ] {
+        let error = RunPlan::parse(&edited(PLAN_1, step, to)).unwrap_err();
+        assert!(error.to_string().contains(place), "{error}");
     }
 
     let record_1 = record(INSTANCE_1);
@@ -645,6 +656,21 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
             ),
             ("voltage_error_ppm = 500\n", "", "a _micro and a _ppm"),
             (
+                "current_range_micro = 5000000\n",
+                "",
+                "of a quantity that has a range",
+            ),
+            (
+                "voltage_range_micro = 40960000\n",
+                "",
+                "of a quantity that has a range",
+            ),
+            (
+                "lossless = true\n",
+                "",
+                "only a device with lossless = true",
+            ),
+            (
                 "voltage_error_ppm = 500",
                 "voltage_error_ppm = -1",
                 "0 or more",
@@ -723,7 +749,7 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
             (
                 "channel = 2\nbind = { by = \"usb_serial\", value = \"SYN-RELAY-0001\" }",
                 "bind = { by = \"usb_serial\", value = \"SYN-INPUT-0001\" }",
-                "the same bind",
+                "at local.input.bind: no setting tells the device from that of [local.boot_control]",
             ),
             (
                 "version = \"simulated 1\"",
@@ -738,6 +764,12 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
             (
                 "name = \"core\"\n",
                 "name = \"syn-relay-0001\"\n",
+                "value to hide",
+            ),
+            // The digits of the salt.
+            (
+                "\ncheck_record_sha256 = \"e3b0c44298fc1c149afbf4c8996fb924",
+                "\ncheck_record_sha256 = \"6b2d9f41c07e8a35d4e19b7c2f60a853",
                 "value to hide",
             ),
             (
@@ -757,6 +789,8 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
                 "firmware = { version = \"1\", sha256 = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\" }",
             ),
             ("taken_error_ns = 2000000", "taken_error_ns = 0"),
+            // A key of [devices] is no value that receipts show.
+            ("channel = 2\n", "channel = 2\nwiring = \"connections\"\n"),
         ],
     );
 }
@@ -1123,11 +1157,15 @@ fn an_entry_needs_what_the_bench_captures() {
 /// A plan of version 2 whose entry presses and releases a key `presses`
 /// times.
 fn presses(presses: usize) -> String {
-    let start = PLAN.find("steps = [").unwrap();
-    let end = PLAN.find("system_log").unwrap();
     let pair = "  { after = \"ready\", inject = \"press\", usage = 4, taken_within_ms = 1 },\n  \
                 { inject = \"release\", usage = 4, taken_within_ms = 1 },\n";
-    let steps = format!("steps = [\n{}]\n", pair.repeat(presses));
+    without_regions(&format!("steps = [\n{}]\n", pair.repeat(presses)))
+}
+
+/// The plan whose entry has no regions and these `steps`.
+fn without_regions(steps: &str) -> String {
+    let start = PLAN.find("regions = [").unwrap();
+    let end = PLAN.find("system_log").unwrap();
     format!("{}{steps}{}", &PLAN[..start], &PLAN[end..])
 }
 
@@ -1141,8 +1179,6 @@ fn an_entry_of_version_2_has_up_to_1000_steps() {
 
 #[test]
 fn six_keys_can_be_held_besides_modifiers() {
-    let start = PLAN.find("steps = [").unwrap();
-    let end = PLAN.find("system_log").unwrap();
     let held = |usages: &[u16]| {
         let step = |usage: &u16| {
             format!(
@@ -1150,8 +1186,7 @@ fn six_keys_can_be_held_besides_modifiers() {
             )
         };
         let steps: String = usages.iter().map(step).collect();
-        let text = format!("{}steps = [{steps}]\n{}", &PLAN[..start], &PLAN[end..]);
-        RunPlan::parse(&text)
+        RunPlan::parse(&without_regions(&format!("steps = [{steps}]\n")))
             .map(|_| ())
             .map_err(|error| error.to_string())
     };
@@ -1236,14 +1271,21 @@ fn a_signal_that_the_tool_sets_needs_a_level() {
 }
 
 #[test]
-fn only_an_entry_that_presses_keys_asks_for_the_record() {
-    let start = PLAN.find("steps = [").unwrap();
-    let end = PLAN.find("system_log").unwrap();
+fn an_entry_has_what_its_steps_use() {
     let send = "steps = [{ after = \"ready\", send = \"?\", expect = '^STATS', timeout_ms = 1 }]\n";
-    let plan = format!("{}{send}{}", &PLAN[..start], &PLAN[end..]);
+    let plan = without_regions(send);
     let error = RunPlan::parse(&plan).unwrap_err().to_string();
     assert!(
         error.contains("only an entry with inject steps has it"),
+        "{error}"
+    );
+    let region = "regions = [{ name = \"field\", x = 0, y = 0, width = 1, height = 1 }]\n";
+    let press = "steps = [{ after = \"ready\", inject = \"release_all\", taken_within_ms = 1 }]\n";
+    assert!(RunPlan::parse(&without_regions(press)).is_ok());
+    let plan = without_regions(&format!("{region}{press}"));
+    let error = RunPlan::parse(&plan).unwrap_err().to_string();
+    assert!(
+        error.contains("only an entry with expect_region steps has them"),
         "{error}"
     );
 }

@@ -543,6 +543,25 @@ impl Receipt {
         Ok(receipt)
     }
 
+    /// Checks that the receipt, whose board description is `board`, has no
+    /// identity record, description or device role of version 2.
+    pub(crate) fn check_version_1(&self, board: &Board) -> Result<(), ReceiptError> {
+        let identity = &self.inputs.instance.parameters.identity;
+        let mut events = self.entries.iter().flat_map(|entry| {
+            let cold_boots = entry.cold_boots.iter();
+            let own = entry.events.iter();
+            own.chain(cold_boots.flat_map(|cold_boot| &cold_boot.events))
+        });
+        let newer = |event: &Event| event.event.role().is_some_and(Role::is_new);
+        check! {
+            "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
+            "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
+            "/start/events" => !self.start.events.iter().any(newer), FOUR_ROLES;
+            "/entries" => !events.any(newer), FOUR_ROLES;
+        }
+        Ok(())
+    }
+
     /// Checks the rules that tie the fields of a receipt together: the forms
     /// of the nonce and the commit; `evidence` lists exactly the reasons that
     /// apply and is eligible exactly when it lists none; the recorded texts
@@ -567,21 +586,8 @@ impl Receipt {
             .map_err(fails("/inputs/instance/parameters"))?;
         let pins = &parameters.pins;
         plan.check(&read, pins).map_err(fails(plan_at))?;
-        let entries = self.entries.iter();
-        let mut events = entries.flat_map(|entry| {
-            let cold_boots = entry.cold_boots.iter();
-            let own = entry.events.iter();
-            own.chain(cold_boots.flat_map(|cold_boot| &cold_boot.events))
-        });
-        let newer = |event: &Event| event.event.role().is_some_and(Role::is_new);
-        check! {
-            plan_at => plan.version() == Version::V1, HOLDS_V1;
-            "/inputs/board_description/text" => read.version() == Version::V1, HOLDS_V1;
-            "/inputs/instance/parameters/identity" =>
-                parameters.identity.version() == Version::V1, HOLDS_V1;
-            "/start/events" => !self.start.events.iter().any(newer), FOUR_ROLES;
-            "/entries" => !events.any(newer), FOUR_ROLES;
-        }
+        check! { plan_at => plan.version() == Version::V1, HOLDS_V1; }
+        self.check_version_1(&read)?;
         let applies = [
             tool.commit.is_none(),
             tool.clean != Some(true),

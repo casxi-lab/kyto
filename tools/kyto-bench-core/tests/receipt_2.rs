@@ -671,7 +671,7 @@ fn the_bench_must_be_ready_and_stay_connected() {
         (0, 771, false),
         (0, 772, true),
     ] {
-        let script = edited(is(detached), |_| Some(detach(1, (1_771 + late - lag) * MS)));
+        let script = edited(is(detached), |_| Some(detach(1, (1_771 - lag) * MS)));
         let found = failures(&receipt(&delayed(script, 3311, late)));
         let link = ("input.link".to_string(), "detach".to_string(), fault);
         let expected: Vec<_> = restarted.then_some(link).into_iter().collect();

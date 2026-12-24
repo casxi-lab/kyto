@@ -24,11 +24,12 @@ macro_rules! sources {
 /// Every source of the library and of the command, and the test files that
 /// the contract may name. The modules that any source of the crates
 /// declares are checked against this list, so a new module joins it.
-const SOURCES: [(&str, &str); 57] = sources![
+const SOURCES: [(&str, &str); 62] = sources![
     "tools/kyto-bench-core/src/board.rs",
     "tools/kyto-bench-core/src/bootloader.rs",
     "tools/kyto-bench-core/src/capability.rs",
     "tools/kyto-bench-core/src/digest.rs",
+    "tools/kyto-bench-core/src/display.rs",
     "tools/kyto-bench-core/src/document.rs",
     "tools/kyto-bench-core/src/evidence.rs",
     "tools/kyto-bench-core/src/identity.rs",
@@ -41,13 +42,17 @@ const SOURCES: [(&str, &str); 57] = sources![
     "tools/kyto-bench-core/src/payload.rs",
     "tools/kyto-bench-core/src/plan.rs",
     "tools/kyto-bench-core/src/power.rs",
+    "tools/kyto-bench-core/src/progress.rs",
     "tools/kyto-bench-core/src/public.rs",
     "tools/kyto-bench-core/src/receipt.rs",
+    "tools/kyto-bench-core/src/records.rs",
+    "tools/kyto-bench-core/src/region.rs",
     "tools/kyto-bench-core/src/rejudge.rs",
     "tools/kyto-bench-core/src/roles.rs",
     "tools/kyto-bench-core/src/steps.rs",
     "tools/kyto-bench-core/src/verdict.rs",
     "tools/kyto-bench-core/src/write.rs",
+    "tools/kyto-bench-core/tests/receipt_2.rs",
     "tools/kyto-bench/src/assemble.rs",
     "tools/kyto-bench/src/cli.rs",
     "tools/kyto-bench/src/commands.rs",
@@ -87,9 +92,9 @@ const SOURCES: [(&str, &str); 57] = sources![
 /// The number of requirements of each prefix, of rows of the requirement
 /// tests and of rule names. A change that adds or removes a requirement, a
 /// row or a rule changes these in the same change.
-const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 8), ("VERD", 12)];
-const REQUIREMENT_TEST_ROWS: usize = 133;
-const RULE_ROWS: usize = 32;
+const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 8), ("VERD", 14)];
+const REQUIREMENT_TEST_ROWS: usize = 145;
+const RULE_ROWS: usize = 42;
 
 /// The constructors that name a rule as their first argument, called in
 /// any source, with the result that they give it; that of a check is read
@@ -100,12 +105,18 @@ const CONSTRUCTORS: [(&str, Option<&str>); 2] =
 /// The helpers that name a rule as their first argument, each called in
 /// the one file that defines it: the file, the call, the result that the
 /// helper gives the rule, and the start of its definition.
-const HELPERS: [(&str, &str, &str, &str); 3] = [
+const HELPERS: [(&str, &str, &str, &str); 4] = [
     (
         "tools/kyto-bench-core/src/verdict.rs",
         "fail(",
         "fail",
         "fn fail(&mut self, rule: &str,",
+    ),
+    (
+        "tools/kyto-bench-core/src/verdict.rs",
+        "either(",
+        "fail or fault",
+        "fn either(&mut self, rule: &str,",
     ),
     (
         "tools/kyto-bench-core/src/power.rs",
@@ -130,7 +141,7 @@ const PASSED_ON: [(&str, usize); 4] = [
     ("tools/kyto-bench-core/src/evidence.rs", 1),
     ("tools/kyto-bench-core/src/payload.rs", 1),
     ("tools/kyto-bench-core/src/power.rs", 1),
-    ("tools/kyto-bench-core/src/verdict.rs", 1),
+    ("tools/kyto-bench-core/src/verdict.rs", 2),
 ];
 
 /// The records that hold a rule, which code builds through their
@@ -958,7 +969,7 @@ fn the_contract_lists_every_requirement_and_rule() {
     let edit = |from: &str, to: &str| contract(rule, &rule.replace(from, to));
     let found = contract(rule, "");
     assert_finds(&found, "the rule names lack device.error");
-    assert_finds(&found, "the rule names have 31 rows, not 32");
+    assert_finds(&found, "the rule names have 41 rows, not 42");
     assert_finds(
         &edit("| fault |", "| fail |"),
         "the code gives device.error",
@@ -1020,11 +1031,11 @@ fn the_contract_lists_every_requirement_and_rule() {
     let flag =
         "fn flag(rule: &str) -> Check {\n    Check::new(rule, \"x\", Outcome::Fail, None)\n}\n\n";
     let found = prepend(verdict, flag);
-    assert_finds(&found, "verdict.rs passes a rule on 2 times, not 1");
+    assert_finds(&found, "verdict.rs passes a rule on 3 times, not 2");
     let flag = "fn flag(judging: &mut Judging, rule: &str) {\n    \
         judging.fail(rule, \"x\", None);\n}\n\n";
     let found = prepend(verdict, flag);
-    assert_finds(&found, "verdict.rs passes a rule on 2 times, not 1");
+    assert_finds(&found, "verdict.rs passes a rule on 3 times, not 2");
     let assemble = "tools/kyto-bench/src/assemble.rs";
     let forged =
         "fn forged() -> Reason {\n    Reason { detail: String::new(), rule: \"x\".into() }\n}\n\n";

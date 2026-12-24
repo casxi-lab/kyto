@@ -5,18 +5,20 @@
 //! console output of every cold boot. [`rejudge`] reads nothing else.
 
 use crate::board::Board;
-use crate::document::check;
+use crate::display::was_locked;
+use crate::document::{Version, check};
 use crate::names::PayloadName;
 use crate::plan::RunPlan;
-use crate::receipt::{Receipt, ReceiptError, Refusal, Verdict, invalid};
+use crate::receipt::{FORMAT_VERSION, Receipt, ReceiptError, Refusal, Verdict, invalid};
 use crate::verdict::{self, ColdBoot};
 use crate::{evidence, payload, power};
 
 /// The receipt as the rules make it from what `receipt` records: its
 /// evidence, its refusal, the checks and verdicts of its entries, the
 /// observations, checks and verdicts of its cold boots and its verdict are
-/// made again from its inputs, payload digests, events and console output,
-/// and the rest is kept. A receipt that the tool wrote equals the result.
+/// made again from its inputs, payload digests, events, console output and
+/// what its displays showed, by the rules of its version, and the rest is
+/// kept. A receipt that the tool wrote equals the result.
 ///
 /// Fails, with the JSON pointer of the place, when a recorded input cannot
 /// be read, an index does not describe its bytes, a cold boot follows one
@@ -30,6 +32,10 @@ pub fn rejudge(receipt: &Receipt) -> Result<Receipt, ReceiptError> {
     let board =
         board.map_err(|error| invalid("/inputs/board_description/text", error.to_string()))?;
     let parameters = &inputs.instance.parameters;
+    let version = match receipt.format_version {
+        FORMAT_VERSION => Version::V2,
+        _ => Version::V1,
+    };
     let mut again = receipt.clone();
     again.evidence = evidence::eligibility(&receipt.tool, receipt.bench.simulated);
     again.refusal = refusal(receipt, &plan, &board);
@@ -42,6 +48,7 @@ pub fn rejudge(receipt: &Receipt) -> Result<Receipt, ReceiptError> {
         power::off_confirmed_at(confirmation, &receipt.start.events),
         false,
     );
+    let mut locked_before = false;
     for (index, entry) in plan.entries.iter().enumerate() {
         let payload = entry.files(&parameters.pins).unwrap_or_default();
         let Some(record) = again.entries.get_mut(index) else {
@@ -55,20 +62,25 @@ pub fn rejudge(receipt: &Receipt) -> Result<Receipt, ReceiptError> {
             let (transcript, events) = (&serial.bytes_base64.0[..], &cold_boot.events[..]);
             let index = &serial.index;
             let judged = verdict::judge(&ColdBoot {
+                version,
                 board: &board,
                 entry,
                 parameters,
                 payload,
+                pictures: &plan.pictures,
                 transcript,
                 index,
                 events,
+                display: cold_boot.display.as_ref(),
                 off_at,
+                locked_before,
             });
             let (seen, checks) =
                 judged.map_err(|error| invalid(at("serial/index"), error.to_string()))?;
             last = verdict::cold_boot(&checks);
             (cold_boot.observations, cold_boot.checks, cold_boot.verdict) = (seen, checks, last);
             off_at = power::off_confirmed_at(confirmation, events);
+            locked_before |= was_locked(events);
         }
         verdict::close_entry(&mut again, index, payload, entry.cold_boots);
         let verdict = again.entries[index].verdict;
@@ -98,15 +110,8 @@ fn refusal(receipt: &Receipt, plan: &RunPlan, board: &Board) -> Option<Refusal> 
         let payload = entry.files(&parameters.pins).unwrap_or_default();
         let sources = payload::digests(&record.payload.files, |file| file.source_sha256.as_ref());
         let identity = &parameters.identity;
-        let checked = payload::check_entry(
-            index,
-            board,
-            &entry.writes,
-            identity,
-            payload,
-            &sources,
-            &recorded,
-        );
+        let checked =
+            payload::check_entry(index, board, entry, identity, payload, &sources, &recorded);
         if let Err(refusal) = checked {
             return Some(refusal);
         }

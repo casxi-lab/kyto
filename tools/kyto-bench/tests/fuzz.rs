@@ -37,7 +37,7 @@ use kyto_bench_core::document::Version;
 use kyto_bench_core::instance::{Instance, Parameters, Quantity};
 use kyto_bench_core::lines::{self, IndexError, Line};
 use kyto_bench_core::names::PayloadName;
-use kyto_bench_core::observe::{self, ColdBootInputs, Matcher, Observations, Sent};
+use kyto_bench_core::observe::{self, ColdBootInputs, Matcher, Observations};
 use kyto_bench_core::plan::{self, Entry, PlanError, RunPlan};
 use kyto_bench_core::receipt::{
     Base64, Check, Command, EndReason, Event, EventKind, Outcome, Receipt, ReceiptError, Refusal,
@@ -69,10 +69,6 @@ const MS: u64 = 1_000_000;
 /// The time at which the console of a cold boot is ready and the supply is
 /// switched on.
 const ON: u64 = 10_000 * MS;
-
-/// The position among the events of a cold boot of its first send: after
-/// the console ready, the power on and the reading that confirms it.
-const FIRST_SEND: usize = 3;
 
 /// The directory of the corpus, below `tools/`.
 const CORPUS: &str = "kyto-bench/tests/data/corpus";
@@ -110,13 +106,14 @@ const COLD_BOOT_RULES: [(&str, Outcome); 23] = [
 ];
 
 /// The keys of a receipt, the first key of every JSON pointer into one.
-const RECEIPT_KEYS: [&str; 12] = [
+const RECEIPT_KEYS: [&str; 13] = [
     "format",
     "format_version",
     "nonce",
     "tool",
     "evidence",
     "bench",
+    "series",
     "inputs",
     "reference",
     "refusal",
@@ -545,27 +542,52 @@ impl Context {
     }
 
     /// The observations of the record of a cold boot.
-    fn observe(&self, transcript: &[u8], index: &[[u64; 2]], sends: &[Sent]) -> Observations {
+    fn observe(&self, transcript: &[u8], index: &[[u64; 2]], events: &[Event]) -> Observations {
         let inputs = ColdBootInputs {
+            version: Version::V2,
             board: &self.board,
             entry: &self.entry,
-            tftp: &self.parameters.tftp,
+            parameters: &self.parameters,
             payload: self.payload(),
+            pictures: &[],
             transcript,
             index,
-            sends,
+            events,
+            display: None,
         };
         observe::observe(&inputs).unwrap()
     }
 }
 
+/// A send among the events of a cold boot: its step, its index and the bytes
+/// received before it.
+#[derive(Clone, Copy)]
+struct Sent {
+    step: usize,
+    event: usize,
+    received: u64,
+}
+
+/// The sends among `events`.
+fn sends(events: &[Event]) -> Vec<Sent> {
+    let sent = |(event, record): (usize, &Event)| match record.event {
+        EventKind::Send { step, .. } => Some(Sent {
+            step,
+            event,
+            received: record.received,
+        }),
+        _ => None,
+    };
+    events.iter().enumerate().filter_map(sent).collect()
+}
+
 /// What a run records of a cold boot: the bytes it received, their chunks
-/// and its sends, with the observations of the matcher that read them as
-/// they arrived.
+/// and its events up to the last send, with the observations of the matcher
+/// that read them as they arrived.
 struct Online {
     transcript: Vec<u8>,
     index: Vec<[u64; 2]>,
-    sends: Vec<Sent>,
+    events: Vec<Event>,
     seen: Observations,
     ended: bool,
 }
@@ -574,7 +596,7 @@ struct Online {
 const ANSWERS: [&str; 3] = ["STATS seq=1", "STATS seq=2", "READY"];
 
 /// Reads `chunks`, each with its time, as a run does: after each chunk, it
-/// sends the step that is armed, and it stops once the cold boot has ended
+/// sends the step that can start, and it stops once the cold boot has ended
 /// or a chunk would come after the deadline of the step that waits for its
 /// response or the boot timeout. The board answers most sends at once,
 /// in one or two chunks, with the first of [`ANSWERS`] that the step
@@ -582,33 +604,38 @@ const ANSWERS: [&str; 3] = ["STATS seq=1", "STATS seq=2", "READY"];
 fn online(rng: &mut Rng, context: &Context, chunks: Vec<(u64, Vec<u8>)>) -> Online {
     let mut matcher = context.matcher();
     let boot = ON.saturating_add(context.entry.boot_timeout_ms.saturating_mul(MS));
-    let (mut transcript, mut index, mut sends) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut transcript, mut index, mut events) = (Vec::new(), Vec::new(), powered());
     let mut chunks = VecDeque::from(chunks);
+    let steps = context.entry.steps();
+    // The step that waits to start or for its response.
+    let (mut step, mut ended) = (0, false);
     while let Some((at, bytes)) = chunks.pop_front() {
-        let deadline = matcher.deadline().map_or(boot, |step| step.min(boot));
-        if matcher.ended() || at > deadline {
+        let progress = matcher.progress(&events, &|_, _| None);
+        let deadline = progress.outcome(step, u64::MAX);
+        if ended || at > deadline.map_or(boot, |step| step.at_ns.min(boot)) {
             break;
         }
         index.push([transcript.len() as u64, at]);
         transcript.extend_from_slice(&bytes);
         matcher.push(at, &bytes);
-        if let Some(step) = matcher.armed() {
-            // A step is sent once; a step armed again would be sent, and
-            // answered, without end.
-            assert!(
-                sends.iter().all(|sent: &Sent| sent.step != step),
-                "step {step} armed again after its send"
-            );
-            let event = FIRST_SEND + sends.len();
+        let progress = matcher.progress(&events, &|_, _| None);
+        let (mut outcome, mut start) = (progress.outcome(step, at), None);
+        if outcome.is_some_and(|outcome| !outcome.failed) {
+            step += 1;
+            outcome = progress.outcome(step, at);
+            assert_eq!(outcome, None, "step {step} was sent before it could start");
+        }
+        if progress.outcome(step, u64::MAX).is_none() {
+            start = progress.starts(step, at).filter(|starts| *starts <= at);
+        }
+        ended = step == steps.len() && matcher.end_seen();
+        if start.is_some() {
             let received = matcher.received();
-            sends.push(Sent {
-                step,
-                event,
-                at_ns: at,
-                received,
-            });
-            matcher.sent(step, event, at);
-            let expect = &context.entry.steps()[step].send().unwrap().expect;
+            let send = steps[step].send().unwrap();
+            let bytes_base64 = Base64(send.send.clone().into_bytes());
+            events.push(event(at, received, EventKind::Send { step, bytes_base64 }));
+            matcher.sent(step, at);
+            let expect = &send.expect;
             let answer = ANSWERS.iter().find(|line| expect.is_match(line.as_bytes()));
             if let Some(answer) = answer.filter(|_| rng.chance(80)) {
                 let mut answer = answer.as_bytes().to_vec();
@@ -620,12 +647,12 @@ fn online(rng: &mut Rng, context: &Context, chunks: Vec<(u64, Vec<u8>)>) -> Onli
             }
         }
     }
-    let ended = matcher.ended();
+    let seen = matcher.finish(&events, &|_, _| None);
     Online {
         transcript,
         index,
-        sends,
-        seen: matcher.finish(),
+        events,
+        seen,
         ended,
     }
 }
@@ -638,31 +665,30 @@ fn event(at_ns: u64, received: u64, event: EventKind) -> Event {
     }
 }
 
-/// The events of a cold boot of `entry` whose console was ready and supply
-/// switched on at [`ON`], confirmed 1 ms later, with the sends of
-/// `online`, which ended for `reason` once its last chunk was read and was
-/// switched off and confirmed off then.
-fn events(entry: &Entry, online: &Online, reason: EndReason) -> Vec<Event> {
-    let reading = |micro| EventKind::Reading {
-        quantity: Quantity::SupplyVoltage,
-        micro,
-    };
-    let power = |command| EventKind::Power {
-        command,
-        relay: None,
-    };
-    let mut events = vec![
+fn power(command: Command) -> EventKind {
+    let relay = None;
+    EventKind::Power { command, relay }
+}
+
+fn reading(micro: i64) -> EventKind {
+    let quantity = Quantity::SupplyVoltage;
+    EventKind::Reading { quantity, micro }
+}
+
+/// The first events of a cold boot, whose console was ready and supply
+/// switched on at [`ON`], confirmed 1 ms later.
+fn powered() -> Vec<Event> {
+    vec![
         event(ON, 0, EventKind::ConsoleReady {}),
         event(ON, 0, power(Command::On)),
         event(ON + MS, 0, reading(5_100_000)),
-    ];
-    for send in &online.sends {
-        let text = &entry.steps()[send.step].send().unwrap().send;
-        let bytes_base64 = Base64(text.clone().into_bytes());
-        let step = send.step;
-        let kind = EventKind::Send { step, bytes_base64 };
-        events.push(event(send.at_ns, send.received, kind));
-    }
+    ]
+}
+
+/// The events of the cold boot of `online`, which ended for `reason` once
+/// its last chunk was read and was switched off and confirmed off then.
+fn events(online: &Online, reason: EndReason) -> Vec<Event> {
+    let mut events = online.events.clone();
     let last = online.index.last().map_or(ON + MS, |chunk| chunk[1]);
     let received = online.transcript.len() as u64;
     events.extend([
@@ -748,7 +774,7 @@ fn assert_matched(
         .collect();
     assert_eq!(found, markers, "markers");
     let steps = entry.steps();
-    let mut expected: Vec<(usize, u64, Option<usize>, Option<u64>)> = Vec::new();
+    let mut expected: Vec<(usize, Option<u64>, Option<usize>, Option<u64>)> = Vec::new();
     let send_of = |step: usize| sends.iter().find(|send| send.step == step);
     for line in lines.iter().filter(|line| line.terminated) {
         if let Some((step, _, _, response @ None)) = expected.last_mut() {
@@ -769,7 +795,7 @@ fn assert_matched(
                 .is_some_and(|step| shown.any(|(name, _)| Some(name) == step.after.as_ref()))
         {
             let event = send_of(next).map(|send| send.event);
-            expected.push((next, line.offset, event, None));
+            expected.push((next, Some(line.offset), event, None));
         }
     }
     let found: Vec<_> = seen
@@ -975,16 +1001,21 @@ fn transcript_case(
     // The rules read the record as the run read the bytes: the
     // observations are those of the matcher, and the checks are of the
     // rules of a cold boot, in their order, the same in every reading.
-    let events = events(entry, &run, reason);
+    let events = events(&run, reason);
+    let sends = sends(&events);
     let cold_boot = ColdBoot {
+        version: Version::V2,
         board,
         entry,
         parameters: &context.parameters,
         payload: context.payload(),
+        pictures: &[],
         transcript,
         index,
         events: &events,
+        display: None,
         off_at: Some(ON - 5_000 * MS),
+        locked_before: false,
     };
     let (seen, checks) = verdict::judge(&cold_boot).unwrap();
     assert_eq!(seen, run.seen, "online and offline");
@@ -1006,10 +1037,10 @@ fn transcript_case(
     assert_eq!(verdict::judge(&cold_boot), Ok((seen.clone(), checks)));
     // Other chunks give the same observations, but for the times of the
     // markers, while every send comes where it came.
-    let other = rechunked(rng, transcript.len(), &run.sends);
-    let again = context.observe(transcript, &other, &run.sends);
+    let other = rechunked(rng, transcript.len(), &sends);
+    let again = context.observe(transcript, &other, &events);
     assert_eq!(untimed(again), untimed(seen.clone()), "chunks: {other:?}");
-    assert_matched(board, entry, &lines, &run.sends, &seen);
+    assert_matched(board, entry, &lines, &sends, &seen);
     assert_segments(entry, transcript, &lines, &seen);
     assert_bounded(board, entry, lines.len(), &seen);
     // An index of any offsets and times describes the bytes when it keeps
@@ -1071,7 +1102,7 @@ fn transcript_case(
         });
         assert_rules(&judged.unwrap().1);
     }
-    cover.sent += u64::from(!run.sends.is_empty());
+    cover.sent += u64::from(!sends.is_empty());
     cover.answered += u64::from(seen.steps.iter().any(|step| step.response_line.is_some()));
     cover.ended += u64::from(run.ended);
     cover.segments += u64::from(!seen.segments.is_empty());

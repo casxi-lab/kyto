@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::digest::Sha256;
 use crate::document::{is_name, named_enum};
@@ -96,6 +96,14 @@ impl InjectStep {
         match self.keys {
             Keys::Press(key) | Keys::Hold { key, .. } => Some(key),
             Keys::Release(_) | Keys::ReleaseAll => None,
+        }
+    }
+
+    /// How many reports the step sends: a hold presses and releases.
+    pub fn reports(&self) -> usize {
+        match self.keys {
+            Keys::Hold { .. } => 2,
+            _ => 1,
         }
     }
 }
@@ -228,7 +236,7 @@ impl RawInject {
 
 named_enum! {
     /// A way of comparing a region.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum Method {
         Exact = "exact",

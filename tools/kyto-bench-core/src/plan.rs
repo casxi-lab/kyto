@@ -10,12 +10,12 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::board::{Board, Level, NETWORK};
-use crate::capability;
+use crate::capability::{self, Capability};
 use crate::digest::Sha256;
 use crate::document::{
     Header, NOT_A_NAME, Version, bounded, check, first_new, is_line_text, is_name,
 };
-use crate::instance::{CaptureParameters, Instance, MAX_SIDE, Pin, PinnedFile, SetBy};
+use crate::instance::{CaptureParameters, Instance, MAX_SIDE, Parameters, Pin, PinnedFile, SetBy};
 use crate::names::{self, PayloadName};
 use crate::pattern::LinePattern;
 use crate::steps::{self, Step};
@@ -317,7 +317,8 @@ fn default_capture_bytes() -> u64 {
     DEFAULT_CAPTURE_BYTES
 }
 
-fn network() -> String {
+/// The boot method of an entry that names none.
+pub(crate) fn network() -> String {
     NETWORK.into()
 }
 
@@ -446,8 +447,18 @@ impl RunPlan {
     /// that the entry can run with, every region lies in the captured frame,
     /// and the bench has every meter.
     pub fn check_bench(&self, board: &Board, instance: &Instance) -> Result<(), PlanError> {
-        let parameters = instance.parameters();
         let held = capability::of_bench(board, instance);
+        self.check_parameters(board, instance.parameters(), &held)
+    }
+
+    /// Checks the plan as [`RunPlan::check_bench`] does, against the
+    /// `parameters` of a bench that has the capabilities `held`.
+    pub fn check_parameters(
+        &self,
+        board: &Board,
+        parameters: &Parameters,
+        held: &[Capability],
+    ) -> Result<(), PlanError> {
         for entry in &self.entries {
             let at = |key: &str| format!("entries.{}.{key}", entry.name);
             for needed in capability::of_entry(entry, board) {

@@ -10,6 +10,7 @@
 use std::rc::Rc;
 
 use kyto_bench_core::observe::Matcher;
+use kyto_bench_core::progress::Progress;
 use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, MAX_CHUNKS};
 
 use crate::device::{Clock, Console, DeviceError, Nanos, Received, Role};
@@ -185,9 +186,14 @@ impl<'a> Capture<'a> {
             bytes_base64: Base64(bytes.to_vec()),
         };
         let received = self.received();
-        let event = add(&mut self.events, at, received, send);
-        self.matcher.sent(step, event, at.0);
+        add(&mut self.events, at, received, send);
+        self.matcher.sent(step, at.0);
         Ok(())
+    }
+
+    /// How far the steps are.
+    pub fn progress(&self) -> Progress<'_> {
+        self.matcher.progress(&self.events, &|_, _| None)
     }
 
     /// Closes `console` if this capture opened it.
@@ -257,10 +263,14 @@ mod tests {
         assert!(capture.open(&mut console, Nanos(0)));
         SimRelay::new(&world).command(PowerState::On).unwrap();
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
-        assert_eq!(capture.matcher.armed(), Some(0));
+        assert_eq!(capture.progress().starts(0, MS), Some(MS));
         assert_eq!(capture.send(&mut console, 0, b"?"), Ok(()));
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
-        assert!(capture.matcher.deadline().is_none(), "the response came");
+        let outcome = capture.progress().outcome(0, 2 * MS);
+        assert!(
+            outcome.is_some_and(|outcome| !outcome.failed),
+            "the response came"
+        );
         assert_eq!(capture.bytes, b"go\nok\n");
         assert_eq!(capture.index, [[0, MS], [3, 2 * MS]]);
         let send = &capture.events[1];

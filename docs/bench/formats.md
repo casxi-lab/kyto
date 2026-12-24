@@ -1091,7 +1091,9 @@ A receipt is the record of one run: the inputs of judgement verbatim, every
 event with its time on the bench clock, the raw console output of every cold
 boot, and what each cold boot showed, with checks and verdicts. Receipts are
 written by the tool and never edited by hand: reading a receipt refuses any
-text that is not exactly the tool's rendering of what it holds. A receipt
+text that is not exactly the tool's rendering of what it holds. This section
+describes version 1; the tool writes [version 2](#receipts-of-version-2),
+which has the same keys and more. A receipt
 holds no time of day and no date. Every time in it is a time of the bench
 clock, in nanoseconds from the clock's origin, and the nonce, 128 random
 bits, makes every receipt distinct.
@@ -1908,10 +1910,10 @@ plan. Re-deriving gives:
 
 ## Version 2
 
-**This section is a draft: the tool reads and checks the board descriptions,
-identity records, instance configurations and run plans of version 2, but it
-runs none of them yet, and it reads and writes receipts and public versions
-of version 1 only.** The section describes version 2 of the six formats,
+**This section is a draft: the tool reads all six formats of version 2 and
+writes its receipts and public versions, but it does not yet run a board
+description, an instance configuration or a run plan of version 2.** The
+section describes version 2 of the six formats,
 which adds what a bench needs to press keys, look at the board's display,
 choose how a board boots and measure its supply. Everything that this page
 says of version 1 holds for version 2 too, unless this section says

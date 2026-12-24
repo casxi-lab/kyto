@@ -936,6 +936,10 @@ impl Receipt {
                 let complete =
                     |marker: &MarkerSeen| last.is_some_and(|last| marker.line <= last as u64);
                 let markers = &seen.markers[..seen.markers.partition_point(complete)];
+                let line = |name: &str, from: u64| {
+                    let mut markers = markers.iter();
+                    markers.find(|marker| marker.name == name && marker.line >= from)
+                };
                 for (item, (seen, planned)) in cold_boot
                     .measurements
                     .iter()
@@ -947,7 +951,7 @@ impl Receipt {
                         .iter()
                         .find(|meter| meter.name == planned.meter);
                     let file = records::samples_file(index, number, item);
-                    let bounds = records::stretch(planned, events, markers);
+                    let bounds = records::stretch(planned, events, line);
                     let at = at(&format!("measurements/{item}"));
                     seen.check(&at, planned, meter, bounds, &file)?;
                 }

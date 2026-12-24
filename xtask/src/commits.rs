@@ -21,9 +21,9 @@
 //! fails.
 
 use std::path::Path;
-use std::process::Command;
 
 use crate::check::Facts;
+use crate::repo;
 
 /// The environment variable that names the base commit.
 pub const BASE_VARIABLE: &str = "CHECK_BASE";
@@ -116,9 +116,8 @@ fn check_range(root: &Path, given: Option<&str>, facts: &mut Facts) -> Result<()
 /// Runs git in `root` and returns its standard output, or its standard
 /// error as the error.
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+    let output = repo::git(root)
         .args(args)
-        .current_dir(root)
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if output.status.success() {
@@ -239,9 +238,11 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::path::PathBuf;
-    use std::process::Stdio;
+    use std::process::{Command, Stdio};
 
     use super::*;
+    use crate::receipt::GitState;
+    use crate::repo::Tree;
 
     #[test]
     fn accepts_conventional_headers() {
@@ -386,9 +387,8 @@ mod tests {
         }
 
         fn git(&self, args: &[&str], input: Option<&str>) -> String {
-            let mut child = Command::new("git")
+            let mut child = repo::git(&self.dir)
                 .args(args)
-                .current_dir(&self.dir)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_AUTHOR_NAME", "Test")
@@ -481,6 +481,45 @@ mod tests {
         let (result, facts) = checked(&scratch, Some(&merge));
         assert_eq!(result, Ok(()));
         assert_eq!(fact(&facts, "commits"), Some("0"));
+
+        // The receipt and the tracked files are read from the same
+        // repository.
+        assert_eq!(GitState::read(&scratch.dir).commit, Some(merge));
+        let tree = Tree::load(&scratch.dir).expect("the scratch repository is read");
+        assert_eq!(tree.entries().count(), 0);
+    }
+
+    #[test]
+    fn a_repository_named_in_the_environment_is_left_alone() {
+        // Git names its own repository in the environment of a hook and of
+        // the commands of a rebase. The test above runs once more in a process
+        // that has another repository there, which holds one tracked file.
+        let other = Scratch::new("environment");
+        fs::write(other.dir.join("tracked.txt"), "tracked\n").unwrap();
+        other.git(&["add", "tracked.txt"], None);
+        other.commit(None, "docs: initialize the repository\n");
+        let state = || {
+            (
+                other.git(&["for-each-ref"], None),
+                other.git(&["rev-parse", "HEAD"], None),
+                other.git(&["ls-files", "--stage"], None),
+            )
+        };
+        let before = state();
+        let git_dir = other.dir.join(".git");
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commits::tests::checks_the_commits_after_the_base",
+            ])
+            .env("GIT_DIR", &git_dir)
+            .env("GIT_WORK_TREE", &other.dir)
+            .env("GIT_INDEX_FILE", git_dir.join("index"))
+            .output()
+            .unwrap();
+        assert_eq!(state(), before, "the other repository changed");
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(text.contains("test result: ok. 1 passed"), "{text}");
     }
 
     #[test]

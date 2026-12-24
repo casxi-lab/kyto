@@ -17,6 +17,31 @@ pub fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The variables by which a Git process names a repository of its own to the
+/// programs that it runs.
+const REPOSITORY_VARIABLES: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+/// A Git command on the repository that holds `dir`. Git sets
+/// [`REPOSITORY_VARIABLES`] for its hooks and for the commands of a rebase;
+/// a Git command that inherited them would read and write that repository
+/// instead of the one that holds `dir`, so they are removed. Every Git command
+/// of this crate starts here.
+pub fn git(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(dir);
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// A tracked entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -39,9 +64,8 @@ impl Tree {
     /// Reads the tracked entries of the working copy at `root`. The content
     /// of a regular file is read from the working tree.
     pub fn load(root: &Path) -> Result<Tree, String> {
-        let output = Command::new("git")
+        let output = git(root)
             .args(["ls-files", "--stage", "-z"])
-            .current_dir(root)
             .output()
             .map_err(|error| format!("cannot run git ls-files: {error}"))?;
         if !output.status.success() {

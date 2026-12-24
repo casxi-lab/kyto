@@ -217,7 +217,7 @@ fn it_can_be_turned_off_again_and_in_the_middle_of_that() {
             happens(&chip);
             let clock = chip.get(UsbClock) | CLOCK_RUNS;
             // An exception.
-            chip.before(register, |chip| pullup::off(chip));
+            chip.before(register, pullup::off);
             turn_off(&chip, end);
             turn_off(&chip, end);
             assert_eq!(chip.get(UsbClock) | CLOCK_RUNS, clock, "{end}");
@@ -269,6 +269,10 @@ fn the_clock_is_left_as_it_was() {
 #[test]
 fn it_does_not_wait_forever() {
     let chip = attached();
+    let before = chip.waited();
+    pullup::off(&chip);
+    // Nothing is missing: only for the registers and for the latches.
+    assert_eq!(chip.waited() - before, 2 * pullup::SETTLE);
     chip.reset();
     // Without a clock the controller does not leave its reset.
     chip.phy.stopped.set(Some(RING));
@@ -291,14 +295,19 @@ fn what_cannot_be_told_counts_as_on() {
         (MainControl, CLOSED | RUNS),
         (SerialControl, PULL_UP),
         (SerialControl, DIRECT),
-        // Others than the controller have a say.
-        (PhyOverride, PLUS.1),
-        (PhyOverride, MINUS.1),
+        // Another than the controller has a say.
         (Muxing, AS_GPIO | TO_PHY),
     ] {
         let chip = ready();
         chip.set(register, value);
         assert!(pullup::is_on(&chip), "{register:?}: {value:#x}");
+    }
+    // Any override counts. The other bits have no meaning.
+    for bit in 0..32 {
+        let chip = ready();
+        chip.set(PhyOverride, 1 << bit);
+        let counts = matches!(bit, 0..=12 | 15..=18);
+        assert_eq!(pullup::is_on(&chip), counts, "override {bit}");
     }
 }
 

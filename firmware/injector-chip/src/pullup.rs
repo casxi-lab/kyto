@@ -54,7 +54,7 @@ const BETWEEN_LOOKS: u32 = 100;
 /// controller started or stopped, or carried a register to the latches. Two
 /// cycles of it are enough (sections 8.1.3.2 and 12.7.3.9). At 150 MHz this is
 /// seven cycles of the slowest clock that is started here: a quarter of 4.6 MHz.
-const SETTLE: u32 = 1000;
+pub const SETTLE: u32 = 1000;
 
 /// Turns the pull-up off, whatever ran before and however it ended. It can be
 /// called at any time and any number of times: before the library sets up the

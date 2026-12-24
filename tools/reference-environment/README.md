@@ -63,6 +63,10 @@ of the Raspberry Pi 5.
   gives a limit of 600 mA for peripherals on a 5 V, 3 A supply; and the
   datasheet of the Compute Module 5 IO Board says that a switch limits its two
   USB 3.0 ports to about 1.2 A together. kyto has not measured which holds.
+- The bootloader releases from 2026-09-23 on had a fault with this setting that
+  was fixed on 2026-10-21; with one of them the line may have no effect. The
+  release notes put the fix under "pi5" and do not say whether a CM5 had the
+  fault.
 - When the IO board is fed from another supply than the USB-C one, whoever does
   that decides whether the line stays, and records it.
 

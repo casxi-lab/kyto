@@ -265,8 +265,8 @@ boot is not powered.
     reference and those of its entries included, and checking it against the
     board description and a bench of either version does not panic; a plan whose
     only change sets a `cold_boots`, `boot_timeout_ms`, `max_capture_bytes`,
-    `timeout_ms`, `send` or `reference` at or just past a limit of a run plan
-    is read exactly when the limit allows the value;
+    `timeout_ms`, `period_ms`, `send` or `reference` at or just past a limit
+    of a run plan is read exactly when the limit allows the value;
   - `fuzz_receipts`, 100 cases (`RECEIPT_CASES`): runs of the example run
     plan, with one cold boot of each entry, on simulated devices whose board
     writes changed example console output; in one case of five, each entry has

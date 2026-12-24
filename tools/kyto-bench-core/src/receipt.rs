@@ -717,7 +717,7 @@ impl Receipt {
         let identity = &self.inputs.instance.parameters.identity;
         let plan = plan::version_of(&self.inputs.run_plan.text);
         check! {
-            "/inputs/run_plan/text" => plan == Some(Version::V1), HOLDS_V1;
+            "/inputs/run_plan/text" => plan != Some(Version::V2), HOLDS_V1;
             "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
             "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
             "/start/events" => !self.start.events.iter().any(records::is_new), OLD_EVENTS;

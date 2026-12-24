@@ -73,6 +73,8 @@ pub struct Tools {
     pub image: String,
     /// The digest of the manifest of the image, with its `sha256:` prefix.
     pub digest: String,
+    /// The platform of the image.
+    pub platform: String,
     /// The version of build123d.
     pub build123d: String,
     /// The minor version of Python that runs it, such as `3.12`.
@@ -139,6 +141,7 @@ impl Tools {
             disk_image,
             image,
             digest,
+            platform,
             build123d,
             python,
         })

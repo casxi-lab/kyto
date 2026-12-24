@@ -314,8 +314,9 @@ pub fn rules_problem(text: &str) -> Option<String> {
     problem
 }
 
-/// The names of the copper layers of the board `text`.
-pub fn copper_layers(text: &str) -> Result<Vec<String>, String> {
+/// The names of the copper layers of the board `text` and of those of the
+/// `others` that it uses.
+pub fn layers(text: &str, others: &[&str]) -> Result<Vec<String>, String> {
     let nodes = sexpr::parse(text)?;
     let layers: Vec<String> = nodes
         .iter()
@@ -323,10 +324,10 @@ pub fn copper_layers(text: &str) -> Result<Vec<String>, String> {
         .filter(|node| node.name() == Some("layers"))
         .flat_map(|layers| layers.items())
         .filter_map(|layer| layer.items().get(1)?.text())
-        .filter(|name| name.ends_with(".Cu"))
+        .filter(|name| name.ends_with(".Cu") || others.contains(name))
         .map(str::to_string)
         .collect();
-    if layers.len() < 2 {
+    if layers.iter().filter(|name| name.ends_with(".Cu")).count() < 2 {
         return Err("has fewer than two copper layers".to_string());
     }
     Ok(layers)
@@ -593,16 +594,14 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_copper_layers_of_a_board() {
+    fn reads_the_layers_that_a_board_uses() {
         let board = "(kicad_pcb (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user)))";
         assert_eq!(
-            copper_layers(board),
-            Ok(vec![
-                "F.Cu".to_string(),
-                "In1.Cu".to_string(),
-                "B.Cu".to_string()
-            ])
+            layers(board, &["F.Mask", "B.Mask"]),
+            Ok(["F.Cu", "In1.Cu", "B.Cu", "F.Mask"]
+                .map(str::to_string)
+                .to_vec())
         );
-        assert!(copper_layers("(kicad_pcb)").is_err());
+        assert!(layers("(kicad_pcb (layers (1 \"F.Mask\" user)))", &["F.Mask"]).is_err());
     }
 }

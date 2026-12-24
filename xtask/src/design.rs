@@ -16,6 +16,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use crate::check::{Action, Facts, Step};
 use crate::design_tools::{LOCK, Tools};
@@ -37,7 +39,8 @@ const CHECK_BOARD: Project = Project::fixed("xtask/design/check-board", "check-b
 /// The program that measures STEP files.
 const MEASURE: &str = "xtask/design/measure_step.py";
 
-/// The layers besides copper that a manufacturer needs.
+/// The layers besides copper that a manufacturer needs, of those that a board
+/// uses.
 const LAYERS: [&str; 7] = [
     "F.Mask",
     "B.Mask",
@@ -54,6 +57,9 @@ const COLUMNS: &str = "Reference,Value,Footprint,Manufacturer,MPN,${QUANTITY},${
 
 /// The columns that parts on one line of a bill of materials have in common.
 const GROUPS: &str = "Value,Footprint,Manufacturer,MPN,${DNP}";
+
+/// How often the container image is asked for: a registry may not answer once.
+const PULLS: u32 = 3;
 
 /// The exit status of a rule check that found an error or a warning.
 const VIOLATIONS: i32 = 5;
@@ -114,11 +120,15 @@ fn projects(tree: &Tree) -> Result<Vec<Project>, String> {
     let projects: Vec<Project> = named("kicad_pro").collect();
     let mut problems = Vec::new();
     for project in &projects {
-        for extension in ["kicad_sch", "kicad_pcb", "kicad_dru"] {
+        for (extension, why) in [
+            ("kicad_sch", "without which KiCad skips checks"),
+            ("kicad_pcb", "without which KiCad skips checks"),
+            ("kicad_dru", "which may be empty"),
+        ] {
             let path = project.file(extension);
             if tree.text(&path).is_none() {
                 problems.push(format!(
-                    "{}: has no {path}, without which KiCad skips checks",
+                    "{}: has no {path}, {why}",
                     project.file("kicad_pro")
                 ));
             }
@@ -253,6 +263,7 @@ impl Copy<'_> {
         let mut command = Command::new("docker");
         command
             .args(["run", "--rm", "--network", "none", "--workdir", "/work"])
+            .args(["--platform", &self.session.tools.platform])
             .arg("--volume")
             .arg(format!("{}:/work", self.dir.display()))
             .arg(self.session.tools.container())
@@ -358,9 +369,14 @@ fn output_of(command: &mut Command) -> Result<String, String> {
 /// versions.
 fn install_tools(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let session = Session::open(root)?;
+    // What an earlier run left would look like results of this one.
+    let results = root.join(RESULTS);
+    if results.exists() {
+        fs::remove_dir_all(&results)
+            .map_err(|error| format!("cannot remove {}: {error}", results.display()))?;
+    }
     let container = session.tools.container();
-    println!("$ docker pull {container}");
-    output_of(Command::new("docker").args(["pull", "--quiet", &container]))?;
+    pull(&container, &session.tools.platform)?;
     let copy = session.copy("tools")?;
     let kicad = copy.kicad(&["version"])?.trim().to_string();
     facts.push(("kicad".to_string(), kicad.clone()));
@@ -411,6 +427,24 @@ fn install_tools(root: &Path, facts: &mut Facts) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Gets the container image `container`.
+fn pull(container: &str, platform: &str) -> Result<(), String> {
+    let mut problem = String::new();
+    for attempt in 1..=PULLS {
+        println!("$ docker pull {container}");
+        let args = ["pull", "--quiet", "--platform", platform, container];
+        match output_of(Command::new("docker").args(args)) {
+            Ok(_) => return Ok(()),
+            Err(error) => problem = error,
+        }
+        if attempt < PULLS {
+            println!("{problem}");
+            thread::sleep(Duration::from_secs(10));
+        }
+    }
+    Err(problem)
 }
 
 /// The step `rules`: every project passes the electrical and the design rule
@@ -475,6 +509,11 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     }
 
     // The same check of the board that KiCad saved.
+    let (saved, text) = copy.design(project, false)?;
+    session.keep(project, "drc-saved.json", text.as_bytes())?;
+    if saved.violations != design.violations {
+        problems.push("the saved board has other violations than before it was saved".to_string());
+    }
     let board = project.file("kicad_pcb");
     if !copy.passes(&["pcb", "drc", &board, "--schematic-parity"])? {
         problems.push("the design rule check of the saved board exits with violations".to_string());
@@ -482,15 +521,11 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
 
     // Once more, with one more rule that every footprint breaks.
     copy.write(&rules, kicad::with_canary(&rules_text).as_bytes())?;
-    let (saved, text) = copy.design(project, false)?;
-    session.keep(project, "drc-saved.json", text.as_bytes())?;
-    let (canaries, rest): (Vec<Violation>, Vec<Violation>) =
-        saved.violations.into_iter().partition(Violation::is_canary);
-    if canaries.is_empty() {
-        problems.push(format!("{rules}: KiCad did not read this file"));
-    }
-    if rest != design.violations {
-        problems.push("the saved board has other violations than before it was saved".to_string());
+    let (with_canary, _) = copy.design(project, false)?;
+    if !with_canary.violations.iter().any(Violation::is_canary) {
+        problems.push(format!(
+            "{rules}: KiCad did not read this file; the custom rules in the board setup show where its error is"
+        ));
     }
     Ok((
         problems,
@@ -600,7 +635,7 @@ const NEGATIVE_CASES: [NegativeCase; 4] = [
 
 /// The negative case of the STEP export.
 const MISSING_MODEL: Change = Change {
-    name: "a part without its 3D model",
+    name: "a footprint whose 3D model is missing",
     file: "kicad_pcb",
     from: "R_0603_1608Metric.step",
     count: 1,
@@ -632,7 +667,8 @@ fn check_negative_cases(root: &Path, facts: &mut Facts) -> Result<(), String> {
 }
 
 /// The step `exports`: two exports of the manufacturing files of a project are
-/// the same. The first one stays among the results.
+/// the same. The first one stays among the results, and so does the second when
+/// they differ.
 fn check_exports(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let session = Session::open(root)?;
     let mut problems = Vec::new();
@@ -645,8 +681,14 @@ fn check_exports(root: &Path, facts: &mut Facts) -> Result<(), String> {
             session.keep(project, &format!("export/{name}"), content)?;
         }
         facts.push((project.dir.to_string(), format!("{} files", first.len())));
+        let differences = exports::differences(&first, &second)?;
+        if !differences.is_empty() {
+            for (name, content) in &second {
+                session.keep(project, &format!("export-2/{name}"), content)?;
+            }
+        }
         problems.extend(
-            exports::differences(&first, &second)?
+            differences
                 .into_iter()
                 .map(|problem| format!("{}: {problem}", project.dir)),
         );
@@ -664,9 +706,8 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
     copy.make_dir(name)?;
     let board = project.file("kicad_pcb");
     let schematic = project.file("kicad_sch");
-    let mut layers = kicad::copper_layers(&copy.read(&board)?)
+    let layers = kicad::layers(&copy.read(&board)?, &LAYERS)
         .map_err(|problem| format!("{board}: {problem}"))?;
-    layers.extend(LAYERS.map(str::to_string));
     let dir = format!("{name}/");
     let bill = format!("{name}/{}-bom.csv", project.name);
     let positions = format!("{name}/{}-pos.csv", project.name);
@@ -749,19 +790,20 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
 }
 
 /// Exports the board of `project` as the STEP file `name` in the copy. KiCad
-/// leaves out a part whose 3D model it cannot read and exits with status 0, so
-/// the problem is read from what it prints.
+/// leaves out a 3D model that it does not find and exits with status 0, so the
+/// problem is read from what it prints. It says nothing about a footprint that
+/// names no 3D model.
 fn export_model(copy: &Copy, project: &Project, name: &str) -> Result<Option<String>, String> {
     let board = project.file("kicad_pcb");
     let output = copy.kicad(&["pcb", "export", "step", "--output", name, &board])?;
     Ok(output
         .contains("Could not add 3D model")
-        .then(|| format!("a part has no 3D model:\n{output}")))
+        .then(|| format!("a footprint names a 3D model that is missing:\n{output}")))
 }
 
 /// The step `board-models`: two STEP exports of a board describe the same
-/// shape, and the export of a board with a part whose 3D model is missing is
-/// refused. The first export stays among the results.
+/// shape, and the export of a board that names a missing 3D model is refused.
+/// The first export stays among the results.
 fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let session = Session::open(root)?;
     let mut problems = Vec::new();

@@ -8,16 +8,20 @@
 //!    version is three numbers with dots between them. The macOS disk image and
 //!    the tag of the container image are those of the version of KiCad, and
 //!    both digests are SHA-256 in lower-case hexadecimal.
-//! 2. A workflow names the container image of KiCad only by the digest of the
-//!    table, as `<image>@<digest>`; a tag is not enough. It names no disk image
-//!    of KiCad but that of the table, and it gets KiCad neither with an
-//!    `install` command, as from a package manager, nor with an action. Outside
-//!    the comments and the names of steps it names build123d only as
-//!    `build123d==<version>`.
-//! 3. In the workflows and in the pages [`PAGES`], a version that follows
+//! 2. A workflow, or an action of this repository, names the container image of
+//!    KiCad only by the digest of the table, as `<image>@<digest>`; a tag is
+//!    not enough. It names no disk image of KiCad but that of the table, and it
+//!    gets KiCad neither with an `install` command, as from a package manager,
+//!    nor with an action. It names build123d only as `build123d==<version>`.
+//!    Comments and the names of steps are not read for this rule.
+//! 3. In the same files and in the pages [`PAGES`], a version that follows
 //!    `KiCad` or `build123d` is that of the table, and each page states both.
 //!    Only three numbers make a version, so `KiCad 10` may stand for a release
 //!    series.
+//!
+//! The step reads the text of these files, line by line. It finds a slip, such
+//! as an upgrade that misses a place; it does not find a name that is put
+//! together from variables or escapes, or that a script holds.
 
 use std::path::Path;
 
@@ -26,7 +30,6 @@ use toml::Table;
 use crate::check::Facts;
 use crate::fields::{Fields, is_sha256};
 use crate::repo::Tree;
-use crate::workflows;
 
 /// The table of the tools.
 pub const TABLE: &str = "xtask/design-tools.toml";
@@ -53,7 +56,9 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
 pub struct Tools {
     /// The version of KiCad.
     pub kicad: String,
-    /// The file name of KiCad's disk image for macOS.
+    /// The address of KiCad's disk image for macOS.
+    pub disk_image_url: String,
+    /// The file name of that disk image.
     pub disk_image: String,
     /// The name of KiCad's container image, without a registry.
     pub image: String,
@@ -112,6 +117,7 @@ impl Tools {
         fields.finish()?;
         Ok(Tools {
             kicad,
+            disk_image_url: url,
             disk_image,
             image,
             digest,
@@ -125,7 +131,8 @@ impl Tools {
 pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in tree.texts() {
-        if workflows::is_workflow(path) {
+        let lower = path.to_ascii_lowercase();
+        if path.starts_with(".github/") && (lower.ends_with(".yml") || lower.ends_with(".yaml")) {
             check_workflow(path, text, tools, &mut problems);
             check_versions(path, text, tools, &mut problems);
         } else if PAGES.contains(&path) {
@@ -142,48 +149,45 @@ pub fn check(tree: &Tree, tools: &Tools) -> Vec<String> {
 
 /// Rule 2 on one workflow file.
 fn check_workflow(path: &str, text: &str, tools: &Tools, problems: &mut Vec<String>) {
-    let mut report = |at: usize, problem: String| {
-        problems.push(format!("{path}:{}: {problem}", line_of(text, at)));
-    };
     let by_digest = format!("{}@{}", tools.image, tools.digest);
-    for (at, _) in text.match_indices(&tools.image) {
-        let named = text[at..].strip_prefix(&by_digest);
-        if !named.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric())) {
-            report(
-                at,
-                format!(
+    let pinned = format!("build123d=={}", tools.build123d);
+    let mut installs = false;
+    for (index, line) in text.lines().enumerate() {
+        let code = code(line);
+        let mut report = |problem: String| {
+            problems.push(format!("{path}:{}: {problem}", index + 1));
+        };
+        for (at, _) in code.match_indices(&tools.image) {
+            // `kicad/kicad-source-mirror` is another name.
+            if code[at + tools.image.len()..].starts_with(is_name) {
+                continue;
+            }
+            let named = code[at..].strip_prefix(&by_digest);
+            if !named.is_some_and(|rest| !rest.starts_with(is_name)) {
+                report(format!(
                     "names the image `{}` other than as `{by_digest}`",
                     tools.image
-                ),
-            );
+                ));
+            }
         }
-    }
-    for (at, _) in text.match_indices(".dmg") {
-        let name = text[..at + 4]
-            .rsplit(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '='))
-            .next()
-            .unwrap_or_default();
-        if name.to_ascii_lowercase().contains("kicad") && name != tools.disk_image {
-            report(
-                at,
-                format!("names the disk image `{name}`, not `{}`", tools.disk_image),
-            );
+        for word in code.split(ends_word) {
+            let lower = word.to_ascii_lowercase();
+            let registered = if word.contains("://") {
+                word == tools.disk_image_url
+            } else {
+                word.rsplit('/').next() == Some(tools.disk_image.as_str())
+            };
+            if lower.contains("kicad") && lower.ends_with(".dmg") && !registered {
+                report(format!(
+                    "names the disk image `{word}`, not `{}`",
+                    tools.disk_image_url
+                ));
+            }
         }
-    }
-    let mut at = 0;
-    let mut installs = false;
-    for line in text.split_inclusive('\n') {
-        let code = code(line);
-        for (column, name) in code.match_indices("build123d") {
-            let version = code[column + name.len()..].strip_prefix("==");
-            if version.and_then(version_at_start) != Some(tools.build123d.as_str()) {
-                report(
-                    at + column,
-                    format!(
-                        "names build123d other than as `build123d=={}`",
-                        tools.build123d
-                    ),
-                );
+        for (at, _) in code.to_ascii_lowercase().match_indices("build123d") {
+            let rest = code[at..].strip_prefix(&pinned);
+            if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(ends_word)) {
+                report(format!("names build123d other than as `{pinned}`"));
             }
         }
         installs |= code
@@ -193,15 +197,25 @@ fn check_workflow(path: &str, text: &str, tools: &Tools, problems: &mut Vec<Stri
         // What the table registers is checked above.
         let other = code
             .replace(&by_digest, "")
+            .replace(&tools.disk_image_url, "")
             .replace(&tools.disk_image, "")
             .to_ascii_lowercase();
         if (installs || action) && other.contains("kicad") {
-            report(at, format!("gets KiCad other than as {TABLE} registers it"));
+            report(format!("gets KiCad other than as {TABLE} registers it"));
         }
         // A command goes on after a line that ends in a backslash.
         installs &= code.trim_end().ends_with('\\');
-        at += line.len();
     }
+}
+
+/// Whether `c` goes on a name that it follows.
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+/// Whether `c` ends a word of a command or a value of YAML.
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | '(' | ')')
 }
 
 /// What a line of a workflow says, without a comment. The name of a step, a
@@ -221,9 +235,10 @@ fn check_versions(
     tools: &Tools,
     problems: &mut Vec<String>,
 ) -> Vec<&'static str> {
+    let lower = text.to_ascii_lowercase();
     let mut stated = Vec::new();
     for (name, expected) in [("KiCad", &tools.kicad), ("build123d", &tools.build123d)] {
-        for (at, _) in text.match_indices(name) {
+        for (at, _) in lower.match_indices(&name.to_ascii_lowercase()) {
             let Some(version) = version_after(&text[at + name.len()..]) else {
                 continue;
             };
@@ -240,10 +255,10 @@ fn check_versions(
 }
 
 /// The version that follows the name of a tool, as in `KiCad 10.0.9`,
-/// `KiCad version 10.0.9`, `KiCad v10.0.9` or, in Markdown, with a mark around
-/// either.
+/// `KiCad-10.0.9`, `KiCad version 10.0.9`, `KiCad v10.0.9` or, in Markdown, with
+/// a mark around either.
 fn version_after(rest: &str) -> Option<&str> {
-    let gap = |c: char| c.is_whitespace() || matches!(c, '`' | '*');
+    let gap = |c: char| c.is_whitespace() || matches!(c, '`' | '*' | '-');
     let after = rest.trim_start_matches(gap);
     if after.len() == rest.len() {
         return None;
@@ -366,12 +381,13 @@ mod tests {
     fn a_workflow_that_agrees_with_the_table_passes() {
         let tools = tools();
         let text = format!(
-            "# KiCad {} and build123d {}.\nimage: docker.io/{}@{}\n- name: Install KiCad and build123d\n  run: pip install build123d=={} # build123d, KiCad 10\nurl: https://example.org/{}\nrun: kicad-cli version\n",
+            "# KiCad {} and build123d {}; not kicad/kicad:10.\nimage: docker.io/{}@{}\n- name: Install KiCad and build123d\n  run: pip install build123d=={} # build123d, KiCad 10\nurl: {}\nrun: hdiutil attach \"$DIR/{}\"\nrun: kicad-cli version\nrun: git clone https://github.com/kicad/kicad-source-mirror\n",
             tools.kicad,
             tools.build123d,
             tools.image,
             tools.digest,
             tools.build123d,
+            tools.disk_image_url,
             tools.disk_image
         );
         assert_eq!(problems(WORKFLOW, &text), Vec::<String>::new());
@@ -396,8 +412,16 @@ mod tests {
                 "names the image `kicad/kicad` other than as",
             ),
             (
-                "url: https://example.org/kicad-unified-universal-10.0.8.dmg".to_string(),
+                "run: hdiutil attach kicad-unified-universal-10.0.8.dmg".to_string(),
                 "names the disk image `kicad-unified-universal-10.0.8.dmg`, not",
+            ),
+            (
+                "run: hdiutil attach kicad-unified-universal-10.0.8.DMG".to_string(),
+                "names the disk image `kicad-unified-universal-10.0.8.DMG`, not",
+            ),
+            (
+                format!("url: https://example.org/{}", tools.disk_image),
+                "names the disk image `https://example.org/kicad-unified-universal-",
             ),
             (
                 "run: pip install build123d==0.12.0".to_string(),
@@ -409,6 +433,18 @@ mod tests {
             ),
             (
                 format!("run: pip install 'build123d >= {}'", tools.build123d),
+                "names build123d other than as",
+            ),
+            (
+                format!("run: pip install 'build123d=={}.*'", tools.build123d),
+                "names build123d other than as",
+            ),
+            (
+                format!("run: pip install 'build123d=={}+local'", tools.build123d),
+                "names build123d other than as",
+            ),
+            (
+                "run: pip install Build123d==0.12.0".to_string(),
                 "names build123d other than as",
             ),
             (
@@ -443,12 +479,14 @@ mod tests {
                 "states KiCad 10.0.8, but xtask/design-tools.toml registers",
             ),
         ] {
-            let found = problems(WORKFLOW, &format!("name: check\n{line}\n"));
-            assert_eq!(found.len(), 1, "{line}: {found:?}");
-            assert!(
-                found[0].starts_with(&format!("{WORKFLOW}:2: {problem}")),
-                "{line}: {found:?}"
-            );
+            for path in [WORKFLOW, ".github/actions/tools/action.yaml"] {
+                let found = problems(path, &format!("name: check\n{line}\n"));
+                assert_eq!(found.len(), 1, "{line}: {found:?}");
+                assert!(
+                    found[0].starts_with(&format!("{path}:2: {problem}")),
+                    "{line}: {found:?}"
+                );
+            }
             // Only workflows and the pages of the tools are compared.
             assert_eq!(problems("docs/other.md", &line), Vec::<String>::new());
         }
@@ -504,6 +542,7 @@ mod tests {
     fn reads_the_version_after_the_name_of_a_tool() {
         for text in [
             " 10.0.9",
+            "-10.0.9",
             "\n10.0.9.",
             " v10.0.9",
             " version 10.0.9",
@@ -514,7 +553,7 @@ mod tests {
         }
         for text in [
             "10.0.9",
-            "-10.0.9",
+            "==10.0.9",
             " 10",
             " and 10.0.9",
             " versions 10.0.9",

@@ -933,20 +933,34 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
     // A device that gives nothing from the key on shows it once two frame
     // periods have passed since the key was sent, five milliseconds before the
     // step started, though the baseline came less than ten periods ago. A
-    // single frame after the key shows that the device goes on.
-    for (timeout, frame, stalls) in [
-        (28, None, false),
-        (29, None, true),
-        (150, None, true),
-        (150, Some(2751), false),
+    // single frame after the key shows that the device goes on, and a signal
+    // that was lost after it that no frame had to come. The frames come again
+    // for the last step, which has the same key.
+    let lost = display(SignalSeen::Lost);
+    let lost = vec![(2760, lost), (3276, display(SignalSeen::Locked))];
+    for (timeout, acts, stalls) in [
+        (28, vec![], false),
+        (29, vec![], true),
+        (150, vec![], true),
+        (150, vec![(2751, Act::Frame(OLD))], false),
+        (150, lost, false),
     ] {
         let mut script = passing();
         script.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at < 2740);
-        script.extend(frame.map(|at| (at, Act::Frame(OLD))));
+        script.extend(acts);
+        script.extend([3285, 3302].map(|at| (at, Act::Frame(OLD))));
         script.sort_by_key(|(at, _)| *at);
         let to = format!("timeout_ms = {timeout}, max_latency_ns");
         assert_eq!(stalled(&script, limit, &to), stalls, "{timeout} ms");
     }
+    // The end of the cold boot, 60 ms after the key, tells nothing: the wait
+    // goes on, and the frames before the key are less than ten periods old.
+    let mut cut = passing();
+    cut.retain(|(at, _)| *at <= 2745 || *at >= 3310);
+    for (at, _) in cut.iter_mut().filter(|(at, _)| *at >= 3310) {
+        *at -= 510;
+    }
+    assert!(!stalled(&cut, limit, limit));
     // A step without a key sees no frame before its start: nothing tells
     // before two frame periods, 33.3 ms, have passed.
     let mut blind = passing();

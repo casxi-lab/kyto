@@ -35,7 +35,12 @@
     }
   },
   "erc": {
-    "erc_exclusions": [],
+    "erc_exclusions": [
+      [
+        "no_connect_dangling|1397000|1016000|a0000000-0000-4000-8000-000000000018|00000000-0000-0000-0000-000000000000|/a0000000-0000-4000-8000-000000000001|/a0000000-0000-4000-8000-000000000001|",
+        "it marks no pin: it shows that an exclusion with a reason passes"
+      ]
+    ],
     "meta": { "version": 0 },
     "rule_severities": { "footprint_filter": "error", "single_global_label": "error" }
   },

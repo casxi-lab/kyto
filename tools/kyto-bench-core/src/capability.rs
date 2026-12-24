@@ -7,7 +7,7 @@ use crate::document::named_enum;
 use crate::instance::{CaptureParameters, Instance, Parameters, SetBy};
 use crate::plan::Entry;
 use crate::roles::Role;
-use crate::steps::{Action, Comparison};
+use crate::steps::{Comparison, RegionStep, Step};
 
 /// The version of the list of names. A later one adds names.
 pub const VERSION: u32 = 1;
@@ -30,6 +30,10 @@ named_enum! {
         DisplayCapture = "display_capture",
         /// Captures them bit for bit.
         DisplayExact = "display_exact",
+        /// Captures them as red, green and blue.
+        DisplayRgb = "display_rgb",
+        /// Bounds the time from the taking of a key to a frame.
+        DisplayLatency = "display_latency",
         /// Measures the supply over a stretch of a cold boot.
         SupplyMeasurement = "supply_measurement",
     }
@@ -49,16 +53,17 @@ pub fn held(board: &Board, parameters: &Parameters, has: impl Fn(Role) -> bool) 
         let mut methods = board.boot_methods.iter();
         methods.any(|method| method.delivery == delivery && reaches(parameters, method))
     };
+    let captures =
+        |can: fn(&CaptureParameters) -> bool| parameters.capture.as_ref().is_some_and(can);
     let holds = |capability: &Capability| match capability {
         Capability::PowerCycle | Capability::SerialConsole => true,
         Capability::NetworkBoot => boots(DeliveryMethod::Tftp),
         Capability::UsbBoot => has(Role::UsbLoader) && boots(DeliveryMethod::Usb),
         Capability::KeyInput => has(Role::Input),
         Capability::DisplayCapture => has(Role::Capture),
-        Capability::DisplayExact => parameters
-            .capture
-            .as_ref()
-            .is_some_and(CaptureParameters::is_lossless),
+        Capability::DisplayExact => captures(CaptureParameters::is_lossless),
+        Capability::DisplayRgb => captures(|capture| capture.format.is_rgb()),
+        Capability::DisplayLatency => captures(|capture| capture.latency_min_ns.is_some()),
         Capability::SupplyMeasurement => !parameters.meters.is_empty(),
     };
     Capability::ALL.into_iter().filter(holds).collect()
@@ -84,18 +89,23 @@ pub fn of_entry(entry: &Entry, board: &Board) -> Vec<Capability> {
     let delivery = board
         .boot_method(&entry.boot_method)
         .map(|method| method.delivery);
-    let step = |needs: fn(&Action) -> bool| entry.steps().iter().any(|step| needs(&step.action));
-    let exact = |action: &Action| {
-        matches!(action, Action::ExpectRegion(expect)
-            if matches!(expect.comparison, Comparison::Exact { .. }))
+    let look = |needs: fn(&RegionStep) -> bool| {
+        let mut looks = entry.steps().iter().filter_map(Step::expect_region);
+        looks.any(needs)
     };
     let needs = |capability: &Capability| match capability {
         Capability::PowerCycle | Capability::SerialConsole => true,
         Capability::NetworkBoot => delivery == Some(DeliveryMethod::Tftp),
         Capability::UsbBoot => delivery == Some(DeliveryMethod::Usb),
-        Capability::KeyInput => step(|action| matches!(action, Action::Inject(_))),
-        Capability::DisplayCapture => step(|action| matches!(action, Action::ExpectRegion(_))),
-        Capability::DisplayExact => step(exact),
+        Capability::KeyInput => entry.steps().iter().any(|step| step.inject().is_some()),
+        Capability::DisplayCapture => look(|_| true),
+        Capability::DisplayExact => {
+            look(|expect| matches!(expect.comparison, Comparison::Exact { .. }))
+        }
+        Capability::DisplayRgb => {
+            look(|expect| matches!(expect.comparison, Comparison::Tolerance { .. }))
+        }
+        Capability::DisplayLatency => look(|expect| expect.max_latency_ns.is_some()),
         Capability::SupplyMeasurement => !entry.measure.is_empty(),
     };
     Capability::ALL.into_iter().filter(needs).collect()

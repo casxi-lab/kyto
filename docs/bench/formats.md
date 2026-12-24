@@ -1983,6 +1983,8 @@ what one means, and a new version of the list is no new version of a format.
 | `key_input` | Press and release keys on the board as a USB keyboard, and tell whether and when the board took each report | it has the role `input` | it has an `inject` step |
 | `display_capture` | Capture the frames that the board shows on its display output | it has the role `capture` | it has an `expect_region` step |
 | `display_exact` | Capture them so that every pixel is bit for bit the one that the board sent | `lossless` of `[capture]` is `true` | such a step has the method `"exact"` |
+| `display_rgb` | Capture them as red, green and blue | `format` of `[capture]` is `"rgb24"` or `"rgb32"` | such a step has the method `"tolerance"` |
+| `display_latency` | Bound the time from when the board took a key until it sent a frame | `[capture]` has the four latency keys | such a step has `max_latency_ns` |
 | `supply_measurement` | Measure the board's supply over a stretch of a cold boot | `[[meters]]` has an item | it has `measure` |
 
 A signal can have a level when the tool sets it or when the hand set it to

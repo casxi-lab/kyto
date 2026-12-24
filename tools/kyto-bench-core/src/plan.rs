@@ -18,7 +18,7 @@ use crate::document::{
 use crate::instance::{CaptureParameters, Instance, MAX_SIDE, Pin, PinnedFile, SetBy};
 use crate::names::{self, PayloadName};
 use crate::pattern::LinePattern;
-use crate::steps::{self, Comparison, Step};
+use crate::steps::{self, Step};
 use crate::write::WriteEnables;
 
 /// The `format` of a run plan.
@@ -444,8 +444,7 @@ impl RunPlan {
     /// `instance`, whose configuration is one for `board`: the bench has every
     /// [capability](crate::capability) that an entry needs, every signal has a level
     /// that the entry can run with, every region lies in the captured frame,
-    /// the pixels serve the comparisons, a latency can be worked out where it
-    /// has a limit, and the bench has every meter.
+    /// and the bench has every meter.
     pub fn check_bench(&self, board: &Board, instance: &Instance) -> Result<(), PlanError> {
         let parameters = instance.parameters();
         let held = capability::of_bench(board, instance);
@@ -513,8 +512,7 @@ impl Entry {
         by_method.or_else(own).or_else(required)
     }
 
-    /// Checks the regions and what is expected of them against the frames of
-    /// the bench.
+    /// Checks the regions against the frames of the bench.
     fn check_capture(&self, capture: &CaptureParameters) -> Result<(), PlanError> {
         let at = |key: &str| format!("entries.{}.{key}", self.name);
         let within =
@@ -525,16 +523,6 @@ impl Entry {
             check! {
                 at("regions") => inside,
                     format!("{} does not lie wholly in the captured frame", region.name);
-            }
-        }
-        for expect in self.steps().iter().filter_map(Step::expect_region) {
-            let tolerance = matches!(expect.comparison, Comparison::Tolerance { .. });
-            let limited = expect.max_latency_ns.is_some();
-            check! {
-                at("steps") => !tolerance || capture.format.is_rgb(),
-                    "the tolerance compares red, green and blue, which the bench does not capture";
-                at("steps") => !limited || capture.latency_min_ns.is_some(),
-                    "the bench has no latency of its capture device to work a latency out";
             }
         }
         Ok(())

@@ -35,7 +35,8 @@ fn record(instance: &str) -> String {
 fn read(board: &str, instance: &str, plan: &str) -> Result<(), String> {
     let board = Board::parse(board).map_err(|error| error.to_string())?;
     let instance = Instance::parse(instance).map_err(|error| error.to_string())?;
-    instance.check(&board).map_err(|error| error.to_string())?;
+    let checked = instance.check_board(&board);
+    checked.map_err(|error| error.to_string())?;
     let plan = RunPlan::parse(plan).map_err(|error| error.to_string())?;
     let pins = &instance.parameters().pins;
     plan.check(&board, pins)
@@ -140,6 +141,8 @@ fn capabilities_follow_from_the_documents() {
         "key_input",
         "display_capture",
         "display_exact",
+        "display_rgb",
+        "display_latency",
         "supply_measurement",
     ];
     assert_eq!((capability::VERSION, names), (1, listed));
@@ -921,7 +924,7 @@ fn an_entry_needs_what_the_bench_captures() {
     assert!(
         read(BOARD, &yuv, &plan)
             .unwrap_err()
-            .contains("red, green and blue")
+            .contains("display_rgb")
     );
     let odd = edited(&yuv, "width = 640", "width = 641");
     assert!(
@@ -935,7 +938,7 @@ fn an_entry_needs_what_the_bench_captures() {
     assert!(
         read(BOARD, &unknown, PLAN)
             .unwrap_err()
-            .contains("no latency")
+            .contains("display_latency")
     );
     // A bench without the input role has no [input] and cannot press keys.
     let text = edited(

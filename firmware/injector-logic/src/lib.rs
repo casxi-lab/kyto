@@ -9,8 +9,8 @@
 //! back before it gives the next one. It keeps these rules:
 //!
 //! 1. It gives [`Input::Tick`] at least every millisecond when nothing else
-//!    comes. The limits are only looked at when an input comes. The clock never
-//!    goes back.
+//!    comes. The limits are only looked at when an input comes. The clock begins
+//!    near zero at a reset and never goes back, so it does not get to its end.
 //! 2. At its start it turns the pull-up off and reads it back before
 //!    [`Injector::new`], and gives what it read in [`Start`].
 //! 3. After [`Output::Connect`] and [`Output::Disconnect`] it reads the pull-up

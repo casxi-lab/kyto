@@ -191,8 +191,30 @@ fn a_second_attach_is_refused_and_changes_nothing() {
         ]
     );
     assert_eq!(bench.state(), before);
-    // The keyboard still works.
-    bench.keys(6, 100, KeyReport::NONE);
+    // The keyboard still works, and its keys are still known.
+    let ticket = bench.keys(6, 100, A);
+    bench.taken(ticket);
+    assert_eq!(bench.command(7, ATTACH), None);
+    release_of(bench.command(8, Command::Detach));
+}
+
+#[test]
+fn a_session_can_be_opened_again_until_the_keyboard_is_connected() {
+    let other = SESSION ^ 1;
+    let mut bench = Bench::new();
+    bench.now = OFF_US;
+    assert_eq!(bench.command(1, OPEN), None);
+    assert_eq!(bench.command(2, Command::Open { session: other }), None);
+    assert_eq!(bench.state().session, other);
+    assert_eq!(bench.command(3, ATTACH), None);
+    let replies = bench.replies();
+    assert!(matches!(replies[1], (2, Reply::Done { .. })), "{replies:?}");
+    assert_eq!(
+        replies[2],
+        (3, refused(CommandKind::Attach, Reason::OtherSession))
+    );
+    let attach = Command::Attach { session: other };
+    assert_eq!(bench.command(4, attach), Some(Output::Connect));
 }
 
 // A lapse.
@@ -224,6 +246,7 @@ fn a_lapse_releases_the_keys_before_the_pull_up_goes_off() {
     );
     assert!(!answer.state.pull_up);
     assert_eq!(answer.state.usb, Usb::Detached);
+    assert_eq!(answer.state.frames, Frames::Stopped);
 }
 
 #[test]
@@ -253,6 +276,17 @@ fn only_an_accepted_command_of_the_session_is_a_sign_of_life() {
         bench.now = alive + LAPSE_US;
         assert_eq!(bench.give(Input::Tick), None, "{command:?}");
     }
+    // So is `attach`.
+    let mut bench = Bench::new();
+    bench.now = OFF_US;
+    assert_eq!(bench.command(1, OPEN), None);
+    bench.now += LAPSE_US - 1;
+    assert_eq!(bench.command(2, ATTACH), Some(Output::Connect));
+    assert_eq!(bench.give(Input::PullUp(true)), None);
+    bench.now += LAPSE_US - 1;
+    assert_eq!(bench.give(Input::Tick), None);
+    bench.now += 1;
+    assert_eq!(bench.give(Input::Tick), Some(Output::Disconnect));
 }
 
 #[test]
@@ -326,8 +360,10 @@ fn a_report_that_was_taken_at_the_last_look_is_taken() {
     let ticket = bench.keys(3, 100, A);
     bench.replies();
     assert_eq!(bench.wait(100 * MS), Some(Output::TakeBack { ticket }));
-    assert_eq!(bench.taken(ticket), None);
-    let taken_us = bench.now;
+    // The time is that at which the board took it, not that of the word.
+    let taken_us = bench.now - 1;
+    let taken = Outcome::Taken { taken_us };
+    assert_eq!(bench.give(Input::Report(ticket, taken)), None);
     assert_eq!(bench.replies(), [(3, Reply::Taken { taken_us })]);
 }
 
@@ -608,6 +644,25 @@ fn a_report_without_keys_that_waits_is_waited_for_as_well() {
 }
 
 #[test]
+fn a_report_that_waits_gets_no_word_while_the_keyboard_is_disconnected() {
+    for input in [
+        Input::Bus(BusEvent::Reset),
+        Input::Report(1, Outcome::Lost),
+        Input::Fault(Faults::CONTROLLER),
+        Input::PullUp(false),
+    ] {
+        let mut bench = Bench::configured();
+        assert_eq!(bench.keys(3, 100, A), 1);
+        bench.replies();
+        assert_eq!(bench.command(4, Command::Detach), None);
+        assert_eq!(bench.give(input), Some(Output::Disconnect), "{input:?}");
+        assert_eq!(bench.give(Input::PullUp(false)), None);
+        let reply = detached(Cause::Asked, Release::NotConfirmed, bench.now);
+        assert_eq!(bench.replies(), [(4, reply)], "{input:?}");
+    }
+}
+
+#[test]
 fn a_report_that_is_being_taken_back_does_not_stop_the_release() {
     let mut bench = Bench::configured();
     let ticket = bench.keys(3, 100, A);
@@ -810,6 +865,28 @@ fn a_pull_up_that_changes_by_itself_is_a_fault() {
 }
 
 #[test]
+fn a_pull_up_that_reads_back_as_it_was_set_is_no_fault() {
+    let mut bench = Bench::new();
+    bench.now = OFF_US;
+    let looks = |bench: &mut Bench, on| {
+        assert_eq!(bench.give(Input::PullUp(on)), None);
+        assert_eq!(bench.state().faults, Faults::NONE);
+        assert_eq!(bench.state().pull_up, on);
+    };
+    looks(&mut bench, false);
+    assert_eq!(bench.command(1, OPEN), None);
+    looks(&mut bench, false);
+    assert_eq!(bench.state().session, SESSION);
+    let mut bench = Bench::configured();
+    looks(&mut bench, true);
+    let pressed = bench.keys(3, 100, A);
+    bench.taken(pressed);
+    let release = release_of(bench.command(4, Command::Detach));
+    looks(&mut bench, true);
+    assert_eq!(bench.taken(release), Some(Output::Disconnect));
+}
+
+#[test]
 fn a_fault_from_before_attach_refuses_it() {
     for fault in [
         Faults::LINE_STATE,
@@ -856,8 +933,10 @@ fn keys_need_a_keyboard_that_is_configured_and_free() {
     assert_eq!(bench.give(Input::PullUp(true)), None);
     bench.replies();
     // The configuration of a keyboard that was connected before does not count.
-    assert_eq!(bench.give(Input::Bus(BusEvent::Configured)), None);
-    assert_eq!(refusal(&mut bench, keys(A)), Reason::NotConfigured);
+    for event in [BusEvent::Deconfigured, BusEvent::Configured] {
+        assert_eq!(bench.give(Input::Bus(event)), None);
+        assert_eq!(refusal(&mut bench, keys(A)), Reason::NotConfigured);
+    }
     assert_eq!(bench.give(Input::Bus(BusEvent::Reset)), None);
     assert_eq!(refusal(&mut bench, keys(A)), Reason::NotConfigured);
     assert_eq!(bench.give(Input::Bus(BusEvent::Configured)), None);
@@ -903,6 +982,24 @@ fn the_word_on_a_report_goes_first() {
     let replies = bench.replies();
     assert!(matches!(replies[0].1, Reply::Taken { .. }), "{replies:?}");
     assert!(matches!(replies[1].1, Reply::Done { .. }), "{replies:?}");
+    // Whatever the word is, and two of them in their order.
+    let ticket = bench.keys(6, 100, A);
+    bench.taken(ticket);
+    bench.keys(7, 100, KeyReport::NONE);
+    assert_eq!(bench.give(Input::Bus(BusEvent::Reset)), None);
+    let replies = bench.replies();
+    assert!(
+        matches!(
+            replies[..],
+            [
+                (6, Reply::Taken { .. }),
+                (7, Reply::NotTaken { .. }),
+                (6, Reply::Done { .. }),
+                (7, Reply::Done { .. })
+            ]
+        ),
+        "{replies:?}"
+    );
 }
 
 #[test]

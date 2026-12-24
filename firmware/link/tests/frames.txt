@@ -1,6 +1,7 @@
 # One frame of each kind, as the bytes on the line in hexadecimal: first the
 # commands, then the answers, in the order of their kinds. The sequence number is
-# 0x0102. The tests of the bench tool read this file too.
+# 0x0102, also in `started`, which the injector sends with zero. The tests of the
+# bench tool read this file too.
 command 06010201ef8d00
 command 06020201bfd400
 command 05030201c305b2a181fd00

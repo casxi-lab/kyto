@@ -1,9 +1,9 @@
 //! The pages with the requirements and the contract of the firmware
 //! (`docs/firmware/requirements.md`, `docs/firmware/contract.md`) against the
 //! tests: every requirement has a test in the contract, and every test that the
-//! contract names is there.
+//! contract names is there and runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const REQUIREMENTS: &str = include_str!("../../../docs/firmware/requirements.md");
 const CONTRACT: &str = include_str!("../../../docs/firmware/contract.md");
@@ -36,11 +36,31 @@ const TESTS: [(&str, &str); 5] = [
 /// that they have no negative test.
 const ONLY_POSITIVE: [&str; 2] = ["LINK-R03", "LINK-R04"];
 
+/// The head of the table of the tests.
+const HEAD: &str = "| Requirement | Test | File | Kind |\n| --- | --- | --- | --- |\n";
+
 /// The ids of the requirements, in the order of the page.
 fn requirements(page: &str) -> Vec<&str> {
     page.lines()
         .filter_map(|line| line.strip_prefix("### "))
         .collect()
+}
+
+/// Whether the source `text` has the test, and nothing leaves it out: neither a
+/// comment around it nor an attribute above `#[test]`, such as `#[ignore]`.
+fn runs(text: &str, test: &str) -> bool {
+    let Some((before, _)) = text.split_once(&format!("\n#[test]\nfn {test}() {{\n")) else {
+        return false;
+    };
+    let above = before.trim_end().lines().last().unwrap_or("");
+    let is_attribute = above.starts_with('#') || above.ends_with(']');
+    !is_attribute && !text.contains("/*") && !text.contains("#![cfg")
+}
+
+/// What stands between the backquotes of a cell that holds nothing else.
+fn name(cell: &str) -> Option<&str> {
+    let name = cell.strip_prefix('`')?.strip_suffix('`')?;
+    (!name.is_empty() && !name.contains('`')).then_some(name)
 }
 
 /// What is wrong with the table of the tests in `contract`.
@@ -54,18 +74,41 @@ fn problems(requirements_page: &str, contract: &str) -> Vec<String> {
         if number != format!("{expected:02}") {
             problems.push(format!("{id}: is not {group}-R{expected:02}"));
         }
+        if group.is_empty() || !group.bytes().all(|byte| byte.is_ascii_uppercase()) {
+            problems.push(format!("{id}: has no group"));
+        }
         *expected += 1;
     }
     let mut kinds: BTreeMap<&str, Vec<&str>> = ids.iter().map(|id| (*id, Vec::new())).collect();
-    let rows = contract
-        .split_once("| Requirement | Test | File | Kind |\n| --- | --- | --- | --- |\n")
-        .map_or("", |(_, rest)| rest);
-    for row in rows.lines().take_while(|line| line.starts_with('|')) {
-        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+    let section = contract.split_once(HEAD).map_or("", |(_, rest)| rest);
+    let section = section.split("\n## ").next().unwrap_or("");
+    let end = section
+        .lines()
+        .position(|line| !line.starts_with('|'))
+        .unwrap_or(usize::MAX);
+    let mut named = BTreeSet::new();
+    for (at, row) in section.lines().enumerate() {
+        if at >= end {
+            if row.trim_start().starts_with('|') {
+                problems.push(format!("{row}: stands outside the table"));
+            }
+            continue;
+        }
+        let cells: Vec<&str> = row
+            .strip_prefix("| ")
+            .and_then(|row| row.strip_suffix(" |"))
+            .map_or(Vec::new(), |row| row.split(" | ").collect());
         let [of, test, file, kind] = cells[..] else {
             problems.push(format!("{row}: has not four cells"));
             continue;
         };
+        let (Some(test), Some(file)) = (name(test), name(file)) else {
+            problems.push(format!("{row}: has a name without its backquotes"));
+            continue;
+        };
+        if !named.insert((test, file)) {
+            problems.push(format!("{test}: has two rows"));
+        }
         if !matches!(kind, "negative" | "positive") {
             problems.push(format!("{test}: `{kind}` is no kind"));
         }
@@ -80,10 +123,9 @@ fn problems(requirements_page: &str, contract: &str) -> Vec<String> {
                 None => problems.push(format!("{test}: there is no requirement {id}")),
             }
         }
-        let function = format!("#[test]\nfn {}() {{\n", test.trim_matches('`'));
         let there = TESTS
             .iter()
-            .any(|(path, text)| file.trim_matches('`') == *path && text.contains(&function));
+            .any(|(path, text)| file == *path && runs(text, test));
         if !there {
             problems.push(format!("{test}: is no test in {file}"));
         }
@@ -134,6 +176,21 @@ fn a_page_that_does_not_fit_is_found() {
             "is no kind",
         ),
         ("| Requirement | Test |", "| Test |", "has no test"),
+        // What follows an empty line is no part of the table.
+        ("| [INJ-R03]", "\n| [INJ-R03]", "stands outside the table"),
+        ("| [INJ-R03]", " | [INJ-R03]", "stands outside the table"),
+        ("| [INJ-R03]", "|| [INJ-R03]", "has not four cells"),
+        ("| [INJ-R03]", "| | [INJ-R03]", "is no link"),
+        (
+            "`a_second_attach_is_refused_and_changes_nothing`",
+            "a_second_attach_is_refused_and_changes_nothing",
+            "without its backquotes",
+        ),
+        (
+            "`a_second_attach_is_refused_and_changes_nothing`",
+            "`a_command_from_before_a_reset_is_refused`",
+            "a_command_from_before_a_reset_is_refused: has two rows",
+        ),
     ] {
         assert!(CONTRACT.contains(from), "{from}");
         let found = problems(REQUIREMENTS, &CONTRACT.replacen(from, to, 1)).join("\n");
@@ -148,4 +205,30 @@ fn a_page_that_does_not_fit_is_found() {
     let gap = REQUIREMENTS.replacen("### INJ-R12", "### INJ-R13", 1);
     let found = problems(&gap, CONTRACT).join("\n");
     assert!(found.contains("INJ-R13: is not INJ-R12"), "{found}");
+    for id in ["-R01", "inj-R01"] {
+        let page = format!("{REQUIREMENTS}\n### {id}\n");
+        let found = problems(&page, CONTRACT).join("\n");
+        assert!(found.contains(&format!("{id}: has no group")), "{found}");
+    }
+}
+
+#[test]
+fn a_test_that_does_not_run_is_none() {
+    let test = "\n#[test]\nfn a() {\n}\n";
+    assert!(runs(&format!("use b;\n{test}"), "a"));
+    assert!(runs(&format!("// b\n{test}"), "a"));
+    for text in [
+        format!("#[ignore]{test}"),
+        format!("#[ignore]\n{test}"),
+        format!("#[cfg(any())]{test}"),
+        format!("#[cfg(\n    any()\n)]{test}"),
+        format!("/*{test}*/\n"),
+        format!("#![cfg(any())]\n\nuse b;\n{test}"),
+        test.replace("#[test]\n", "#[test]\n#[ignore]\n"),
+        test.replace("#[test]\n", ""),
+        test.replace("fn a", "fn b"),
+        test.replace('\n', "\n// "),
+    ] {
+        assert!(!runs(&text, "a"), "{text}");
+    }
 }

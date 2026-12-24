@@ -95,7 +95,8 @@ still, a fault or an acknowledgment that did not arrive, the injector says that
 it cannot tell. A board that may have a report without its acknowledgment drops
 the next one as a repetition, so the injector cannot tell of that one either.
 The word on one report is never given for another. A report that waits when a
-`detach` or a lapse begins to disconnect the keyboard gets none.
+`detach` or a lapse begins to disconnect the keyboard gets none, also when a fault
+comes before the pull-up is off.
 
 ### INJ-R08
 

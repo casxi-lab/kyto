@@ -2674,7 +2674,17 @@ display showed. To judge a run again takes its receipt.
   the antenna: the plan fixes every payload file by its SHA-256, and a second
   place for a setting could contradict the first. What the firmware prints
   about an add-on board is read with `markers` or `values`.
+- **A variant of the payload** as a key of an entry: the identity record gives
+  it, as in version 1.
+- **The digests of the device tree and the overlays that a board was given** as
+  keys of their own: `payload.files` and `boot_files` have them.
+- **A name for one module among others of the same order number**: another
+  module changes the list of the bench's hardware, and so its
+  `inventory_sha256`, when the bench gives one.
 - **Repeated key reports**, since an injector never repeats a key.
+- **An event for an edge of a signal**, such as the one that marks a change of
+  the picture when the latency of the capture device is measured: the bench
+  keeps the record of that measurement, and `latency_record_sha256` names it.
 - **A step that passes on any change of a region**: a blinking cursor passes
   it, and a step that expects a picture fails when nothing changes.
 - **A measure of likeness between pictures** that needs floating point, since

@@ -112,9 +112,9 @@ and power circuit are narrowed to two candidate designs, which will both be
 prototyped before one is chosen. No other part of the device has been chosen,
 and the key count, the key pitch and the arrangement within each form remain
 open.
-Nothing has been designed or modelled yet: there are no design files and no
-models, and nothing to build, order, print or assemble. The bench tool in
-`tools/` is partly written: it runs
+Nothing of the device has been designed or modelled yet: there are no design
+files and no models of it, and nothing to build, order, print or assemble.
+The bench tool in `tools/` is partly written: it runs
 [run plans](docs/bench/formats.md#run-plans) on a bench of the devices that it
 has drivers for and on simulated devices, and writes their receipts and the
 receipts' public versions. Its library reads [board
@@ -150,16 +150,18 @@ cargo xtask check
 ```
 
 The checks are a Rust program in `xtask/`, which checks the bench tool in
-`tools/` too; rustup installs the toolchain pinned in `rust-toolchain.toml`
-on first use. [Contributing](CONTRIBUTING.md) describes the steps of the
-check, how to wire a bench and run the bench tool on it and on its example,
+`tools/` too. `cargo xtask design` runs the checks that need KiCad and
+build123d, on every KiCad project of the repository; the only one so far is a
+small board that belongs to these checks. rustup installs the toolchain pinned
+in `rust-toolchain.toml` on first use. [Contributing](CONTRIBUTING.md)
+describes the steps of the check, how to wire a bench and run the bench tool on it and on its example,
 how files will be organized and the commit rules.
 
 ## How the files will be organized
 
-No design file or model exists yet. Electronic designs will be made with KiCad
-10.0.9 and mechanical models with build123d 0.13.0, a Python library for
-models in code. The bench tool, written in Rust, is under `tools/`, with the
+No design file or model of the device exists yet. Electronic designs will be
+made with KiCad 10.0.9 and mechanical models with build123d 0.13.0, a Python
+library for models in code. The bench tool, written in Rust, is under `tools/`, with the
 [formats](docs/bench/formats.md) of the files it reads and writes, the
 [requirements](docs/bench/requirements.md) of its rules and their
 [contract](docs/bench/contract.md) under `docs/bench/`. When work on the

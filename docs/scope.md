@@ -10,7 +10,7 @@ controller) are fixed. The battery and power circuit are narrowed to two
 candidate designs, which will both be prototyped before one is chosen. No other
 part of the device has been chosen, and the key count, the key pitch and the
 arrangement within each form remain open.
-kyto has no design files or models yet. The bench tool,
+kyto has no design files or models of the device yet. The bench tool,
 the board descriptions, the run plans and receipts, the bench self-test and
 the input injection and display capture are partly written: the bench tool
 runs run plans on a bench of the devices that it has drivers for and on
@@ -223,11 +223,9 @@ Other parts of casξ work with kyto's hardware:
   Development uses a stable external supply.
 - **Design tools.** Chosen: KiCad 10.0.9 for electronic design and build123d
   0.13.0 for mechanical models, with the directory layout and the rules in
-  [Contributing](../CONTRIBUTING.md#design-files). Still open, and fixed with
-  the first design file: the Python version, the locked Python dependencies,
-  how the symbol, footprint and 3D model libraries are pinned, the name of the
-  design tool job and whether it is required, and how the checks judge KiCad's
-  board STEP and the 3MF print models.
+  [Contributing](../CONTRIBUTING.md#design-files), and the
+  [checks](../CONTRIBUTING.md#checking-design-files) that run both tools on
+  every KiCad project.
 - **Display, input and rendering stack.** krepi's display stack covers RP1 MIPI
   DSI (with RP1 I2C and GPIO control side-channels) and BCM2712 HDMI over the
   HVS, with CPU software rendering and software rotation in kosmo; the screen

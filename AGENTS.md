@@ -18,8 +18,10 @@
   apart from nominal values.
 - A part enters a design or a model only after the decision that selects it
   is recorded in the project's coordination records, outside this repository.
-  Do not order samples, boards, parts or prints, do not open supplier
-  accounts, and do not request quotes or samples without authorization.
+  The parts of a board that only tries the checks or the layout work are not
+  selected for the device, and its documentation says so. Do not order
+  samples, boards, parts or prints, do not open supplier accounts, and do not
+  request quotes or samples without authorization.
 - Develop on the whole Raspberry Pi 5 board and on the Raspberry Pi Compute
   Module 5 in its official IO board, and use the Compute Module 5 on the
   carrier boards of the product. Take interfaces, board edges, mounting holes,
@@ -109,8 +111,8 @@
 - Use English Conventional Commit subjects of at most 72 characters and the
   local `.githooks/commit-msg` hook. Preserve history. Do not create remotes,
   tags or releases, and do not order anything, without authorization.
-- kyto has no design files or models yet. Its Cargo workspaces are the
-  repository tasks in `xtask/` and the bench tool in `tools/`, which runs
+- kyto has no design files or models of the device yet. Its Cargo workspaces
+  are the repository tasks in `xtask/` and the bench tool in `tools/`, which runs
   run plans on simulated devices and on a bench of the devices that it has
   drivers for and writes the bench self-test kernel in `tools/self-test/`;
   `cargo xtask check` runs the format, Clippy and test steps in both.
@@ -119,8 +121,8 @@
   fails, fix the change from the log, and reproduce the failing step locally
   only when the log does not show the cause. Before committing, run
   `git diff --check` and `git diff --cached --check` and review the staged
-  diff. The change that adds the first design file or model also adds the
-  checks of the design tools, KiCad 10.0.9 and build123d 0.13.0, as `xtask`
-  steps in a separate job on the hosted `ubuntu-24.04` runner, and updates
-  `CONTRIBUTING.md` and these instructions; the rules for design files are in
-  `CONTRIBUTING.md`.
+  diff. CI also runs `cargo xtask design`, the checks that run the design
+  tools, KiCad 10.0.9 and build123d 0.13.0, on every KiCad project, as the job
+  `design files` on the hosted `ubuntu-24.04` runner; read its result too, and
+  do not run it locally first. The rules for design files, and what a KiCad
+  project needs to pass, are in `CONTRIBUTING.md`.

@@ -313,7 +313,7 @@ fn configured(script: &Script, plan_text: &str, instance_text: &str) -> Receipt 
                         step,
                         action: KeyAction::Press,
                         ..
-                    } => watcher.key_sent(*step),
+                    } => watcher.key_sent(*step, at_ns),
                     EventKind::AwaitRegion { step } => watcher.start(*step, at_ns),
                     _ => {}
                 }
@@ -782,17 +782,55 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
     }
     breaks(&edited(of_step(4), |_| None), rule.0, rule.1, Outcome::Fail);
     // A hold has two reports, 500 ms apart or more.
-    breaks(
-        &edited(of_step(5), |_| None),
-        "step.taken",
-        "5",
-        Outcome::Fail,
-    );
+    let names = |receipt: &Receipt| {
+        let found = failures(receipt).into_iter();
+        let found = found.map(|(rule, step, _)| format!("{rule} {step}"));
+        found.collect::<Vec<_>>()
+    };
+    // Without one it is not done, so the step after it started too early.
+    let one = edited(of_step(5), |_| None);
+    breaks(&one, "step.taken", "5", Outcome::Fail);
+    let both = ["step.taken 5", "step.region 6"];
+    assert_eq!(names(&receipt(&one)), both);
     let mut short = passing();
     let release = short.iter_mut().rfind(|(_, act)| of_step(5)(act)).unwrap();
     assert_eq!(release.0, 2771 + 500);
     release.0 -= 1;
     breaks(&short, "step.taken", "5", Outcome::Fail);
+    // It failed, so in an entry that ends there no step comes after it.
+    let ends = plan_text().replace(
+        "after_failed_step = \"continue\"",
+        "after_failed_step = \"end\"",
+    );
+    assert_eq!(failures(&planned(&passing(), &ends)), []);
+    assert_eq!(names(&planned(&short, &ends)), both);
+}
+
+/// The line that says under which number the system under test traced a key
+/// is that of the last such key sent before it.
+#[test]
+fn a_trace_is_that_of_the_last_key_before_it() {
+    let trace = ", trace = '^key seq=(?P<value>[0-9]+)$'";
+    let hold = "hold_ms = 500, taken_within_ms = 100";
+    let plan = plan_text();
+    assert_eq!(
+        (plan.matches(trace).count(), plan.matches(hold).count()),
+        (1, 1)
+    );
+    let plan = plan.replace(hold, &format!("{hold}{trace}"));
+    let traces = |script: &Script| {
+        let receipt = planned(script, &plan);
+        let steps = receipt.entries[0].cold_boots[0].observations.steps.clone();
+        [2, 5].map(|step| steps[step].trace.as_ref().map(|trace| trace.value.clone()))
+    };
+    let seven = Some("7".to_string());
+    assert_eq!(traces(&passing()), [seven.clone(), None]);
+    let mut late = passing();
+    let is_trace = |act: &Act| matches!(act, Act::Line("key seq=7"));
+    late.retain(|(_, act)| !is_trace(act));
+    let hold = late.iter().position(|(_, act)| of_step(5)(act)).unwrap();
+    late.insert(hold + 1, (2772, Act::Line("key seq=7")));
+    assert_eq!(traces(&late), [None, seven]);
 }
 
 /// The display goes by the same word as `step.taken`: a key that the board
@@ -824,6 +862,58 @@ fn a_key_that_was_taken_too_late_gives_no_latency() {
         let steps = &receipt.entries[0].cold_boots[0].observations.steps;
         assert_eq!(steps[3].region.as_ref().unwrap().latency, None);
     }
+    // So is one that the board cannot have taken: the step is over 100 ms after
+    // the key was sent, and the next one started before that.
+    let mut script = passing();
+    let press = script.iter_mut().find(|(_, act)| of_step(2)(act)).unwrap();
+    if let Act::Event(EventKind::Inject { usb, .. }) = &mut press.1 {
+        *usb = Some(UsbState::Detached);
+    }
+    let of = |rule: &str, step: &str, result| (rule.to_string(), step.to_string(), result);
+    let expected = [
+        of("step.taken", "2", Outcome::Fault),
+        of("step.region", "3", Outcome::Fail),
+        of("step.latency", "3", Outcome::Fail),
+    ];
+    assert_eq!(failures(&receipt(&script)), expected);
+}
+
+/// The capture device can give a frame only after a key was sent or a step
+/// started though it arrived before: the receipt is the same as when it is
+/// given at once.
+#[test]
+fn a_frame_that_is_read_late_counts_by_when_it_arrived() {
+    let awaits = |act: &Act| matches!(act, Act::Event(EventKind::AwaitRegion { step: 1 }));
+    let place = |script: &Script, is: &dyn Fn(&Act) -> bool| {
+        let at = script.iter().position(|(_, act)| is(act));
+        at.unwrap()
+    };
+    // The last frame before the key, after one that showed the old picture, one
+    // that showed the new one already, and none.
+    for (first, last) in [
+        (Some(OLD), OLD),
+        (Some(OLD), NEW),
+        (Some(NEW), OLD),
+        (None, OLD),
+    ] {
+        let mut script = passing();
+        script.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at > 2740);
+        let key = place(&script, &of_step(2));
+        script.insert(key, (2734, Act::Frame(last)));
+        script.splice(key..key, first.map(|first| (2717, Act::Frame(first))));
+        let mut late = script.clone();
+        let key = place(&late, &of_step(2));
+        late.swap(key - 1, key);
+        assert_eq!(late[key].0, 2734);
+        assert_eq!(receipt(&late), receipt(&script), "{first:?} {last}");
+    }
+    // One that arrived before step 1 started, which has no key.
+    let mut script = passing();
+    let start = place(&script, &awaits);
+    script.insert(start, (2709, Act::Frame(OLD)));
+    let mut late = script.clone();
+    late.swap(start, start + 1);
+    assert_eq!(receipt(&late), receipt(&script));
 }
 
 /// The script whose frames after the key are `frames`, each at its time, in
@@ -863,6 +953,24 @@ fn a_region_shows_what_its_key_did_and_in_time() {
         (2768, new.clone()),
     ];
     breaks(&shown(&lost), "step.region", "3", fail);
+    // At the time of the frame before, the last state counts; a loss at the time
+    // of the match came after it.
+    let (gone, back) = (display(SignalSeen::Lost), display(SignalSeen::Locked));
+    let after = [
+        (2751, old.clone()),
+        (2751, gone.clone()),
+        (2752, back.clone()),
+        (2768, new.clone()),
+    ];
+    breaks(&shown(&after), "step.region", "3", fail);
+    let before = [
+        (2751, gone.clone()),
+        (2751, back),
+        (2751, old.clone()),
+        (2768, new.clone()),
+        (2768, gone),
+    ];
+    assert_eq!(failures(&receipt(&shown(&before))), []);
     // A stretch of the old picture ends where the signal was lost.
     let looks = |script: &Script| {
         let display = receipt(script).entries[0].cold_boots[0].display.clone();
@@ -926,6 +1034,15 @@ fn a_region_shows_what_its_key_did_and_in_time() {
     breaks(&shown(&slow), "step.latency", "3", fail);
     let within = [(2751, old.clone()), (2863, new.clone())];
     assert_eq!(failures(&receipt(&shown(&within))), []);
+    // The last look of a step without a match has what its last frame read.
+    let changed = [(2751, old.clone()), (2768, Act::Frame(OLD + 1))];
+    let changed = receipt(&shown(&changed));
+    let display = changed.entries[0].cold_boots[0].display.as_ref().unwrap();
+    let look = display.looks.last().unwrap();
+    let pixels = field(OLD + 1);
+    assert_eq!((look.step, look.frames), (6, 2));
+    assert_eq!(look.sha256, Sha256::of(&pixels));
+    assert_eq!(look.pixels_base64, Some(Base64(pixels)));
     // The look that matched with a tolerance holds no pixels when they are
     // those of the picture of the plan.
     let same = [(2751, old), (2764, Act::Frame(PICTURE)), (2768, new)];
@@ -1089,7 +1206,7 @@ fn a_look_that_may_not_fit_ends_the_cold_boot() {
         let pictures = BTreeMap::new();
         let mut watcher = Watcher::new(&plan.entries[0], capture, &pictures);
         watcher.frame(1, 2734 * MS, frame(OLD));
-        watcher.key_sent(0);
+        watcher.key_sent(0, 2740 * MS);
         assert_eq!(watcher.is_full(), full, "{count}");
     }
 }
@@ -1496,6 +1613,8 @@ fn reading_checks_what_ties_the_new_keys_together() {
             shows(r).looks[0].last.sequence += 1
         }),
         (at("display"), |r| shows(r).frames = 3),
+        // Step 3 looked at three frames.
+        (at("display/looks/3"), |r| shows(r).frames = 2),
         // Only the last look of a step holds pixels, and a frame comes only
         // with a signal.
         (at("display/looks/2"), |r| {

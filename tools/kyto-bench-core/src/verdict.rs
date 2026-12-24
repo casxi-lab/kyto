@@ -16,13 +16,13 @@ use crate::observe::{
 };
 use crate::plan::{BOARD_MARKER, End, Entry, Picture};
 use crate::power::{self, Needs, nanos};
-use crate::progress::taken_in_time;
+use crate::progress::{released_early, taken_in_time};
 use crate::receipt::{
     Check, Command, EndReason, EntryRecord, Event, EventKind, KeyAction, Outcome, PayloadFile,
     Receipt, Taken, Unmet, UsbLoad, UsbState, Verdict,
 };
 use crate::records::SystemLogSeen;
-use crate::steps::{Action, InjectStep, Keys, SendStep, Step};
+use crate::steps::{Action, InjectStep, SendStep, Step};
 
 /// What the rules of a cold boot read: its context and its record.
 #[derive(Clone, Copy, Debug)]
@@ -374,11 +374,8 @@ impl Judging<'_> {
         if reports.len() < inject.reports() {
             return Some(Unmet::failed("a report was not sent"));
         }
-        let (Keys::Hold { ms, .. }, [press, .., release]) = (inject.keys, &reports[..]) else {
-            return None;
-        };
-        let held = release.at_ns.saturating_sub(press.at_ns) >= nanos(ms);
-        (!held).then(|| Unmet::failed("the key was released before its hold_ms had passed"))
+        released_early(&reports, inject)
+            .then(|| Unmet::failed("the key was released before its hold_ms had passed"))
     }
 
     /// `system_log.incomplete`, for an entry that asks for the record that

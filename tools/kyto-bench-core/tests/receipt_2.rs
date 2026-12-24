@@ -932,10 +932,10 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
     }
     // A device that gives nothing from the key on shows it once two frame
     // periods have passed since the key was sent, five milliseconds before the
-    // step started, though the baseline came less than ten periods ago. A
-    // single frame after the key shows that the device goes on, and a signal
-    // that was lost after it that no frame had to come. The frames come again
-    // for the last step, which has the same key.
+    // step started, though the baseline came less than ten periods ago. After a
+    // single frame only ten periods without one would tell, and with a signal
+    // that was lost no frame had to come. The frames come again for the last
+    // step, which has the same key.
     let lost = display(SignalSeen::Lost);
     let lost = vec![(2760, lost), (3276, display(SignalSeen::Locked))];
     for (timeout, acts, stalls) in [

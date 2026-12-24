@@ -108,8 +108,9 @@ tree is clean, the tests that run the `kyto-bench` binary, the tests of
 `kyto-bench-os` that catch signals in a child process of their own test
 binary, a test of the TFTP directory that runs its own test binary again
 through `sh` under the umask `077`, and the tests of the reference environment
-that have `bash` read its scripts and run its check program, run one.
-`kyto-bench-os` is the one member that may use unsafe code, read the system clock and call the C
+that have `bash` read or run its scripts and that run its check program, run
+one. `kyto-bench-os` is the
+one member that may use unsafe code, read the system clock and call the C
 library through `libc`: every other member forbids unsafe code, and within
 `kyto-bench-os` the bans are lifted only by `allow` attributes on the
 module declarations of `tools/kyto-bench-os/src/lib.rs`, each of which a

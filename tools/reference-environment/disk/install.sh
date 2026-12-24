@@ -46,8 +46,13 @@ mapfile -t packages < <(cut --characters=67- packages.sha256)
 # the command line is changed.
 systemctl mask "$service"
 
+# The records of the time before are made once, also when this script runs
+# again. The empty file says that they are complete.
 mkdir --parents "$records"
-[[ -e $records/packages-before.txt ]] || record before
+if [[ ! -e $records/before ]]; then
+    record before
+    touch "$records/before"
+fi
 DEBIAN_FRONTEND=noninteractive dpkg --install "${packages[@]}"
 record after
 

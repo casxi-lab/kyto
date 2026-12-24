@@ -56,6 +56,20 @@ fn manifest() -> Manifest {
 }
 
 #[test]
+fn the_steps_compare_with_the_digests_of_the_manifest() {
+    let steps = include_str!("../README.md");
+    let image = manifest().image;
+    for text in [
+        &image.url,
+        &image.file,
+        &image.unpacked.sha256,
+        &image.system_partition.sha256,
+    ] {
+        assert!(steps.contains(text), "{text}");
+    }
+}
+
+#[test]
 fn the_image_is_the_chosen_one() {
     let manifest = manifest();
     assert_eq!(manifest.format, 1);

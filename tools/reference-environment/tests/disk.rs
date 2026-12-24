@@ -15,7 +15,7 @@ use kyto_reference_environment::{
 
 const PASSWORD_HASH: &str =
     "$6$examplesalt$0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ./";
-const SSH_PUBLIC_KEY: &str = "ssh-ed25519 AAAAexamplekey operator@example.org";
+const SSH_PUBLIC_KEY: &str = "ssh-ed25519 AAAAexamplekey someone@example.org";
 
 /// An empty scratch directory of the test `name`.
 fn scratch(name: &str) -> PathBuf {
@@ -37,7 +37,7 @@ fn write(path: &Path, text: &str) {
 fn filled_in() -> String {
     disk_file("user-data")
         .unwrap()
-        .replace("@USER_NAME@", "operator")
+        .replace("@USER_NAME@", "example-user")
         .replace("@PASSWORD_HASH@", PASSWORD_HASH)
         .replace("@SSH_PUBLIC_KEY@", SSH_PUBLIC_KEY)
 }
@@ -184,7 +184,7 @@ fn no_problem_shows_what_was_filled_in() {
     for (index, (from, to)) in [
         (PASSWORD_HASH, "a password in clear"),
         ("ssh-ed25519 AAAA", "BEGIN OPENSSH PRIVATE KEY "),
-        ("name: \"operator\"", "name: \"Operator One\""),
+        ("name: \"example-user\"", "name: \"Example User\""),
         ("package_upgrade: false", "package_upgrade: true"),
         ("lock_passwd: false", "lock-passwd: false"),
     ]
@@ -196,7 +196,7 @@ fn no_problem_shows_what_was_filled_in() {
         let problems = found(&manifest, Configuration::Cm5, &boot);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].starts_with("user-data: line "), "{problems:?}");
-        for value in [to, "operator", "examplesalt", "examplekey"] {
+        for value in [to, "example-user", "examplesalt", "examplekey"] {
             assert!(!problems[0].contains(value), "{problems:?}");
         }
     }
@@ -368,7 +368,7 @@ fn a_filled_in_file_in_the_wrong_place_is_not_shown() {
         assert!(!problems.is_empty());
         for problem in &problems {
             assert!(problem.starts_with(name), "{problem}");
-            for value in ["\"operator\"", "examplesalt", "examplekey", "example.org"] {
+            for value in ["example-user", "examplesalt", "examplekey", "example.org"] {
                 assert!(!problem.contains(value), "{problem}");
             }
         }
@@ -408,7 +408,7 @@ fn every_form_of_a_hash_and_a_key_is_taken() {
     for key in [
         "ssh-rsa AAAAB3+/== a comment",
         "ecdsa-sha2-nistp256 AAAAE2",
-        "sk-ssh-ed25519@openssh.com AAAAG operator@example.org",
+        "sk-ssh-ed25519@openssh.com AAAAG someone@example.org",
     ] {
         write(
             &boot.join("user-data"),
@@ -419,11 +419,25 @@ fn every_form_of_a_hash_and_a_key_is_taken() {
             "{key}"
         );
     }
-    write(
-        &boot.join("user-data"),
-        &filled_in().replace("name: \"operator\"", "name: \"root\""),
-    );
-    assert_eq!(found(&manifest, Configuration::Cm5, &boot).len(), 1);
+}
+
+#[test]
+fn a_user_with_a_name_of_the_image_is_refused() {
+    let (manifest, boot) = disk("names", Configuration::Cm5);
+    for name in ["root", "pi", "operator", "sudo"] {
+        write(
+            &boot.join("user-data"),
+            &filled_in().replace("example-user", name),
+        );
+        assert_eq!(
+            found(&manifest, Configuration::Cm5, &boot),
+            [
+                "user-data: line 12: the image already has a user or a group with the name that \
+              stands for USER_NAME"
+            ],
+            "{name}"
+        );
+    }
 }
 
 #[test]

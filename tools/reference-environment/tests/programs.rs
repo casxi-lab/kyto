@@ -2,13 +2,14 @@
 //!
 //! `bash` can read the scripts, they name the environment and the kernel of
 //! the manifest, and none of their words is that of a command that writes the
-//! eMMC, the bootloader's EEPROM, one-time-programmable memory or a disk. The
-//! tests read the scripts and do not run them; looking for words finds a
-//! mistake, not every way to write. The check program is run on files that it
-//! refuses, for its exit status and its command line.
+//! eMMC, the bootloader's EEPROM, one-time-programmable memory or a disk.
+//! Looking for words finds a mistake, not every way to write. On Linux
+//! `load.sh` also runs with stand-ins for the files and tools of a board, to
+//! see how a state ends. The check program is run on files that it refuses,
+//! for its exit status and its command line.
 
-// The tests run `bash -n`, which reads a script without running it, and the
-// check program that Cargo built for them.
+// The tests run `bash -n`, which reads a script without running it, `load.sh`
+// with stand-ins, and the check program that Cargo built for them.
 #![allow(clippy::disallowed_types)]
 
 use std::fs;
@@ -266,4 +267,146 @@ fn the_exit_status_tells_a_refusal_from_an_error() {
         assert!(!report.is_empty(), "{arguments:?}");
     }
     assert_eq!(check(&["--help"]).0, 0);
+}
+
+/// `load.sh` with a directory of the test in place of the files of a board and
+/// with functions in place of its tools. It needs the bash of a Linux system.
+#[cfg(target_os = "linux")]
+mod states {
+    use std::fs;
+    use std::os::unix::process::CommandExt as _;
+    use std::path::Path;
+    use std::process::Command;
+
+    use kyto_reference_environment::disk_file;
+
+    /// What a run of the script left.
+    struct Run {
+        status: Option<i32>,
+        errors: String,
+        log: Vec<String>,
+        table: String,
+        seconds: f64,
+    }
+
+    /// The seconds since the start of this computer.
+    fn uptime() -> f64 {
+        let text = fs::read_to_string("/proc/uptime").unwrap();
+        text.split(' ').next().unwrap().parse().unwrap()
+    }
+
+    /// Runs the script in a process group of its own, which a signal of a
+    /// stand-in does not leave.
+    fn run(name: &str, tools: &str, arguments: &[&str]) -> Run {
+        let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("states")
+            .join(name);
+        let _ = fs::remove_dir_all(&directory);
+        for (file, text) in [
+            ("class/thermal/thermal_zone0/temp", "51200\n"),
+            ("class/drm/card0-HDMI-A-2/status", "connected\n"),
+            ("class/drm/card1-HDMI-A-1/status", "connected\n"),
+        ] {
+            let path = directory.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let root = directory.to_str().unwrap();
+        let mut script = disk_file("load.sh").unwrap().to_string();
+        for (from, to) in [
+            (
+                "set -euo pipefail\n",
+                format!("set -euo pipefail\nvcgencmd() {{ echo x=0x0; }}\n{tools}\n"),
+            ),
+            (
+                "[[ $EUID -eq 0 ]] || fail \"it needs root\"\n",
+                String::new(),
+            ),
+            (">/dev/kmsg", format!(">>{root}/kmsg")),
+            ("/sys/class/", format!("{root}/class/")),
+            ("/var/log/", format!("{root}/log/")),
+        ] {
+            assert!(script.contains(from), "{from}");
+            script = script.replace(from, &to);
+        }
+        let before = uptime();
+        let output = Command::new("bash")
+            .args(["-c", &script, "load.sh"])
+            .args(arguments)
+            .process_group(0)
+            .output()
+            .unwrap();
+        let seconds = uptime() - before;
+        let table = fs::read_dir(directory.join("log/reference-environment"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        Run {
+            status: output.status.code(),
+            errors: String::from_utf8(output.stderr).unwrap(),
+            log: fs::read_to_string(directory.join("kmsg"))
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect(),
+            table: fs::read_to_string(table.path()).unwrap(),
+            seconds,
+        }
+    }
+
+    #[test]
+    fn a_state_that_lasted_its_time_is_marked_and_passes() {
+        let run = run("idle", "", &["idle", "1"]);
+        assert_eq!(run.status, Some(0), "{}", run.errors);
+        let [begin, end] = run.log.as_slice() else {
+            panic!("{:?}", run.log);
+        };
+        assert!(begin.ends_with(": begin idle, 1 s"), "{begin}");
+        assert!(end.contains(": end idle after "), "{end}");
+        assert!(end.ends_with(" s, status 0"), "{end}");
+        assert!(run.table.starts_with("uptime_s\t"), "{}", run.table);
+        assert!(
+            run.table.contains("\t51200\t0x0\t0x0\t-\n"),
+            "{}",
+            run.table
+        );
+    }
+
+    #[test]
+    fn a_state_that_ended_early_is_marked_and_does_not_pass() {
+        // Ctrl-C reaches every process of the terminal: `stress-ng` then stops
+        // its work and ends as usual, and `kmstest` is killed. A display that
+        // cannot show the picture ends `kmstest` at once.
+        for (name, state, tools, status) in [
+            (
+                "stopped-cpu",
+                "cpu",
+                "stress-ng() { bash -c 'trap \"exit 0\" INT; kill -INT 0; sleep 9'; }",
+                0,
+            ),
+            (
+                "stopped-hdmi",
+                "hdmi",
+                "kmstest() { bash -c 'kill -INT 0; sleep 9'; }",
+                130,
+            ),
+            (
+                "failed-hdmi",
+                "hdmi",
+                "kmstest() { [[ $1 != --device=/dev/dri/card1 ]] || return 3; }",
+                3,
+            ),
+        ] {
+            let run = run(name, tools, &[state, "60"]);
+            assert_eq!(run.status, Some(1), "{name}: {}", run.errors);
+            let reason = format!(" s of 60 with status {status}\n");
+            assert!(run.errors.ends_with(&reason), "{name}: {}", run.errors);
+            assert_eq!(run.log.len(), 2, "{name}: {:?}", run.log);
+            let end = format!(" s, status {status}");
+            assert!(run.log[1].ends_with(&end), "{name}: {:?}", run.log);
+            // A process that was left would keep the error output open.
+            assert!(run.seconds < 40.0, "{name}: {} s", run.seconds);
+        }
+    }
 }

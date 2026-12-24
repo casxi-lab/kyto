@@ -13,8 +13,10 @@
 #
 # The start and the end of a state are marked in the kernel log, which also
 # goes to the serial console. The other output is a table with one row every
-# `interval` seconds in /var/log/reference-environment/.
+# `interval` seconds in /var/log/reference-environment/. The exit status is 0
+# only if the state lasted for the seconds that were asked for.
 set -euo pipefail
+shopt -s nullglob
 export LC_ALL=C
 
 environment=1
@@ -64,20 +66,28 @@ record() {
 }
 
 # hold NAME COMMAND...: runs the command that makes the state and keeps the
-# table while it runs.
+# table while it runs. Ctrl-C and other signals end that command and not this
+# script, which still marks the end. A command that was ended early can have the
+# status 0, so the time that the state lasted counts too.
 hold() {
-    local name=$1 table result=0
+    local name=$1 result=0 table begin end lasted
     shift
     mkdir --parents "$records"
     table=$records/load-$name-$(date --utc +%Y%m%dT%H%M%SZ).tsv
+    sample >/dev/null
     record >"$table" &
     recorder=$!
     trap 'kill "$recorder" 2>/dev/null || true' EXIT
+    trap : HUP INT TERM
+    read -r begin _ </proc/uptime
     mark "begin $name, $seconds s"
     "$@" || result=$?
-    mark "end $name, status $result"
+    read -r end _ </proc/uptime
+    lasted=$((${end%.*} - ${begin%.*}))
+    mark "end $name after $lasted s, status $result"
     printf 'table: %s\n' "$table"
-    [[ $result -eq 0 ]] || fail "$name ended with status $result"
+    [[ $result -eq 0 && $lasted -ge $seconds ]] ||
+        fail "$name ended after $lasted s of $seconds with status $result"
     kill -0 "$recorder" || fail "the table ended before the state did"
 }
 
@@ -92,10 +102,16 @@ read_disk() {
         --time_based --runtime="$seconds"
 }
 
-# The picture stays until the input of kmstest ends.
+# The picture stays until the input of kmstest ends, which is when `sleep`
+# does. If kmstest ends first, nothing is left waiting.
 show_picture() {
-    kmstest --connector=HDMI-A-1 --crtc=1920x1080@60 --pattern=smpte \
-        < <(sleep "$seconds")
+    local result=0 sleeper
+    coproc sleep "$seconds"
+    sleeper=$COPROC_PID
+    kmstest --device="/dev/dri/$card" --connector=HDMI-A-1 \
+        --crtc=1920x1080@60 --pattern=smpte <&"${COPROC[0]}" || result=$?
+    kill "$sleeper" 2>/dev/null || true
+    return "$result"
 }
 
 [[ $# -ge 1 ]] || usage
@@ -122,8 +138,14 @@ usb)
     hold usb read_disk
     ;;
 hdmi)
-    grep --quiet --line-regexp connected /sys/class/drm/card*-HDMI-A-1/status ||
-        fail "no display is connected to HDMI 0"
+    card=
+    for connector in /sys/class/drm/card*-HDMI-A-1; do
+        if [[ $(<"$connector/status") == connected ]]; then
+            card=${connector##*/}
+            card=${card%-HDMI-A-1}
+        fi
+    done
+    [[ -n $card ]] || fail "no display is connected to HDMI 0"
     hold hdmi show_picture
     ;;
 off)

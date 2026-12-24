@@ -107,6 +107,8 @@ pub struct Image {
     pub kernel: String,
     /// The names at the top of the boot partition.
     pub boot_names: Vec<String>,
+    /// The names of its users and groups, which no user of a disk can have.
+    pub account_names: Vec<String>,
     /// The image after unpacking.
     pub unpacked: Contents,
     /// The partition that holds the system.
@@ -325,7 +327,10 @@ pub fn check_disk(
         }
         let found = fs::read(boot.join(target)).map_err(|error| at(&target, &error))?;
         match target {
-            FILLED_IN => check_filled_in(target, registered, &found, &mut problems),
+            FILLED_IN => {
+                let taken = &manifest.image.account_names;
+                check_filled_in(target, registered, &found, taken, &mut problems);
+            }
             COMMAND_LINE => check_command_line(registered, &found, moment, &mut problems),
             _ => check_text(target, registered, &found, &mut problems),
         }
@@ -527,7 +532,13 @@ fn check_command_line(registered: &str, found: &[u8], moment: Moment, problems: 
 /// Compares a file whose placeholders the operator filled in. Every byte
 /// outside the placeholders is the registered one. A problem names the line
 /// and the placeholder, never what the file holds.
-fn check_filled_in(name: &str, registered: &str, found: &[u8], problems: &mut Vec<String>) {
+fn check_filled_in(
+    name: &str,
+    registered: &str,
+    found: &[u8],
+    taken: &[String],
+    problems: &mut Vec<String>,
+) {
     let Ok(found) = str::from_utf8(found) else {
         problems.push(format!("{name}: it is not UTF-8 text"));
         return;
@@ -566,6 +577,12 @@ fn check_filled_in(name: &str, registered: &str, found: &[u8], problems: &mut Ve
             Some(value) if !is_usable(placeholder, value) => problems.push(format!(
                 "{name}: line {number}: what stands for {placeholder} has the wrong form"
             )),
+            Some(value) if placeholder == "USER_NAME" && taken.iter().any(|name| name == value) => {
+                problems.push(format!(
+                    "{name}: line {number}: the image already has a user or a group with the \
+                     name that stands for {placeholder}"
+                ));
+            }
             Some(_) => {}
         }
     }
@@ -587,7 +604,6 @@ fn is_usable(placeholder: &str, value: &str) -> bool {
     match placeholder {
         "USER_NAME" => {
             value.len() <= 32
-                && value != "root"
                 && value.starts_with(|first: char| first.is_ascii_lowercase() || first == '_')
                 && value.bytes().all(|byte| {
                     byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte)

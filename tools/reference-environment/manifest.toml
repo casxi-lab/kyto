@@ -72,6 +72,73 @@ boot_names = [
     "start_x.elf",
     "user-data",
 ]
+# Its users and groups. The first start gives the user of the disk the name in
+# `user-data`, which goes wrong with one of these.
+account_names = [
+    "_apt",
+    "_ssh",
+    "adm",
+    "audio",
+    "avahi",
+    "backup",
+    "bin",
+    "bluetooth",
+    "cdrom",
+    "clock",
+    "crontab",
+    "daemon",
+    "dhcpcd",
+    "dialout",
+    "dip",
+    "disk",
+    "dnsmasq",
+    "fax",
+    "floppy",
+    "games",
+    "gpio",
+    "i2c",
+    "input",
+    "irc",
+    "kmem",
+    "kvm",
+    "list",
+    "lp",
+    "mail",
+    "man",
+    "messagebus",
+    "netdev",
+    "news",
+    "nobody",
+    "nogroup",
+    "operator",
+    "pi",
+    "plugdev",
+    "polkitd",
+    "proxy",
+    "render",
+    "root",
+    "sasl",
+    "sgx",
+    "shadow",
+    "spi",
+    "src",
+    "sshd",
+    "staff",
+    "sudo",
+    "sync",
+    "sys",
+    "systemd-journal",
+    "systemd-network",
+    "systemd-timesync",
+    "tape",
+    "tty",
+    "users",
+    "utmp",
+    "uucp",
+    "video",
+    "voice",
+    "www-data",
+]
 
 # The image unpacked, and its second partition, which holds the system. The
 # partition is read back from a disk before the first start.
@@ -177,12 +244,12 @@ sha256 = "ac67ce91f4ae499fb38111628c6ebf432cdca4af4ec9910547871695627a0464"
 [[disk_file]]
 source = "install.sh"
 target = "reference-environment/install.sh"
-sha256 = "96ed4ac581fd09aa76d0c7dc9771792f6c70b1609a9aded55b1571ef8f5de54b"
+sha256 = "d5342e2c073c74840fe84d03de277ea78b2ca29f5f6f294ffc6f6fba560f0dec"
 
 [[disk_file]]
 source = "load.sh"
 target = "reference-environment/load.sh"
-sha256 = "ad2298b2b0457e44c618d98f6cfdf0cdd8544307c6b7655def44b20687ea730f"
+sha256 = "874d118dbe5b4065837d7fe2f45f786d24f67aa7b83f160e72c267e269949285"
 
 [[disk_file]]
 source = "packages.sha256"

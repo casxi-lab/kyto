@@ -2,7 +2,8 @@
 
 **Nothing here has been run on a board yet.** The files were checked on a
 computer only: the digests of the image and of the packages, the syntax of the
-scripts, and the check program on made-up disks. What this page says about the
+scripts, how `load.sh` ends a state, with stand-ins for the tools of a board,
+and the check program on made-up disks. What this page says about the
 behaviour of a board comes from the image's own files and from the
 documentation it cites. Whoever makes the first disk and starts it changes this
 paragraph to what was seen.
@@ -46,8 +47,9 @@ A CM5 with eMMC starts from a USB disk here, and the eMMC stays out of reach:
 `dtparam=sd=off` switches its controller off. A test that writes the eMMC needs
 it, so for the sessions of such a test, and only for those, the disk gets
 `config-cm5-write-test.txt`. **After the last session put `config-cm5.txt` back
-and check the disk again.** These files give no permission to write an eMMC;
-nothing in this directory does so.
+and check the disk again**, as [below](#changing-the-configuration-of-a-cm5s-disk).
+These files give no permission to write an eMMC; nothing in this directory does
+so.
 
 A Raspberry Pi 5 starts from a microSD card, so its card must not have
 `dtparam=sd=off`, and the check refuses it. The device tree of the Raspberry
@@ -74,135 +76,205 @@ of the Raspberry Pi 5.
 ### The update of the bootloader's EEPROM
 
 The image starts `rpi-eeprom-update` at every start. On a board whose bootloader
-is older than 2025-05-08 it updates the bootloader without asking. With the
-settings of this image it mostly copies the update to the boot partition, and
-the next start writes it; on a bootloader that keeps two copies of itself it can
-write at once. A measurement must not change the board, so the update is
-switched off before the first start: `systemd.mask=rpi-eeprom-update.service` on
-the kernel command line masks the service at every start, the first one
-included. The check program and `install.sh` also refuse a boot partition that
-holds the files of such an update, since a later start would still apply them.
+is older than 2025-05-08 it updates the bootloader without asking. According to
+its script and with the settings of this image, it probably copies the update to
+the boot partition, and the next start writes it. A measurement must not change
+the board, so the update is switched off before the first start:
+`systemd.mask=rpi-eeprom-update.service` on the kernel command line masks the
+service at every start, the first one included. The check program and
+`install.sh` also refuse a boot partition that holds the files of such an
+update, since a later start would still apply them.
 `install.sh` records the version and the settings of the bootloader before and
 after it installs the packages, and stops with an error if they differ.
 
 ## Making a disk
 
 This takes a Mac with the toolchain of this repository and Homebrew's
-`openssl@3`. Commands start in the root of the repository unless a step says
-otherwise. `<N>` is the number of the disk and `<store>` a directory outside
-the repository, written as an absolute path.
+`openssl@3`. Run the blocks below one at a time, in one terminal window, in the
+root of the repository, and read what a step says before its next block. A line
+that ends in `\` or `|` goes on in the next one.
 
-1. **Get the image and check it.** Download the image from its address in the
-   manifest to `<store>`.
+The commands take what differs from four variables, so that they can be copied
+as they are. A command stops when a variable that it needs is not set; a new
+terminal window knows none of them.
+
+| Variable | What it holds | Set in |
+| --- | --- | --- |
+| `store` | a directory outside the repository for the image and the packages, which take about 4 GB | step 1 |
+| `configuration` | what the disk is for: `pi5`, the card of a Raspberry Pi 5, or `cm5`, the USB disk of a CM5 | step 4, for every disk |
+| `disk` | the name that macOS gives the disk, such as `disk4`. **It can change every time a disk is plugged in** | step 4, for every disk |
+| `boot` | the directory where macOS mounted the boot partition of the disk | step 6, for every disk |
+
+1. **Get the image and check it.**
 
    ```sh
-   cargo run --locked --manifest-path tools/Cargo.toml \
-     --package kyto-reference-environment -- \
-     image <store>/2026-12-22-raspios-trixie-arm64-lite.img.xz
+   store="$HOME/reference-environment"
+   mkdir -p "$store/packages"
    ```
 
-   If it is refused, stop: do not take another image or another version.
+   ```sh
+   curl --fail --location --remote-name --output-dir "${store:?}" \
+     https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-22/2026-12-22-raspios-trixie-arm64-lite.img.xz
+   cargo run --locked --manifest-path tools/Cargo.toml \
+     --package kyto-reference-environment -- \
+     image "${store:?}/2026-12-22-raspios-trixie-arm64-lite.img.xz"
+   ```
+
+   The last line must begin with `as registered`. If it begins with `refused`,
+   stop: do not take another image or another version.
 
 2. **Get the packages and check them.** Keep the directory: the archive of
    Raspberry Pi drops old versions, and a disk can be made again only from the
    files.
 
    ```sh
-   mkdir <store>/packages
    sed -n 's/^url = "\(.*\.deb\)"$/\1/p' tools/reference-environment/manifest.toml |
-     (cd <store>/packages && xargs -n 1 curl --fail --location --remote-name)
+     (cd "${store:?}/packages" &&
+      xargs -n 1 curl --fail --location --retry 3 --remote-name)
    cargo run --locked --manifest-path tools/Cargo.toml \
-     --package kyto-reference-environment -- packages <store>/packages
+     --package kyto-reference-environment -- packages "${store:?}/packages"
    ```
 
-3. **Unpack the image and write it.** `diskutil list external physical` shows
-   the disks; compare the size and the name, because the next commands erase
-   disk `<N>`.
+   If a package is missing, run the block again.
+
+3. **Unpack the image.** Another disk is made from the same files and begins
+   with step 4.
 
    ```sh
    compression_tool -decode -a lzma \
-     -i <store>/2026-12-22-raspios-trixie-arm64-lite.img.xz -o <store>/image.img
-   shasum -a 256 <store>/image.img
-   diskutil unmountDisk /dev/disk<N>
-   sudo dd if=<store>/image.img of=/dev/rdisk<N> bs=4m
+     -i "${store:?}/2026-12-22-raspios-trixie-arm64-lite.img.xz" \
+     -o "${store:?}/image.img"
+   shasum -a 256 --check <(echo "eeb76a2bec3d755afe14cca833dded457e31dbdc5048bfbef50d8d855d7c5d86  ${store:?}/image.img")
    ```
 
-   The digest must be the one of `[image.unpacked]` in the manifest.
+   The last line must end with `OK`. If it does not, do not write a disk.
 
-4. **Read the system partition back.** macOS mounts the boot partition as soon
+4. **Write the disk.** Plug it in and look for its name:
+
+   ```sh
+   diskutil list external physical
+   ```
+
+   **The next commands erase the disk that `disk` names.** Compare the size and
+   the names of the volumes. Then set both variables: put the number of the disk
+   in place of `N`, and `pi5` or `cm5` in place of `NAME`.
+
+   ```sh
+   disk=diskN
+   configuration=NAME
+   ```
+
+   ```sh
+   diskutil unmountDisk "/dev/${disk:?}" &&
+     sudo dd if="${store:?}/image.img" of="/dev/r${disk:?}" bs=4m
+   ```
+
+   If macOS then says that it cannot read the disk, choose "Ignore". It means
+   the partition of the system, and "Initialize" would erase the disk.
+
+5. **Read the system partition back.** macOS mounts the boot partition as soon
    as the disk is written and may write to it, so only the other partition is
-   compared, with `[image.system_partition]` in the manifest.
+   compared.
 
    ```sh
-   sudo dd if=/dev/rdisk<N>s2 bs=1m | shasum -a 256
+   sudo dd if="/dev/r${disk:?}s2" bs=1m |
+     shasum -a 256 --check <(echo "eb15dbd245dee42715715e5109113bdba048d339f0e7734f3fe6c5dda43b4792  -")
    ```
 
-5. **Copy the files.** The boot partition has the name `bootfs`; `<boot>` is
-   the directory where `diskutil info disk<N>s1` says that it is mounted. Take
-   the `config.txt` of the board: `config-pi5.txt` or `config-cm5.txt`.
+   The last line must be `-: OK`. If the partition does not exist yet, wait a
+   few seconds and run the block again.
+
+6. **Copy the files.** The first command finds out where the boot partition is
+   mounted and shows it. The name of the directory begins with `bootfs`.
 
    ```sh
-   cd tools/reference-environment/disk
-   cp config-cm5.txt <boot>/config.txt
-   cp cmdline.txt user-data <boot>/
-   mkdir -p <boot>/reference-environment/packages
-   cp install.sh load.sh packages.sha256 <boot>/reference-environment/
-   cp <store>/packages/*.deb <boot>/reference-environment/packages/
+   boot=$(diskutil info "${disk:?}s1" | sed -n 's/^ *Mount Point: *//p')
+   echo "$boot"
    ```
 
-6. **Fill in the placeholders** in `<boot>/user-data`, and nowhere else.
-   `@USER_NAME@` becomes a user name in lower case, `@PASSWORD_HASH@` the
-   output of the command below, which asks for the password, and
-   `@SSH_PUBLIC_KEY@` the one line of a public key. The password is for the
-   serial console and the screen; SSH takes the key only.
+   If it shows an empty line, run `diskutil mount "${disk:?}s1"` and then the
+   block again.
+
+   ```sh
+   files=tools/reference-environment/disk
+   cp "$files/config-${configuration:?}.txt" "${boot:?}/config.txt"
+   cp "$files/cmdline.txt" "$files/user-data" "${boot:?}/"
+   mkdir -p "${boot:?}/reference-environment/packages"
+   cp "$files/install.sh" "$files/load.sh" "$files/packages.sha256" \
+     "${boot:?}/reference-environment/"
+   cp "${store:?}"/packages/*.deb "${boot:?}/reference-environment/packages/"
+   ```
+
+7. **Fill in the placeholders** in `user-data` on the boot partition, and
+   nowhere else. Use an editor for plain text and change nothing but the three
+   words, each with its two `@`; the quotation marks around them stay.
+
+   - `@USER_NAME@` becomes a user name in lower case that the image does not
+     have yet; it has `pi` and `operator`, for example.
+   - `@PASSWORD_HASH@` becomes the output of the first command below, which asks
+     for the password twice. The password is for the serial console and the
+     screen; SSH takes the key only.
+   - `@SSH_PUBLIC_KEY@` becomes the one line of a public key, which the second
+     command shows. If there is no such file, `ssh-keygen -t ed25519` makes one.
+     The file without `.pub` is the private key; it does not go on the disk.
 
    ```sh
    "$(brew --prefix openssl@3)/bin/openssl" passwd -6
    ```
 
+   ```sh
+   cat ~/.ssh/id_ed25519.pub
+   ```
+
    The filled-in file stays on the disk and with whoever made it. Do not commit
    it, and do not copy it into a record.
 
-7. **Check the disk, before it starts a board.** Name the configuration that
-   the disk is meant to have.
+8. **Check the disk, before it starts a board.**
 
    ```sh
    cargo run --locked --manifest-path tools/Cargo.toml \
      --package kyto-reference-environment -- \
-     disk --configuration cm5 <boot>
-   diskutil eject /dev/disk<N>
+     disk --configuration "${configuration:?}" "${boot:?}"
    ```
 
-   Do not put a disk that was refused into a board.
+   Do not put a disk that was refused into a board. If the last line begins with
+   `as registered`:
 
-8. **Start the board and install the packages.** The first start enlarges the
+   ```sh
+   diskutil eject "${disk:?}"
+   ```
+
+9. **Start the board and install the packages.** The first start enlarges the
    system partition and makes the user, which takes longer than a later start.
    Log in on the screen, by SSH over the wired network, or on the serial
    console, which is the debug UART of the board; a CM5 has only test points
-   for it. Then run:
+   for it. Then run on the board:
 
    ```sh
    sudo bash /boot/firmware/reference-environment/install.sh
    ```
 
-   Keep the files that it writes in `/var/log/reference-environment/` with the
-   raw files of the measurement.
+   If it was cut off, run it again. If it says that something is wrong, make the
+   disk anew. Keep the files that it writes in
+   `/var/log/reference-environment/` with the raw files of the measurement.
 
-The disk names no network. The wired port takes an address by DHCP, and the
-radio stays unconfigured, which also keeps it out of a measurement.
+The disk names no network. The wired port then probably takes an address by
+DHCP, and the radio stays unconfigured, which also keeps it out of a
+measurement. Every disk gives its board the host name `reference`; with two
+boards on one network, use their addresses.
 
 ## Checking a disk
 
 `kyto-reference-environment` compares; it changes nothing. Its exit status is 0
 when everything is as registered, 1 when it refuses, with one line for each
 difference, and 2 when it could not read something or the command line is wrong.
+Every command below follows
+`cargo run --locked --manifest-path tools/Cargo.toml --package kyto-reference-environment --`.
 
-| When | Command | What may differ |
+| The disk | Command | What may differ |
 | --- | --- | --- |
-| After step 1 | `image <file>` | nothing |
-| After step 2 | `packages <directory>` | nothing |
-| Before the first start | `disk --configuration <name> <boot partition>` | the values in place of the placeholders |
-| After every change of the configuration, and before every session with a disk that has started a board | `disk --started --configuration <name> <boot partition>` | the same, and the two changes that the first start makes to `cmdline.txt`: it removes `resize` and gives the root partition a new identifier |
+| has not started a board yet, whether or not its configuration was changed | `disk --configuration <name> <boot partition>` | the values in place of the placeholders |
+| has started a board: before every session, and after every change of its configuration | `disk --started --configuration <name> <boot partition>` | the same, and the two changes that the first start makes to `cmdline.txt`: it removes `resize` and gives the root partition a new identifier |
 
 The names of the configurations are `pi5`, `cm5` and `cm5-write-test`. The check
 compares, byte for byte, what a Raspberry Pi 5 or a CM5 reads from the boot
@@ -220,6 +292,24 @@ It does not know one disk from another, and it does not read the system
 partition of a disk that has started a board. What is installed there is in the
 records of `install.sh`.
 
+### Changing the configuration of a CM5's disk
+
+Shut the board down, plug the disk into the Mac, and set `disk` and `boot` with
+the commands of steps 4 and 6 that find them, without the ones that write. Then,
+for a disk that has started a board before:
+
+```sh
+configuration=cm5-write-test
+cp "tools/reference-environment/disk/config-${configuration:?}.txt" \
+  "${boot:?}/config.txt"
+cargo run --locked --manifest-path tools/Cargo.toml \
+  --package kyto-reference-environment -- \
+  disk --started --configuration "${configuration:?}" "${boot:?}"
+```
+
+If the last line begins with `as registered`, run `diskutil eject "${disk:?}"`.
+After the last session of the test do the same with `configuration=cm5`.
+
 ## Load states
 
 `load.sh` makes each state in one fixed way. On a board, in
@@ -230,7 +320,7 @@ records of `install.sh`.
 | `sudo bash load.sh idle <seconds>` | nothing runs but the script |
 | `sudo bash load.sh cpu <seconds>` | `stress-ng` multiplies matrices (`matrixprod`) on all four cores |
 | `sudo bash load.sh usb <seconds> <disk>` | `fio` reads a USB disk, such as `sda`, from its start in blocks of 1 MiB, eight at a time |
-| `sudo bash load.sh hdmi <seconds>` | the SMPTE colour bars on HDMI 0 at 1920 × 1080 and 60 Hz |
+| `sudo bash load.sh hdmi <seconds>` | a still picture, the SMPTE colour bars, on HDMI 0 at 1920 × 1080 and 60 Hz, which the display must offer |
 | `sudo bash load.sh off` | an orderly shutdown |
 | `sudo bash load.sh alarm <seconds>` | an orderly shutdown, after which the real-time clock starts the board again |
 
@@ -242,7 +332,11 @@ since the start of the board, the temperature of the processor, the clock that
 the cores run at, the flags of `vcgencmd get_throttled` in hexadecimal, and the
 speed of the fan, or `-` without one. Bits 0 to 3 of the flags say that now
 there is an under-voltage, a capped clock, throttling, or the soft temperature
-limit; bits 16 to 19 say that there was one since the start.
+limit; bits 16 to 19 say that there has been one.
+
+A state that was ended early, with Ctrl-C or because its command failed, is
+marked with the seconds that it lasted, and the script ends with an error. Such
+a run is not a measurement of the state.
 
 After `off` and `alarm` the 5 V supply stays on. How much a board then draws
 depends on the setting `POWER_OFF_ON_HALT` of its bootloader, which the records
@@ -257,8 +351,7 @@ finds a mistake, and does not prove that there is none.
 ## Keeping it the same
 
 - Do not run `apt upgrade`, and do not install other packages. Either makes
-  another environment, and a newer `rpi-eeprom` would run its update again. A
-  disk on which it happened is written anew.
+  another environment. A disk on which it happened is written anew.
 - Do not edit the files on a disk, apart from the placeholders and the change of
   the configuration.
 - A new image, package, setting or script is a change of `manifest.toml` with a
@@ -270,13 +363,19 @@ finds a mistake, and does not prove that there is none.
 The image, its checksum and its list of packages are published by
 [Raspberry Pi](https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-22/).
 The behaviour of the update service was read in the scripts of the package
-`rpi-eeprom` 28.41-1 inside the image. The other statements come from the
+`rpi-eeprom` 28.41-1 inside the image, and the fault of the USB current setting
+in the release notes that come with it. What the parameters `sd`, `sd_cqe` and
+`sd_poll_once` do is in the image's `overlays/README` and device trees, and the
+level of the messages on the console in its `/etc/sysctl.d/98-rpi.conf`. The
+other statements come from the
 [official documentation](https://github.com/raspberrypi/documentation/tree/691dd2728542b8fe9942d92e195616a04547ee27/documentation/asciidoc/computers)
 at that commit: the bootloader's settings and the wake alarm from
 `raspberry-pi/eeprom-bootloader.adoc` and `raspberry-pi/rtc.adoc`, the flags and
 the clock from `os/graphics-utilities.adoc` and `config_txt/overclocking.adoc`,
 the serial console from `configuration/interfaces.adoc`, and the limit of 600 mA
 from `compute-module/introduction.adoc`. The limit of about 1.2 A is in section
-2.3 of the datasheet of the Compute Module 5 IO Board (RP-008182-DS-2), and the
-sentence about the setting that is always 1 is in Raspberry Pi's white paper
-"Transitioning from Compute Module 4 to Compute Module 5".
+2.3 of the datasheet of the Compute Module 5 IO Board (RP-008182-DS-2), the test
+points of the debug UART are in section 2.8 of the datasheet of the Compute
+Module 5 (RP-008180-DS-9), and the sentence about the setting that is always 1
+is in Raspberry Pi's white paper "Transitioning from Compute Module 4 to Compute
+Module 5".

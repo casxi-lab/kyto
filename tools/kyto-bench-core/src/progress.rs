@@ -9,7 +9,7 @@ use crate::document::Version;
 use crate::observe::{MarkerSeen, StepSeen, TraceSeen};
 use crate::plan::{AfterFailedStep, Entry, Measure};
 use crate::power::nanos;
-use crate::receipt::{Event, EventKind, Taken};
+use crate::receipt::{Event, EventKind, Taken, UsbState};
 use crate::records::{self, SystemLogSeen};
 use crate::steps::{Action, InjectStep, Keys, key_of};
 
@@ -106,7 +106,7 @@ impl<'a> Progress<'a> {
         let taken = |report: &&Event| taken_in_time(report, inject).is_some();
         Some(Outcome {
             at_ns: taken_in_time(last, inject).unwrap_or(over),
-            failed: !reports.iter().all(taken),
+            failed: !reports.iter().all(taken) || released_early(&reports, inject),
         })
     }
 
@@ -320,18 +320,33 @@ impl<'a> Progress<'a> {
 }
 
 /// When the board took the report of `event`, which `inject` sent, if it did
-/// in time.
+/// in time. It takes none from a keyboard that is not connected.
 pub(crate) fn taken_in_time(event: &Event, inject: &InjectStep) -> Option<u64> {
     let EventKind::Inject {
         taken: Taken::Yes,
         taken_at_ns,
+        usb,
         ..
     } = event.event
     else {
         return None;
     };
+    if usb == Some(UsbState::Detached) {
+        return None;
+    }
     let over = event.at_ns.saturating_add(nanos(inject.taken_within_ms));
     taken_at_ns.filter(|at| (event.at_ns..=over).contains(at))
+}
+
+/// Whether `reports`, those of `inject`, release a key that it holds sooner
+/// after the press than it says.
+pub(crate) fn released_early(reports: &[&Event], inject: &InjectStep) -> bool {
+    match (inject.keys, reports) {
+        (Keys::Hold { ms, .. }, [press, release]) => {
+            release.at_ns < press.at_ns.saturating_add(nanos(ms))
+        }
+        _ => false,
+    }
 }
 
 /// The steps of `entry` after which a run asks for the record that the

@@ -1144,6 +1144,8 @@ fn check_display(
     let steps = entry.steps();
     let mut frames = BTreeSet::new();
     let mut last: Option<(usize, FrameSeen)> = None;
+    // How many frames the step of the last look has looked at.
+    let mut looked = 0_u64;
     for (index, look) in display.looks.iter().enumerate() {
         let at = format!("{at}/looks/{index}");
         let expect = steps.get(look.step).and_then(|step| step.expect_region());
@@ -1187,6 +1189,8 @@ fn check_display(
             }
             None => true,
         };
+        let same = last.is_some_and(|(step, _)| step == look.step);
+        looked = look.frames.saturating_add(if same { looked } else { 0 });
         let numbers = look
             .last
             .sequence
@@ -1198,6 +1202,7 @@ fn check_display(
             &at => look.first.sequence <= look.last.sequence && look.first.at_ns <= look.last.at_ns
                 && (1..=numbers).contains(&look.frames) && (look.frames == 1) == (look.first == look.last),
                 "a stretch of at least one frame";
+            &at => looked <= display.frames, "a step looks at no more frames than arrived";
             &at => !look.baseline || (look.frames == 1 && key_of(steps, look.step).is_some()),
                 "a baseline is one frame, of a step with a key";
             &at => cells == pattern, "brightness is given for the cells of a pattern";

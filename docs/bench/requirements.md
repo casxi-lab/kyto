@@ -301,17 +301,19 @@ frames alone can be why, and `display.look_limit` fails when the cold boot
 reached the limit of its looks.
 
 **Evidence.** Receipts of version 2 built in code: a region that matched in
-the baseline, never, too late, after a lost signal and before the key was
-taken, with and without the latency of the bench; a step that did not start
-and one that started too early; frames that a step does not look at, before
-its start, after its time and after the end, alone or at the end of a stretch;
-missing frames on either side of the instant from which the frame before them
-is known to be later than the key, and after a key that was not taken or taken
-too late; a latency at its limit and a millisecond above it, with and without
-missing frames; a cold boot that ended at its limit of looks; and steps whose
-regions fit in that limit and, with one step more, do not. Runs on simulated
-devices whose display shows what the key does, never shows it, showed it
-before the key, or fills the limit of looks.
+the baseline, never, too late, after a lost signal, a loss at the time of
+either frame among them, and before the key was taken, with and without the
+latency of the bench; a step that did not start and one that started too
+early; frames that a step does not look at, before its start, after its time
+and after the end, alone or at the end of a stretch, and ones that arrived
+before it began to look and were read later; missing frames on either side of
+the instant from which the frame before them is known to be later than the
+key, and after a key that was not taken or taken too late; a latency at its
+limit and a millisecond above it, with and without missing frames; a cold boot
+that ended at its limit of looks; and steps whose regions fit in that limit
+and, with one step more, do not. Runs on simulated devices whose display shows
+what the key does, never shows it, showed it before the key, or fills the
+limit of looks.
 
 ## Payload digests and the tool's revision
 

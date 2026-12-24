@@ -583,7 +583,7 @@ impl<'a> Boot<'a> {
         if let Some(screen) = &mut self.beside.screen
             && action == KeyAction::Press
         {
-            screen.watcher.key_sent(step);
+            screen.watcher.key_sent(step, sent_at.0);
         }
         let limit = sent_at.saturating_add(Nanos::from_millis(inject.taken_within_ms));
         let answer = loop {

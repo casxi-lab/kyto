@@ -377,13 +377,17 @@ impl<'a> Shown<'a> {
     }
 
     /// Whether the signal was lost between the match and the frame before it.
+    /// A frame comes with a signal, so of the states at the time of the one
+    /// before, the last came after it when it is a loss, and a loss at the time
+    /// of the match came after the match.
     fn lost_before_match(&self, seen: &RegionSeen) -> bool {
         let Some((before, matched)) = seen.before.zip(seen.matched) else {
             return false;
         };
-        let between = before.at_ns..=matched.at_ns;
+        let between = |at: u64| before.at_ns < at && at < matched.at_ns;
         let mut signals = self.signals();
-        signals.any(|(at, state)| state == SignalSeen::Lost && between.contains(&at))
+        self.state(before.at_ns) == Some(SignalSeen::Lost)
+            || signals.any(|(at, state)| state == SignalSeen::Lost && between(at))
     }
 
     /// Why no frame of the board came for a step that waited for one, the
@@ -552,6 +556,9 @@ struct Watch {
     /// Whether it looks at the next frame: nothing matched yet, and it did
     /// not fail at once.
     open: bool,
+    /// When the step began to look: when its key was sent or, without one, when
+    /// it started.
+    from: u64,
     /// When the step stops to look, once it has started.
     until: Option<u64>,
     /// Whether the signal was lost since the last look.
@@ -600,12 +607,41 @@ impl<'a> Watcher<'a> {
         }
         self.frames += 1;
         self.broken = false;
-        let open = |watch: &Watch| watch.open && watch.until.is_none_or(|until| at_ns <= until);
+        let open = |watch: &Watch| {
+            let looks = watch.from <= at_ns && watch.until.is_none_or(|until| at_ns <= until);
+            watch.open && looks
+        };
         let steps = self.watches.iter().filter(|(_, watch)| open(watch));
         for step in steps.map(|(step, _)| *step).collect::<Vec<_>>() {
             self.look(step, frame, &bytes, false);
         }
+        self.renew_baselines(frame, &bytes);
         self.newest = Some((frame, bytes));
+    }
+
+    /// Takes `frame` as the baseline of each step whose key was sent after it
+    /// arrived, when the capture device gave it only then: it is the last one
+    /// before the key while the step has looked at none after it.
+    fn renew_baselines(&mut self, frame: FrameSeen, bytes: &[u8]) {
+        if self.full {
+            return;
+        }
+        let steps = self.entry.steps();
+        let late = |(step, watch): &(&usize, &mut Watch)| {
+            let after = watch.looks.iter().any(|look| !look.baseline);
+            frame.at_ns < watch.from && !after && !watch.settled && key_of(steps, **step).is_some()
+        };
+        let late = self.watches.iter_mut().filter(late);
+        let mut renewed = Vec::new();
+        for (step, watch) in late {
+            self.taken -= watch.looks.len();
+            watch.looks.clear();
+            watch.open = true;
+            renewed.push(*step);
+        }
+        for step in renewed {
+            self.look(step, frame, bytes, true);
+        }
     }
 
     /// Notes that the signal was lost: no stretch goes on after it.
@@ -616,14 +652,14 @@ impl<'a> Watcher<'a> {
         }
     }
 
-    /// Notes that the report of the key that `step` presses was sent: every
-    /// step that waits for its picture takes the newest frame as its
-    /// baseline and looks at the frames from now on.
-    pub fn key_sent(&mut self, step: usize) {
+    /// Notes that the report of the key that `step` presses was sent at
+    /// `at_ns`: every step that waits for its picture takes the newest frame as
+    /// its baseline and looks at the frames that arrive from then on.
+    pub fn key_sent(&mut self, step: usize, at_ns: u64) {
         let steps = self.entry.steps();
         let answers = (step..steps.len()).filter(|index| key_of(steps, *index) == Some(step));
         for index in answers {
-            self.watch(index);
+            self.watch(index, at_ns);
             // The frame is put back: it is the baseline of other steps too.
             match self.newest.take() {
                 Some((frame, bytes)) => {
@@ -639,9 +675,10 @@ impl<'a> Watcher<'a> {
     pub fn start(&mut self, step: usize, at_ns: u64) {
         let steps = self.entry.steps();
         if !self.watches.contains_key(&step) {
-            self.watch(step);
+            let has_key = key_of(steps, step).is_some();
+            self.watch(step, if has_key { 0 } else { at_ns });
             // Its key was never sent, so it has no baseline.
-            if key_of(steps, step).is_some() {
+            if has_key {
                 self.close(step);
             }
         }
@@ -737,9 +774,10 @@ impl<'a> Watcher<'a> {
         }
     }
 
-    /// Begins to look for `step`. The bytes that its last look may have to
-    /// hold are reserved, so that they fit whatever comes.
-    fn watch(&mut self, step: usize) {
+    /// Begins to look for `step` at the frames that arrive from `from` on. The
+    /// bytes that its last look may have to hold are reserved, so that they fit
+    /// whatever comes.
+    fn watch(&mut self, step: usize, from: u64) {
         let expect = self
             .entry
             .steps()
@@ -758,6 +796,7 @@ impl<'a> Watcher<'a> {
             looks: Vec::new(),
             newest: None,
             open: true,
+            from,
             until: None,
             broken: false,
             reserved,

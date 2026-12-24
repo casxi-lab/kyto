@@ -204,6 +204,8 @@ states the rules in full.
 
 - [Scope](docs/scope.md): the complete target scope of kyto and the status of
   each part.
+- [Revisions](docs/revisions.md): how revisions, device configurations and
+  releases of the hardware are named, marked and listed.
 - [Contributing](CONTRIBUTING.md) and [repository instructions](AGENTS.md).
 
 ## License

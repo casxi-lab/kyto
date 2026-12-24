@@ -103,10 +103,11 @@ read_disk() {
 }
 
 # The picture stays until the input of kmstest ends, which is when `sleep`
-# does. If kmstest ends first, nothing is left waiting.
+# does. If kmstest ends first, `sleep` is ended too; `exec` makes the number of
+# the process its own.
 show_picture() {
     local result=0 sleeper
-    coproc sleep "$seconds"
+    coproc exec sleep "$seconds"
     sleeper=$COPROC_PID
     kmstest --device="/dev/dri/$card" --connector=HDMI-A-1 \
         --crtc=1920x1080@60 --pattern=smpte <&"${COPROC[0]}" || result=$?

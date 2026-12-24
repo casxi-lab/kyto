@@ -17,7 +17,7 @@
 //! The files of a run stay in [`RESULTS`], with a manifest of their digests and
 //! the texts of the licenses. The step shows that a build can be repeated on
 //! this machine. It does not run the image, and it says nothing about another
-//! kind of machine.
+//! kind of machine. Settings in Cargo's own directory count for both builds.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -73,8 +73,8 @@ pub struct Chip {
 /// The RP2350 on its Arm cores, with the 4 MiB of flash of a Raspberry Pi
 /// Pico 2. The header says that the image is a program for the secure state of
 /// these cores, and holds nothing else: no version for the protection against
-/// older images, which the boot ROM would write to one-time programmable memory
-/// (sections 5.9.1 and 5.9.5 of the datasheet).
+/// older images, which the boot ROM of a chip with secure boot would write to
+/// one-time programmable memory (sections 5.1.11 and 5.9.2.1 of the datasheet).
 static RP2350: Chip = Chip {
     name: "RP2350",
     flash: 0x1000_0000..0x1040_0000,
@@ -327,9 +327,10 @@ fn holds(bytes: &[u8], path: &OsStr) -> bool {
 /// Whether a variable of the environment changes how Cargo builds. The build
 /// starts without these.
 fn changes_builds(name: &str) -> bool {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 7] = [
         "CARGO_ENCODED_RUSTFLAGS",
         "CARGO_INCREMENTAL",
+        "RUSTC",
         "RUSTC_BOOTSTRAP",
         "RUSTC_WORKSPACE_WRAPPER",
         "RUSTC_WRAPPER",
@@ -379,15 +380,22 @@ fn build(
     fs::read(&program).map_err(|error| format!("cannot read {}: {error}", program.display()))
 }
 
+/// The tracked files of the workspace, with their paths in it.
+fn workspace_files(tree: &Tree) -> impl Iterator<Item = (&str, &[u8])> {
+    tree.entries().filter_map(|(path, entry)| match entry {
+        Entry::File(bytes) => {
+            let path = path.strip_prefix(WORKSPACE)?.strip_prefix('/')?;
+            Some((path, bytes.as_slice()))
+        }
+        Entry::Symlink | Entry::Submodule => None,
+    })
+}
+
 /// Writes the tracked files of the workspace to the new directory `copy`, so
 /// that a build that needs an untracked file fails there.
 fn copy_workspace(tree: &Tree, copy: &Path) -> Result<(), String> {
     remove(copy)?;
-    let prefix = format!("{WORKSPACE}/");
-    for (path, entry) in tree.entries() {
-        let (Some(path), Entry::File(bytes)) = (path.strip_prefix(&prefix), entry) else {
-            continue;
-        };
+    for (path, bytes) in workspace_files(tree) {
         let to = copy.join(path);
         to.parent()
             .map_or(Ok(()), fs::create_dir_all)
@@ -563,7 +571,7 @@ mod tests {
     fn machine() -> Machine {
         Machine {
             root: "/work/kyto".into(),
-            cargo_home: "/home/user/.cargo".into(),
+            cargo_home: "/opt/cargo".into(),
             sysroot: "/opt/rust".into(),
             home: Some("/home/user".into()),
         }
@@ -583,7 +591,7 @@ mod tests {
         for in_image in [false, true] {
             for path in [
                 "/work/kyto",
-                "/home/user/.cargo",
+                "/opt/cargo",
                 "/opt/rust",
                 "/home/user/documents",
                 "/elsewhere/firmware",
@@ -599,12 +607,25 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_has_the_files_of_the_workspace_and_no_others() {
+        let tree = Tree::from_files(&[
+            ("firmware/Cargo.toml", "a"),
+            ("firmware/image/src/main.rs", "b"),
+            ("firmware-notes.md", "c"),
+            ("tools/firmware/Cargo.toml", "d"),
+        ]);
+        let files: Vec<_> = workspace_files(&tree).collect();
+        let expected: [(&str, &[u8]); 2] = [("Cargo.toml", b"a"), ("image/src/main.rs", b"b")];
+        assert_eq!(files, expected);
+    }
+
+    #[test]
     fn a_build_gets_fixed_names_for_its_paths() {
         let flags = machine().flags(Path::new("/work/kyto/firmware"), Path::new("/t/first"));
         assert_eq!(
             flags.to_str().unwrap().split('\u{1f}').collect::<Vec<_>>(),
             [
-                "--remap-path-prefix=/home/user/.cargo=/cargo",
+                "--remap-path-prefix=/opt/cargo=/cargo",
                 "--remap-path-prefix=/opt/rust=/rust",
                 "--remap-path-prefix=/t/first=/kyto/target",
                 "--remap-path-prefix=/work/kyto/firmware=/kyto/firmware",
@@ -616,6 +637,7 @@ mod tests {
     fn a_build_does_not_see_settings_of_the_environment() {
         for name in [
             "RUSTFLAGS",
+            "RUSTC",
             "RUSTC_WRAPPER",
             "CARGO_INCREMENTAL",
             "CARGO_BUILD_RUSTFLAGS",

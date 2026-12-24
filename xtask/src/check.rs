@@ -83,8 +83,10 @@ fn per_workspace(args: &[&str], trailing: &[&str]) -> Vec<Cmd> {
         .collect()
 }
 
-/// The steps of `cargo xtask check`, in the order they run. The firmware comes
-/// last, so that its images are there only when every other step passed.
+/// The steps of `cargo xtask check`, in the order they run. The packages of the
+/// firmware are checked before anything that compiles, and so runs, their code.
+/// The images come last, so that CI gives them only when every other step
+/// passed.
 pub fn steps() -> Vec<Step> {
     let mut clippy = per_workspace(
         &["clippy", "--workspace", "--all-targets", "--locked"],
@@ -95,6 +97,10 @@ pub fn steps() -> Vec<Step> {
         Step {
             name: "fmt",
             action: Action::Commands(per_workspace(&["fmt", "--all", "--check"], &[])),
+        },
+        Step {
+            name: "crates",
+            action: Action::Internal(Box::new(crates::run)),
         },
         Step {
             name: "clippy",
@@ -123,10 +129,6 @@ pub fn steps() -> Vec<Step> {
         Step {
             name: "workflows",
             action: Action::Internal(Box::new(check_workflows)),
-        },
-        Step {
-            name: "crates",
-            action: Action::Internal(Box::new(crates::run)),
         },
         Step {
             name: "firmware",
@@ -274,6 +276,7 @@ mod tests {
 
     const ORDER: [&str; 10] = [
         "fmt",
+        "crates",
         "clippy",
         "test",
         "docs",
@@ -281,7 +284,6 @@ mod tests {
         "design-tools",
         "commits",
         "workflows",
-        "crates",
         "firmware",
     ];
 

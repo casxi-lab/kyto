@@ -31,25 +31,29 @@ of the firmware, and rustup installs it on first use. The repository tasks in
 `cargo xtask check` runs these steps in order and stops at the first one that
 fails:
 
-1. `fmt`, then `clippy` with warnings as errors, then `test`, each in the
-   `xtask`, `tools` and `firmware` workspaces in this order. `clippy` then
-   checks each image of the firmware once more for its chip, because on the
-   host its program is empty;
-2. `docs`: relative links and anchors in the Markdown files;
-3. `files`: every file lies in a directory that the repository uses, is of a
+1. `fmt`, in the `xtask`, `tools` and `firmware` workspaces in this order;
+2. `crates`: the packages that Cargo resolves for the firmware are those of
+   `firmware/allowed-crates.toml`, and no file of the firmware holds a word that
+   leads to the one-time programmable memory of the RP2350, as
+   [Firmware](#firmware) describes;
+3. `clippy` with warnings as errors in the three workspaces and once more on
+   each image for its chip, because on the host its program is empty; then
+   `test` in the three workspaces;
+4. `docs`: relative links and anchors in the Markdown files;
+5. `files`: every file lies in a directory that the repository uses, is of a
    kind that belongs there and holds at most 10 MiB; the paths in KiCad files
    and the third-party models keep to the rules of the
    [design files](#design-files);
-4. `design-tools`: a workflow obtains a design tool, and `README.md`,
+6. `design-tools`: a workflow obtains a design tool, and `README.md`,
    `AGENTS.md`, `docs/scope.md` and this page state its version, only as
    `xtask/design-tools.toml` registers it; they name another release by its
    series, such as `KiCad 9`. The locked Python packages in
    `xtask/design/requirements.txt` hold the same version of build123d;
-5. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
+7. `commits`: every commit message in `<base>..HEAD` keeps to the rules of
    the commit message hook. The base is the commit that the environment
    variable `CHECK_BASE` names; when it is unset, empty or all zeros, the base
    is the merge base of `origin/main` and `HEAD`;
-6. `workflows`: `.github/workflows/` holds only regular files, and every
+8. `workflows`: `.github/workflows/` holds only regular files, and every
    `.yml` or `.yaml` file there, in any subdirectory, is UTF-8 and one YAML
    document with scalar keys, without anchors, aliases, merge keys, repeated
    keys or characters that YAML parsers read differently. No workflow
@@ -59,11 +63,7 @@ fails:
    nothing outside `on`, neither the workflow `env` nor any job, names
    `secrets` in an expression, an `if` condition or a key, even inside a
    string literal;
-7. `crates`: the packages that Cargo resolves for the firmware are those of
-   `firmware/allowed-crates.toml`, and no Rust file of the firmware holds a
-   word that leads to the one-time programmable memory of the RP2350, as
-   [Firmware](#firmware) describes;
-8. `firmware`: two builds of every image of the firmware, in two directories,
+9. `firmware`: two builds of every image of the firmware, in two directories,
    give the same files, byte for byte. The step writes them with a manifest of
    their digests and the texts of the licenses to `artifacts/firmware/`, which
    Git ignores.
@@ -373,7 +373,7 @@ not the images. The manifest of the images says so too, in `for_boards` and
 - **One-time programmable memory.** The firmware, the checks and the bench tool
   never write that of the RP2350, and no image turns on secure boot. The
   libraries hold functions and registers that could, so the `crates` step
-  refuses a Rust file of the firmware that holds one of their names. The names
+  refuses a file of the firmware that holds one of their names. The names
   were taken from the sources of the pinned versions; a change of version
   takes them again. The `firmware` step refuses an image whose header for the
   boot ROM says more than the kind of the program, since a version in it can

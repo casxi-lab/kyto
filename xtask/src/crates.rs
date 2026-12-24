@@ -7,18 +7,23 @@
 //!    place: `image` for a package whose code can become part of an image, and
 //!    `build` for one that only runs during the build or is only locked, such
 //!    as one for another system.
+//!    A procedural macro counts as `build`, though the code that it writes goes
+//!    into the image.
 //! 2. Every package comes from crates.io, or lies in `firmware/` itself. A
-//!    package of `firmware/` names an exact version of what it depends on, and
-//!    does not depend on [`REGISTERS`] directly, whose code would then be
-//!    reached without the names of rule 5.
+//!    package of `firmware/` is under the MIT License, names an exact version of
+//!    what it depends on, does not take the place of a package from crates.io,
+//!    and does not depend on [`REGISTERS`] directly, whose code would then be
+//!    reached without the names of rule 5. One that is a program is an image of
+//!    [`IMAGES`], so that no program goes without the checks of the images.
 //! 3. The license in the list is one that the package offers, and MIT where it
 //!    offers that. A package in an image has one of [`IMAGE_LICENSES`], one of
 //!    the build may also have one of [`BUILD_LICENSES`].
 //! 4. A direct dependency states its purpose. The text of the license of a
 //!    package in an image is there, in the package or in `firmware/`.
-//! 5. No Rust file of the firmware holds one of the words [`ONE_TIME`], with
+//! 5. No text file of the firmware holds one of the words [`ONE_TIME`], with
 //!    which its code could write the one-time programmable memory of the RP2350,
-//!    not even in a comment. The words were taken from the sources of the
+//!    not even in a comment. Only its documents, license texts, lock file and
+//!    [`LIST`] are left out. The words were taken from the sources of the
 //!    versions [`READ`]; other versions need them to be taken again.
 //!
 //! Cargo reports the features of a package for all its users together, so a
@@ -67,7 +72,6 @@ const REGISTERS: &str = "rp-pac";
 const READ: [(&str, &str); 2] = [("embassy-rp", "0.10.0"), (REGISTERS, "7.0.0")];
 
 /// The words that lead to the one-time programmable memory, and what each is.
-/// A word that ends in `(` counts only as a call.
 const ONE_TIME: [(&str, &str); 14] = [
     ("otp", "the module that writes it"),
     ("write_raw_word", "writes it"),
@@ -84,9 +88,13 @@ const ONE_TIME: [(&str, &str); 14] = [
     ("explicit_buy", "can write it on a chip with secure boot"),
     ("chain_image", "can write it on a chip with secure boot"),
     ("DMA", "the registers of the DMA, which reach every address"),
-    ("regs(", "gives the registers of a DMA channel"),
+    (REGS, "gives the registers of a DMA channel"),
     ("rp_pac", "the registers under another name"),
 ];
+
+/// This word does not count before `::`. There it is a module, which holds the
+/// types of what a register holds, and no register.
+const REGS: &str = "regs";
 
 /// Where the code of a package goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,13 +182,21 @@ pub fn licensed(root: &Path) -> Result<Vec<Licensed>, String> {
     license_texts(root, &tree, &list(&tree)?, &resolve(root)?)
 }
 
-/// Rule 5 on every Rust file of the firmware.
+/// Whether rule 5 looks at the file: at everything that the compiler could
+/// take for code, whatever its name says.
+fn may_hold_code(path: &str) -> bool {
+    path.strip_prefix("firmware/").is_some_and(|name| {
+        path != LIST
+            && name != "Cargo.lock"
+            && !name.starts_with("licenses/")
+            && !name.ends_with(".md")
+    })
+}
+
+/// Rule 5.
 fn words(tree: &Tree) -> Vec<String> {
     let mut problems = Vec::new();
-    let rust = tree
-        .texts()
-        .filter(|(path, _)| path.starts_with("firmware/") && path.ends_with(".rs"));
-    for (path, text) in rust {
+    for (path, text) in tree.texts().filter(|(path, _)| may_hold_code(path)) {
         for (number, line) in text.lines().enumerate() {
             for (word, why) in ONE_TIME {
                 if holds_word(line, word) {
@@ -198,12 +214,11 @@ fn words(tree: &Tree) -> Vec<String> {
 /// Whether `line` holds `word` and not only a longer word that contains it.
 fn holds_word(line: &str, word: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
-    let name = word.trim_end_matches('(');
-    line.match_indices(name).any(|(at, _)| {
-        let rest = &line[at + name.len()..];
+    line.match_indices(word).any(|(at, _)| {
+        let rest = &line[at + word.len()..];
         !line[..at].ends_with(part)
             && !rest.starts_with(part)
-            && (name == word || rest.trim_start().starts_with('('))
+            && !(word == REGS && rest.starts_with("::"))
     })
 }
 
@@ -510,6 +525,7 @@ fn packages(
         features.insert(text(&node["id"])?, names);
     }
     let mut direct = BTreeSet::new();
+    let mut own = BTreeSet::new();
     let mut resolved = BTreeMap::new();
     for package in items(&all["packages"])? {
         let name = text(&package["name"])?;
@@ -518,6 +534,15 @@ fn packages(
             Some(CRATES_IO) => {}
             Some(other) => return Err(format!("{name}: comes from {other}, not from crates.io")),
             None if manifest.starts_with(workspace) => {
+                own.insert(text(&package["id"])?);
+                if package["license"] != "MIT" {
+                    return Err(format!("{name}: is in {WORKSPACE}/, but not under MIT"));
+                }
+                if has_target(package, "bin")? && !images.iter().any(|(image, _)| *image == name) {
+                    return Err(format!(
+                        "{name}: is a program, but not one of the images in xtask/src/firmware.rs"
+                    ));
+                }
                 for dependency in items(&package["dependencies"])? {
                     let to = text(&dependency["name"])?;
                     if dependency["source"].is_null() {
@@ -550,6 +575,17 @@ fn packages(
             },
         );
     }
+    for node in items(&all["resolve"]["nodes"])? {
+        let id = text(&node["id"])?;
+        for dependency in items(&node["deps"])? {
+            let to = text(&dependency["pkg"])?;
+            if own.contains(to) && !own.contains(id) {
+                return Err(format!(
+                    "{id}: uses {to}, which takes the place of a package from crates.io"
+                ));
+            }
+        }
+    }
     for id in direct {
         // `=1.2` and `^1.2.3` name no version that a package has.
         let package = resolved
@@ -571,13 +607,8 @@ fn reached(metadata: &Json, name: &str) -> Result<BTreeSet<String>, String> {
         if package["source"].is_null() && text(&package["name"])? == name {
             start = Some(id);
         }
-        for target in items(&package["targets"])? {
-            if items(&target["kind"])?
-                .iter()
-                .any(|kind| kind == "proc-macro")
-            {
-                macros.insert(id);
-            }
+        if has_target(package, "proc-macro")? {
+            macros.insert(id);
         }
     }
     let mut dependencies: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -601,6 +632,16 @@ fn reached(metadata: &Json, name: &str) -> Result<BTreeSet<String>, String> {
         }
     }
     Ok(found)
+}
+
+/// Whether `package` builds a target of this kind.
+fn has_target(package: &Json, kind: &str) -> Result<bool, String> {
+    for target in items(&package["targets"])? {
+        if items(&target["kind"])?.iter().any(|found| found == kind) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn items(value: &Json) -> Result<&[Json], String> {
@@ -805,12 +846,49 @@ mod tests {
                 "/kyto/tools/Cargo.toml",
                 "lies outside",
             ),
+            ("/packages/0/license", "Apache-2.0", "not under MIT"),
         ] {
             let mut metadata = metadata();
             *metadata.pointer_mut(pointer).expect("the pointer fits") = value.into();
             let problem = read(&metadata).expect_err(expected);
             assert!(problem.contains(expected), "{problem}");
         }
+    }
+
+    #[test]
+    fn a_program_that_is_no_image_is_a_problem() {
+        let mut metadata = metadata();
+        let mut other = metadata["packages"][0].clone();
+        other["name"] = "other-image".into();
+        other["id"] = "path#other-image".into();
+        // A library of the workspace is none.
+        other["targets"] = serde_json::json!([{ "kind": ["lib"] }]);
+        let packages = |metadata: &mut Json, package: Json| {
+            let all = metadata["packages"].as_array_mut().unwrap();
+            all.push(package);
+            let result = read(metadata);
+            metadata["packages"].as_array_mut().unwrap().pop();
+            result
+        };
+        assert!(packages(&mut metadata, other.clone()).is_ok());
+        other["targets"] = serde_json::json!([{ "kind": ["custom-build"] }, { "kind": ["bin"] }]);
+        let problem = packages(&mut metadata, other).unwrap_err();
+        assert!(
+            problem.starts_with("other-image: is a program"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_package_that_takes_the_place_of_one_from_crates_io_is_a_problem() {
+        let mut metadata = metadata();
+        let rp_pac = &mut metadata["packages"][2];
+        assert_eq!(rp_pac["name"], "rp-pac");
+        rp_pac["source"] = Json::Null;
+        rp_pac["license"] = "MIT".into();
+        rp_pac["manifest_path"] = "/kyto/firmware/rp-pac/Cargo.toml".into();
+        let problem = read(&metadata).unwrap_err();
+        assert!(problem.contains("takes the place of"), "{problem}");
     }
 
     #[test]
@@ -829,22 +907,29 @@ mod tests {
 
     #[test]
     fn every_word_that_leads_to_the_one_time_memory_is_found() {
+        let found = |path: &str, line: &str| words(&Tree::from_files(&[(path, line)]));
+        for (word, _) in ONE_TIME {
+            for line in [
+                format!("use some::{word};"),
+                format!("{word}(1, 2);"),
+                format!("r#{word}"),
+                format!("// not even {word} in a comment"),
+            ] {
+                let found = found("firmware/image/src/main.rs", &line);
+                let start = format!("firmware/image/src/main.rs:1: names `{word}`: ");
+                assert_eq!(found.len(), 1, "{line}: {found:?}");
+                assert!(found[0].starts_with(&start), "{line}: {found:?}");
+            }
+        }
         for line in [
-            "embassy_rp::otp::write_raw_word(row, data);",
-            "use embassy_rp::otp as memory;",
-            "    write_ecc_word(1, 2)",
-            "let block = pac::OTP;",
-            "rom_data::otp_access_ns::ptr()",
-            "let channel = p.DMA_CH0.regs ();",
-            "pac::DMA.ch(0)",
-            "use rp_pac as pac;",
-            "// not even otp in a comment",
-            "r#otp",
+            "let block = embassy_rp::dma::Channel::regs;",
+            "let channel = p.DMA_CH0.regs /* here */ ();",
         ] {
-            let tree = Tree::from_files(&[("firmware/image/src/main.rs", line)]);
-            let found = words(&tree);
-            assert!(!found.is_empty(), "{line}");
-            assert!(found[0].starts_with("firmware/image/src/main.rs:1: "));
+            assert_eq!(found("firmware/image/src/main.rs", line).len(), 1, "{line}");
+        }
+        // Files that the compiler could take in under any name.
+        for path in ["firmware/image/table.in", "firmware/image/memory.x"] {
+            assert_eq!(found(path, "pac::OTP").len(), 1, "{path}");
         }
         for (path, line) in [
             ("firmware/a.rs", "use embassy_rp::pac::psm::regs::Wdsel;"),
@@ -853,6 +938,9 @@ mod tests {
                 "peripherals.DMA_CH0; pac::OTP_DATA; adopt(); Regs()",
             ),
             ("firmware/README.md", "It never writes the OTP."),
+            ("firmware/licenses/a.txt", "otp"),
+            ("firmware/Cargo.lock", "otp"),
+            (LIST, "otp"),
             ("tools/a.rs", "otp"),
         ] {
             assert_eq!(words(&Tree::from_files(&[(path, line)])), [""; 0], "{line}");

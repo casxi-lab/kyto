@@ -18,31 +18,49 @@ use embassy_time::Duration;
 /// boot ROM resets the chip with the same value.
 const RESET_SCOPE: Wdsel = Wdsel(0x01ff_fffe);
 
+/// How long to wait, in cycles of the processor, for a register block that
+/// leaves its reset and for the clock of the power manager to change. The source
+/// of the boot ROM names about 5 cycles of the reference clock for the second,
+/// which are 63 at 150 MHz.
+const SETTLE: u32 = 1000;
+
 /// Starts the watchdog. It counts on while a debugger holds the processor, so
-/// that nothing but the main loop keeps the chip from being reset.
+/// that nothing but the main loop keeps the chip from being reset. A run whose
+/// watchdog would not reset the whole chip ends here.
+///
+/// The watchdog does not cover `embassy_rp::init`, which waits for the crystal
+/// without a limit: a chip whose crystal does not start stays there. An image
+/// that can turn the USB pull-up on has to start the watchdog before that.
 pub fn start_watchdog(peripheral: Peri<'static, WATCHDOG>, timeout: Duration) -> Watchdog {
     let mut watchdog = Watchdog::new(peripheral);
     watchdog.pause_on_debug(false);
     watchdog.start(timeout);
     // `start` writes the reset scope of the RP2040, whose bits mean other
     // stages here (`src/watchdog.rs`, lines 74 to 79), so it is written after.
-    set_reset_scope();
+    assert!(set_reset_scope(), "the reset scope does not read back");
     watchdog
 }
 
-/// Sets what a reset by the watchdog covers. The clock of the power manager
-/// must leave the reference clock before a reset that covers the clocks
-/// (section 12.15.2, AUXCTRL, bit 0). `embassy_rp::init` released the reset of
-/// the block that holds that bit.
-fn set_reset_scope() {
+/// Sets what a reset by the watchdog covers, and says whether both registers
+/// read back as written. The clock of the power manager must leave the
+/// reference clock before a reset that covers the clocks (section 12.15.2,
+/// AUXCTRL, bit 0). `embassy_rp::init` releases the reset of the block that
+/// holds that bit; after a fault before that it is released here.
+fn set_reset_scope() -> bool {
+    pac::RESETS.reset().modify(|value| value.set_syscfg(false));
+    cortex_m::asm::delay(SETTLE);
     pac::SYSCFG
         .auxctrl()
         .modify(|value| value.set_auxctrl(value.auxctrl() | 1));
     pac::PSM.wdsel().write_value(RESET_SCOPE);
+    cortex_m::asm::delay(SETTLE);
+    pac::SYSCFG.auxctrl().read().auxctrl() & 1 == 1 && pac::PSM.wdsel().read() == RESET_SCOPE
 }
 
 /// Ends a run after a fault: the watchdog resets the chip at once. The
-/// processor's own reset request would leave the peripherals as they are.
+/// processor's own reset request would leave the peripherals as they are. A
+/// reset with less than the whole scope is still better than none, so what
+/// the registers read back does not count here.
 fn reset() -> ! {
     cortex_m::interrupt::disable();
     set_reset_scope();

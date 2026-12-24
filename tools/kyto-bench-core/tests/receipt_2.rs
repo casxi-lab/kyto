@@ -1143,6 +1143,32 @@ fn reading_checks_what_ties_the_new_keys_together() {
     assert!(Receipt::parse(receipt.render().as_bytes()).is_ok());
 }
 
+/// Reading takes the looks as they are recorded; a step does not pass by one
+/// that no run takes.
+#[test]
+fn a_look_that_a_step_never_took_does_not_pass_it() {
+    let failed = |edit: fn(&mut Receipt)| {
+        let mut receipt = receipt(&passing());
+        edit(&mut receipt);
+        let read = Receipt::parse(receipt.render().as_bytes()).unwrap();
+        failures(&rejudge(&read).unwrap())
+    };
+    let region = ("step.region".to_string(), "3".to_string(), Outcome::Fail);
+    // The baseline shows the picture already, and a frame after it as well.
+    let found = failed(|r| {
+        let looks = &mut shows(r).looks;
+        looks[1].sha256 = looks[3].sha256.clone();
+    });
+    assert!(found.contains(&region), "{found:?}");
+    // The match is a millisecond after the timeout of a second.
+    let found = failed(|r| {
+        let look = &mut shows(r).looks[3];
+        look.first.at_ns = 3746 * MS;
+        look.last.at_ns = 3746 * MS;
+    });
+    assert!(found.contains(&region), "{found:?}");
+}
+
 #[test]
 fn a_public_version_withholds_what_a_display_showed() {
     let receipt = receipt(&passing());

@@ -10,10 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Deref;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::bootloader::ReleaseDate;
-use crate::document::{Header, NOT_A_NAME, bounded, check, is_line_text, is_name};
+use crate::document::{
+    Header, NOT_A_NAME, Version, bounded, check, first_new, is_line_text, is_name,
+};
 use crate::identity::{Field, FieldRef, Kind, ReadMethod, UNKNOWN};
 use crate::names::{self, PayloadName};
 use crate::pattern::LinePattern;
@@ -22,8 +24,16 @@ use crate::write::{self, WriteClass, WriteTrigger};
 /// The `format` of a board description.
 pub const FORMAT: &str = "kyto-bench board description";
 
-/// The `format_version` of a board description that this tool reads.
-pub const FORMAT_VERSION: i64 = 1;
+/// The keys and words that only version 2 has, besides the identity fields.
+const NEW: [&str; 4] = [
+    "signals",
+    "boot_methods",
+    "cold_boot.order=set_signals",
+    "identity.*.read.from=record",
+];
+
+/// The name of the boot method that every board has: a boot over the network.
+pub const NETWORK: &str = "network";
 
 /// The description of the Raspberry Pi 5.
 pub const RASPBERRY_PI_5: &str = include_str!("../../boards/raspberry-pi-5.toml");
@@ -66,18 +76,20 @@ pub struct ConsoleSettings {
 }
 
 /// A step of a cold boot: publish the payload, wait for the off interval
-/// from the off confirmation, open the console, or switch the supply on.
+/// from the off confirmation, open the console, set the signals that the
+/// tool sets, which only version 2 has, or switch the supply on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     Publish,
     WaitOffInterval,
     OpenConsole,
+    SetSignals,
     PowerOn,
 }
 
-/// The order of a cold boot, each step once and switching the supply on
-/// last, and the time in milliseconds that the board stays off, counted from
+/// The order of a cold boot, each step once, setting the signals at most
+/// once, and switching the supply on last, and the time in milliseconds that the board stays off, counted from
 /// the confirmation that the supply is off.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +136,56 @@ pub struct Tftp {
     pub read_failed: LineForm,
 }
 
+/// The level of a signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Low,
+    High,
+}
+
+/// A signal of the board that changes how it starts or what it can do:
+/// what the pin does at each level, and the level that every run needs
+/// unless its entry states another.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signal {
+    pub name: String,
+    pub low: String,
+    pub high: String,
+    pub required: Option<Level>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+/// How a payload reaches the board: the board reads it from the TFTP
+/// server, or the bench hands it over USB to a board that waits for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryMethod {
+    Tftp,
+    Usb,
+}
+
+/// A way in which the board boots: how the payload reaches it, the marker
+/// whose line shows that the firmware takes this way, the mode of its boot
+/// mode line if there is one, the levels of the signals that it needs, and
+/// the signals of those that are released once the payload is handed over.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootMethod {
+    pub name: String,
+    pub delivery: DeliveryMethod,
+    pub marker: String,
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub signals: BTreeMap<String, Level>,
+    #[serde(default)]
+    pub release: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
 /// A way of reading an identity value, with what it needs.
 #[derive(Clone, Debug)]
 pub enum Method {
@@ -140,6 +202,8 @@ pub enum Method {
     Visual { how: String },
     /// Software running on the board, as `how` says.
     Software { how: String },
+    /// A file that the bench keeps about the board, as `how` says.
+    Record { how: String },
 }
 
 impl Method {
@@ -152,6 +216,7 @@ impl Method {
             Method::TftpReads { .. } => ReadMethod::TftpReads,
             Method::Visual { .. } => ReadMethod::Visual,
             Method::Software { .. } => ReadMethod::Software,
+            Method::Record { .. } => ReadMethod::Record,
         }
     }
 
@@ -244,6 +309,7 @@ pub struct RefusedProperties {
 #[derive(Clone, Debug)]
 pub struct Board {
     text: String,
+    version: Version,
     description: Description,
 }
 
@@ -256,12 +322,16 @@ pub struct Description {
     pub sources: Vec<Source>,
     pub console: ConsoleSettings,
     pub cold_boot: ColdBoot,
+    pub signals: Vec<Signal>,
+    /// The ways in which the board boots, one of them [`NETWORK`]; a
+    /// description that lists none has that one.
+    pub boot_methods: Vec<BootMethod>,
     pub markers: Vec<NamedLine>,
     pub boot_mode: BootMode,
     pub tftp: Tftp,
     pub firmware_versions: Vec<NamedLine>,
-    /// The ways of reading every identity field, in the order of
-    /// [`Field::ALL`].
+    /// The ways of reading every identity field that the description lists,
+    /// in the order of [`Field::ALL`].
     pub identity: Vec<Read>,
     pub variants: Vec<Variant>,
     pub min_bootloader: MinBootloader,
@@ -278,7 +348,7 @@ pub enum BoardError {
     /// The text is not TOML, or a key or value does not have the form of the
     /// format.
     Syntax(String),
-    /// The document is not a board description of this version.
+    /// The document is not a board description of a version that the tool reads.
     Format(Header),
     /// A value breaks a rule of the format; `at` names the value.
     Invalid { at: String, reason: String },
@@ -300,17 +370,31 @@ impl Board {
         let syntax = |error: toml::de::Error| BoardError::Syntax(error.to_string());
         let mut table: toml::Table = toml::from_str(text).map_err(syntax)?;
         let header = Header::take(&mut table).map_err(syntax)?;
-        if !header.is(FORMAT, FORMAT_VERSION) {
+        let Some(version) = header.version(FORMAT) else {
             return Err(BoardError::Format(header));
+        };
+        if version == Version::V1
+            && let Some(new) = first_new(&table, &NEW)
+        {
+            return Err(BoardError::Syntax(format!("version 1 has no {new}")));
         }
         for (key, value) in &table {
             check! { key.as_str() => bounded(value), "a list or table has at most 100 items"; }
         }
         let mut raw: RawBoard = table.try_into().map_err(syntax)?;
         let sources = std::mem::take(&mut raw.sources);
-        let description = Builder::new(sources)?.build(raw)?;
+        let description = Builder::new(version, sources)?.build(raw)?;
         let text = text.to_string();
-        Ok(Self { text, description })
+        Ok(Self {
+            text,
+            version,
+            description,
+        })
+    }
+
+    /// The version of the format that the description is of.
+    pub fn version(&self) -> Version {
+        self.version
     }
 
     /// The text the description was read from.
@@ -338,6 +422,16 @@ impl Description {
         self.firmware_versions.iter().find(|line| line.name == name)
     }
 
+    /// The signal called `name`.
+    pub fn signal(&self, name: &str) -> Option<&Signal> {
+        self.signals.iter().find(|signal| signal.name == name)
+    }
+
+    /// The way of booting called `name`.
+    pub fn boot_method(&self, name: &str) -> Option<&BootMethod> {
+        self.boot_methods.iter().find(|method| method.name == name)
+    }
+
     /// The ways of reading `field`: those for its part and those for every
     /// part.
     pub fn reads(&self, field: FieldRef) -> impl Iterator<Item = &Read> {
@@ -355,12 +449,13 @@ impl Description {
 
 /// Builds a [`Description`], checking every rule and recording citations.
 struct Builder {
+    version: Version,
     sources: Vec<Source>,
     cited: BTreeSet<String>,
 }
 
 impl Builder {
-    fn new(sources: Vec<Source>) -> Checked<Self> {
+    fn new(version: Version, sources: Vec<Source>) -> Checked<Self> {
         let mut seen = BTreeSet::new();
         for source in &sources {
             let at = format!("sources.{}", source.id);
@@ -375,7 +470,11 @@ impl Builder {
             }
         }
         let cited = BTreeSet::new();
-        Ok(Self { sources, cited })
+        Ok(Self {
+            version,
+            sources,
+            cited,
+        })
     }
 
     /// Records the citations of `ids`, each of which must be a listed source.
@@ -393,7 +492,9 @@ impl Builder {
     fn build(mut self, raw: RawBoard) -> Checked<Description> {
         let (console, cold_boot) = (raw.console, raw.cold_boot);
         let (order, off_interval) = (&cold_boot.order, cold_boot.off_interval_ms);
-        // With four steps, four distinct steps are each step once.
+        // Only the step that sets the signals can be left out, so with the
+        // others counted, distinct steps are each step once.
+        let steps = 4 + usize::from(order.contains(&Step::SetSignals));
         let distinct = |(index, step): (usize, &Step)| !order[..index].contains(step);
         check! {
             "id" => is_name(&raw.id), NOT_A_NAME;
@@ -401,7 +502,7 @@ impl Builder {
             "console.baud" => console.baud > 0, "the baud rate is at least 1";
             "console.data_bits" => (5..=8).contains(&console.data_bits), "5 to 8 data bits";
             "console.stop_bits" => (1..=2).contains(&console.stop_bits), "1 or 2 stop bits";
-            "cold_boot.order" => order.len() == 4, "the order lists each of the four steps once";
+            "cold_boot.order" => order.len() == steps, "the order lists each step once";
             "cold_boot.order" => order.iter().enumerate().all(distinct), "a step is listed twice";
             "cold_boot.order" => order.last() == Some(&Step::PowerOn), "power_on is the last step";
             "cold_boot.off_interval_ms" => (1..=MAX_OFF_INTERVAL_MS).contains(&off_interval),
@@ -410,6 +511,9 @@ impl Builder {
         self.cite("console.sources", &console.sources)?;
         let markers = self.named("markers", raw.markers)?;
         let boot_mode = self.boot_mode(raw.boot_mode, &markers)?;
+        self.signals(&raw.signals)?;
+        let boot_methods =
+            self.boot_methods(raw.boot_methods, &raw.signals, &markers, &boot_mode)?;
         let tftp = raw.tftp;
         check! { "tftp.servers" => !tftp.servers.is_empty(), "at least one server line is listed"; }
         let mut servers = Vec::with_capacity(tftp.servers.len());
@@ -430,15 +534,18 @@ impl Builder {
             let same =
                 |other: &Variant| other.field == variant.field && other.value == variant.value;
             check! {
+                &at => is_listed(&identity, variant.field), UNLISTED;
                 &at => variant.field.field.kind() == Kind::Text, TEXT_FIELD;
                 &at => is_known(&variant.value), KNOWN;
+                &at => variant.field.field.takes(&variant.value),
+                    format!("{} is no value of {}", variant.value, variant.field);
                 &at => !raw.variants[..index].iter().any(same),
                     "the field and value are listed twice";
             }
             check_payload(&at, &variant.payload)?;
             self.cite(&at, &variant.sources)?;
         }
-        let min_bootloader = self.min_bootloader(raw.min_bootloader)?;
+        let min_bootloader = self.min_bootloader(raw.min_bootloader, &identity)?;
         let mut write_triggers = Vec::with_capacity(raw.write_triggers.len());
         for (index, listed) in raw.write_triggers.into_iter().enumerate() {
             let at = format!("write_triggers[{index}]");
@@ -469,6 +576,8 @@ impl Builder {
             sources: self.sources,
             console,
             cold_boot,
+            signals: raw.signals,
+            boot_methods,
             markers,
             boot_mode,
             tftp,
@@ -535,11 +644,94 @@ impl Builder {
         })
     }
 
+    fn signals(&mut self, signals: &[Signal]) -> Checked<()> {
+        for (index, signal) in signals.iter().enumerate() {
+            let at = format!("signals.{}", signal.name);
+            check! {
+                &at => is_name(&signal.name), NOT_A_NAME;
+                &at => !signals[..index].iter().any(|other| other.name == signal.name),
+                    "the name is used twice";
+                &at => is_line_text(&signal.low) && is_line_text(&signal.high),
+                    "low and high are lines of text";
+            }
+            self.cite(&at, &signal.sources)?;
+        }
+        Ok(())
+    }
+
+    /// Checks the ways of booting, or gives the one that `boot_mode` names
+    /// when the description lists none.
+    fn boot_methods(
+        &mut self,
+        methods: Option<Vec<BootMethod>>,
+        signals: &[Signal],
+        markers: &[NamedLine],
+        boot_mode: &BootMode,
+    ) -> Checked<Vec<BootMethod>> {
+        let Some(methods) = methods else {
+            return Ok(vec![BootMethod {
+                name: NETWORK.into(),
+                delivery: DeliveryMethod::Tftp,
+                marker: boot_mode.network_marker.clone(),
+                mode: Some(boot_mode.network.clone()),
+                signals: BTreeMap::new(),
+                release: Vec::new(),
+                sources: Vec::new(),
+            }]);
+        };
+        let network = |method: &BootMethod| {
+            method.name == NETWORK
+                && method.delivery == DeliveryMethod::Tftp
+                && method.marker == boot_mode.network_marker
+                && method.mode.as_ref() == Some(&boot_mode.network)
+        };
+        check! {
+            "boot_methods" => methods.iter().any(network),
+                "one method is network, over TFTP, with the mode and the marker of [boot_mode]";
+        }
+        for (index, method) in methods.iter().enumerate() {
+            let at = format!("boot_methods.{}", method.name);
+            let marker = markers.iter().find(|marker| marker.name == method.marker);
+            let of_mode = |line: &String| {
+                let mode = boot_mode.form.pattern.group(line.as_bytes(), "mode");
+                method
+                    .mode
+                    .as_deref()
+                    .is_none_or(|own| mode == Some(own.as_bytes()))
+            };
+            let mut released = BTreeSet::new();
+            check! {
+                &at => is_name(&method.name), NOT_A_NAME;
+                &at => !methods[..index].iter().any(|other| other.name == method.name),
+                    "the name is used twice";
+                &at => method.mode.as_deref().is_none_or(is_line_text), "the mode is a line of text";
+                &at => marker.is_some(), format!("there is no marker {}", method.marker);
+                &at => marker.is_some_and(|marker| marker.form.examples.iter().all(of_mode)),
+                    "the marker's examples are boot mode lines of the mode";
+                &at => method.signals.keys().all(|name| signals.iter().any(|known| &known.name == name)),
+                    "a signal of the method is not listed in signals";
+                &at => method.signals.keys().eq(methods[0].signals.keys()),
+                    "a signal that one method names is named by all";
+                &at => method.release.is_empty() || method.delivery == DeliveryMethod::Usb,
+                    "only a method that delivers over USB releases signals";
+                &at => method.release.iter().all(|name| method.signals.contains_key(name) && released.insert(name)),
+                    "the signals released are distinct signals of the method";
+            }
+            self.cite(&at, &method.sources)?;
+        }
+        Ok(methods)
+    }
+
     fn identity(&mut self, mut raw: RawIdentity, versions: &[NamedLine]) -> Checked<Vec<Read>> {
         let mut reads: Vec<Read> = Vec::new();
-        for field in Field::ALL {
+        let version = self.version;
+        let fields = Field::ALL.into_iter();
+        for field in fields.filter(|field| version == Version::V2 || !field.is_new()) {
             let at = format!("identity.{field}");
             let Some(listed) = raw.remove(field.name()) else {
+                if field.is_new() {
+                    continue;
+                }
                 return Err(invalid(at, "the field is missing"));
             };
             let first = reads.len();
@@ -563,7 +755,11 @@ impl Builder {
         }
     }
 
-    fn min_bootloader(&mut self, rules: MinBootloader) -> Checked<MinBootloader> {
+    fn min_bootloader(
+        &mut self,
+        rules: MinBootloader,
+        identity: &[Read],
+    ) -> Checked<MinBootloader> {
         let releases = &rules.releases;
         let increasing = |pair: &[FirstRelease]| {
             pair[0].version < pair[1].version && pair[0].date < pair[1].date
@@ -579,9 +775,12 @@ impl Builder {
             let at = format!("min_bootloader.bounds[{index}]");
             let mut seen = BTreeSet::new();
             check! {
+                &at => is_listed(identity, bound.field), UNLISTED;
                 &at => bound.field.field.kind() == Kind::Text, TEXT_FIELD;
                 &at => !bound.any_of.is_empty(), "the bound lists at least one value";
                 &at => bound.any_of.iter().all(|value| is_known(value)), KNOWN;
+                &at => bound.any_of.iter().all(|value| bound.field.field.takes(value)),
+                    format!("a value is no value of {}", bound.field);
                 &at => bound.any_of.iter().all(|value| seen.insert(value.to_ascii_lowercase())),
                     "the values differ ignoring ASCII case";
             }
@@ -635,7 +834,10 @@ fn check_read(at: &str, field: Field, read: RawRead, versions: &[NamedLine]) -> 
         RawRead::FirmwareLogPresence(raw) => {
             let form = line_form(at, raw.line, raw.example, &[])?;
             let value = raw.value.unwrap_or_default();
-            check! { at => is_known(&value), KNOWN; }
+            check! {
+                at => is_known(&value), KNOWN;
+                at => field.takes(&value), format!("{value} is no value of {field}");
+            }
             let method = Method::FirmwareLogPresence { form, value };
             (raw.part, method, raw.sources)
         }
@@ -655,17 +857,26 @@ fn check_read(at: &str, field: Field, read: RawRead, versions: &[NamedLine]) -> 
         }
         RawRead::Visual(raw) => (raw.part, Method::Visual { how: raw.how }, raw.sources),
         RawRead::Software(raw) => (raw.part, Method::Software { how: raw.how }, raw.sources),
+        RawRead::Record(raw) => (raw.part, Method::Record { how: raw.how }, raw.sources),
     };
     let how = match &method {
-        Method::Visual { how } | Method::Software { how } => is_line_text(how),
+        Method::Visual { how } | Method::Software { how } | Method::Record { how } => {
+            is_line_text(how)
+        }
         _ => true,
     };
     let parts = field.parts();
     let known = part.as_deref().is_none_or(|part| parts.contains(&part));
+    let free = matches!(
+        method,
+        Method::FirmwareLog { .. } | Method::FirmwareVersion { .. }
+    );
     check! {
         at => how, "how is a line of text";
         at => method.kind().reads(field.kind()),
             format!("{} cannot read a value of {field}", method.kind());
+        at => !free || !field.is_closed(),
+            format!("{} does not read {field}", method.kind());
         at => known, format!("{field} has no part {}", part.unwrap_or_default());
     }
     let part = part.and_then(|part| parts.iter().copied().find(|known| *known == part));
@@ -692,6 +903,13 @@ fn line_form(at: &str, line: String, examples: Examples, groups: &[&str]) -> Che
 
 const TEXT_FIELD: &str = "the field holds a text";
 const KNOWN: &str = "a value is a line of text other than unknown in any ASCII case";
+const UNLISTED: &str = "the description lists no way of reading the field";
+
+/// Whether `identity`, the ways of reading of a description, has one of
+/// `field`. Version 1 has none of the fields that only version 2 has.
+fn is_listed(identity: &[Read], field: FieldRef) -> bool {
+    identity.iter().any(|read| read.field == field.field)
+}
 
 /// Whether `value` is a line of text other than `unknown` in any ASCII case.
 fn is_known(value: &str) -> bool {
@@ -708,7 +926,7 @@ impl fmt::Display for BoardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Syntax(message) => write!(f, "cannot read the board description: {message}"),
-            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1"),
+            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1 or 2"),
             Self::Invalid { at, reason } => write!(f, "the board description at {at}: {reason}"),
         }
     }
@@ -733,6 +951,9 @@ struct RawBoard {
     sources: Vec<Source>,
     console: ConsoleSettings,
     cold_boot: ColdBoot,
+    #[serde(default)]
+    signals: Vec<Signal>,
+    boot_methods: Option<Vec<BootMethod>>,
     #[serde(default)]
     markers: Vec<RawNamed>,
     boot_mode: RawBootMode,
@@ -805,6 +1026,7 @@ enum RawRead {
     TftpReads(RawFilesRead),
     Visual(RawHowRead),
     Software(RawHowRead),
+    Record(RawHowRead),
 }
 
 /// A read of the firmware log; only a read of the presence of a line has a
@@ -987,7 +1209,8 @@ mod tests {
         // Every field has ways of reading it, in the order of the fields.
         let mut fields: Vec<Field> = board.identity.iter().map(|read| read.field).collect();
         fields.dedup();
-        assert_eq!(fields, Field::ALL);
+        let first = Field::ALL.into_iter().filter(|field| !field.is_new());
+        assert_eq!(fields, first.collect::<Vec<_>>());
         assert_eq!(
             board
                 .write_triggers
@@ -1134,7 +1357,7 @@ mod tests {
     #[test]
     fn every_identity_field_has_a_read_method() {
         let board = pi5();
-        for field in Field::ALL {
+        for field in Field::ALL.into_iter().filter(|field| !field.is_new()) {
             for value in field.values() {
                 let methods: Vec<ReadMethod> =
                     board.reads(value).map(|read| read.method.kind()).collect();
@@ -1628,12 +1851,12 @@ mod tests {
 
     #[test]
     fn a_document_of_another_format_or_version_is_named_as_such() {
-        let version = edited("format_version = 1", "format_version = 2");
+        let version = edited("format_version = 1", "format_version = 3");
         assert_eq!(
             Board::parse(&version).unwrap_err(),
             BoardError::Format(Header {
                 format: FORMAT.to_string(),
-                format_version: 2
+                format_version: 3
             })
         );
         assert!(matches!(

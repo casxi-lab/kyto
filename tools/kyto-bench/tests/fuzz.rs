@@ -33,6 +33,7 @@ use kyto_bench::run;
 use kyto_bench::sim::{Files, Knobs, ON_MICRO, Responder, Script, ScriptProvider, SimWorld};
 use kyto_bench_core::board::{Board, LineForm, Method, RASPBERRY_PI_5};
 use kyto_bench_core::digest::Sha256;
+use kyto_bench_core::document::Version;
 use kyto_bench_core::instance::{Instance, Parameters, Quantity};
 use kyto_bench_core::lines::{self, IndexError, Line};
 use kyto_bench_core::names::PayloadName;
@@ -43,6 +44,7 @@ use kyto_bench_core::receipt::{
     Verdict,
 };
 use kyto_bench_core::rejudge::rejudge;
+use kyto_bench_core::steps::Step;
 use kyto_bench_core::verdict::{self, ColdBoot};
 
 /// The seed of every target.
@@ -237,6 +239,16 @@ fn pi5() -> Board {
 /// The example instance configuration.
 fn instance_text() -> String {
     text(fs::read(tools().join("examples/instance.toml")).unwrap())
+}
+
+/// The synthetic module, whose documents have every key of version 2.
+fn module() -> (Board, Instance) {
+    let board = include_str!("data/version-2/board.toml");
+    let instance = include_str!("data/version-2/instance.toml");
+    (
+        Board::parse(board).unwrap(),
+        Instance::parse(instance).unwrap(),
+    )
 }
 
 /// The example run plan and the run plans of the corpus.
@@ -606,7 +618,7 @@ fn online(rng: &mut Rng, context: &Context, chunks: Vec<(u64, Vec<u8>)>) -> Onli
                 received,
             });
             matcher.sent(step, event, at);
-            let expect = &context.entry.steps()[step].expect;
+            let expect = &context.entry.steps()[step].send().unwrap().expect;
             let answer = ANSWERS.iter().find(|line| expect.is_match(line.as_bytes()));
             if let Some(answer) = answer.filter(|_| rng.chance(80)) {
                 let mut answer = answer.as_bytes().to_vec();
@@ -655,7 +667,8 @@ fn events(entry: &Entry, online: &Online, reason: EndReason) -> Vec<Event> {
         event(ON + MS, 0, reading(5_100_000)),
     ];
     for send in &online.sends {
-        let bytes_base64 = Base64(entry.steps()[send.step].send.clone().into_bytes());
+        let text = &entry.steps()[send.step].send().unwrap().send;
+        let bytes_base64 = Base64(text.clone().into_bytes());
         let step = send.step;
         let kind = EventKind::Send { step, bytes_base64 };
         events.push(event(send.at_ns, send.received, kind));
@@ -750,7 +763,8 @@ fn assert_matched(
     for line in lines.iter().filter(|line| line.terminated) {
         if let Some((step, _, _, response @ None)) = expected.last_mut() {
             let after_send = send_of(*step).is_some_and(|send| line.offset >= send.received);
-            if after_send && steps[*step].expect.is_match(&line.content) {
+            let expect = &steps[*step].send().unwrap().expect;
+            if after_send && expect.is_match(&line.content) {
                 *response = Some(line.offset);
             }
         }
@@ -762,7 +776,7 @@ fn assert_matched(
         if ready
             && steps
                 .get(next)
-                .is_some_and(|step| shown.any(|(name, _)| *name == step.after))
+                .is_some_and(|step| shown.any(|(name, _)| Some(name) == step.after.as_ref()))
         {
             let event = send_of(next).map(|send| send.event);
             expected.push((next, line.offset, event, None));
@@ -1124,7 +1138,7 @@ fn fuzz_transcripts() {
 }
 
 /// Lines that run plans can have, many of them breaking a rule.
-const PLAN_LINES: [&str; 32] = [
+const PLAN_LINES: [&str; 39] = [
     "sends = false",
     "steps = []",
     "end = \"timeout\"",
@@ -1156,6 +1170,13 @@ const PLAN_LINES: [&str; 32] = [
     "hash = \"\"",
     "format_version = 2",
     "board = \"synthetic-board\"",
+    "boot_method = \"network\"",
+    "after_failed_step = \"continue\"",
+    "regions = [{ name = \"field\", x = 0, y = 0, width = 8, height = 8 }]",
+    "steps = [{ inject = \"press\", usage = 0x1E, taken_within_ms = 100 }]",
+    "steps = [{ expect_region = \"field\", method = \"exact\", sha256 = \"00\", timeout_ms = 1 }]",
+    "measure = [{ meter = \"running\", period_ms = 100 }]",
+    "[[pictures]]",
     "x = 1",
 ];
 
@@ -1207,11 +1228,12 @@ fn boundaries(text: &str) -> Vec<usize> {
 }
 
 /// The keys of run plans whose values have limits.
-const LIMITED_KEYS: [&str; 6] = [
+const LIMITED_KEYS: [&str; 7] = [
     "cold_boots",
     "boot_timeout_ms",
     "max_capture_bytes",
     "timeout_ms",
+    "period_ms",
     "send",
     "reference",
 ];
@@ -1229,6 +1251,7 @@ fn limit_values(key: &str) -> Vec<(String, bool)> {
         "boot_timeout_ms" | "timeout_ms" => {
             numbers([(0, false), (1, true), (3_600_000, true), (3_600_001, false)])
         }
+        "period_ms" => numbers([(9, false), (10, true), (60_000, true), (60_001, false)]),
         "max_capture_bytes" => {
             let max = plan::MAX_CAPTURE_BYTES;
             numbers([(0, false), (1, true), (max, true), (max + 1, false)])
@@ -1393,22 +1416,35 @@ fn assert_plan_limits(plan: &RunPlan) {
         assert!((1..=100).contains(&entry.cold_boots));
         assert!(ms.contains(&entry.boot_timeout_ms));
         assert!((1..=plan::MAX_CAPTURE_BYTES).contains(&entry.max_capture_bytes));
-        for step in entry.steps() {
-            assert!((1..=4096).contains(&step.send.len()) && ms.contains(&step.timeout_ms));
+        for send in entry.steps().iter().filter_map(Step::send) {
+            assert!((1..=4096).contains(&send.send.len()) && ms.contains(&send.timeout_ms));
         }
+        for inject in entry.steps().iter().filter_map(Step::inject) {
+            assert!(ms.contains(&inject.taken_within_ms));
+        }
+        let mut periods = entry.measure.iter().map(|stretch| stretch.period_ms);
+        assert!(periods.all(|period| (10..=60_000).contains(&period)));
+        let most = match plan.version() {
+            Version::V1 => 100,
+            Version::V2 => 1000,
+        };
+        assert!(entry.steps().len() <= most);
         let lists = [
             entry.markers.len(),
             entry.expect.len(),
             entry.order.len(),
             entry.forbid.len(),
-            entry.steps().len(),
+            entry.regions.len(),
+            entry.measure.len(),
             entry.values.len(),
             entry.segments.len(),
             entry.before_first_send.len(),
         ];
         assert!(lists.iter().all(|items| *items <= 100), "{lists:?}");
-        patterns += entry.markers.len() + entry.forbid.len() + entry.steps().len();
-        patterns += entry.values.len();
+        patterns += entry.markers.len() + entry.forbid.len() + entry.values.len();
+        let traced = |step: &&Step| step.inject().is_some_and(|inject| inject.trace.is_some());
+        patterns += entry.steps().iter().filter_map(Step::send).count();
+        patterns += entry.steps().iter().filter(traced).count();
         assert!(entry.reference.as_deref().is_none_or(reference));
     }
     assert!(plan.reference.as_deref().is_none_or(reference));
@@ -1421,18 +1457,20 @@ fn reference(text: &str) -> bool {
     text.len() <= 1024 && !text.chars().any(char::is_control)
 }
 
-/// The run plans: the example run plan and those of the corpus, changed
-/// line by line and character by character, are read or refused with a
-/// `PlanError` without a panic; a plan that is read keeps its text byte for
-/// byte and keeps the limits of a run plan, and its check against the board
-/// description and the pinned sets does not panic. A plan whose only change
+/// The run plans: the example run plan, those of the corpus and one with
+/// every key of version 2, changed line by line and character by character,
+/// are read or refused with a `PlanError` without a panic; a plan that is read
+/// keeps its text byte for byte and keeps the limits of a run plan, and its
+/// checks against a board description, the pinned sets and a bench do not
+/// panic. A plan whose only change
 /// sets a value at or just past a limit is read exactly when the limit
 /// allows the value.
 fn run_plans(cases: u64) {
-    let (board, seeds) = (pi5(), seed_plans());
-    let instance = Instance::parse(&instance_text()).unwrap();
-    let pins = &instance.parameters().pins;
-    let (mut read, mut at_limits) = (0, [0; 2]);
+    let mut seeds = seed_plans();
+    seeds.push(include_str!("data/version-2/run-plan.toml").into());
+    let example = Instance::parse(&instance_text()).unwrap();
+    let benches = [(pi5(), example), module()];
+    let (mut read, mut at_limits, mut fits) = (0, [0; 2], [0; 2]);
     fuzz("run_plans", cases, |rng| {
         let mut text = rng.pick(&seeds).clone();
         let changes = rng.within(1..=4);
@@ -1450,13 +1488,20 @@ fn run_plans(cases: u64) {
                 // A plan keeps the text it was read from, byte for byte.
                 assert_eq!(plan.text(), text);
                 assert_plan_limits(&plan);
-                let _ = plan.check(&board, pins);
+                for ((board, instance), fits) in benches.iter().zip(&mut fits) {
+                    let pins = &instance.parameters().pins;
+                    let checked = plan.check(board, pins);
+                    let checked = checked.and_then(|()| plan.check_bench(board, instance));
+                    *fits += usize::from(checked.is_ok());
+                }
                 read += 1;
             }
             Err(PlanError::Invalid { at, reason }) => assert!(!at.is_empty() && !reason.is_empty()),
             Err(error) => assert!(!error.to_string().is_empty()),
         }
     });
+    // Plans of both versions fit their benches.
+    assert!(fits.iter().all(|fits| *fits > 0), "{fits:?} fit");
     // Some of the changed plans are read, but not most.
     assert!(read > cases / 20 && read < cases / 2, "{read} read");
     // Values just past a limit were refused, and values at one read.

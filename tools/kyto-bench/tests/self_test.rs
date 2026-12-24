@@ -57,7 +57,12 @@ fn named(entry: &Entry) -> Vec<&str> {
         names.extend(forbid.from.iter().chain(&forbid.to).map(String::as_str));
     }
     names.extend(entry.before_first_send.iter().map(String::as_str));
-    names.extend(entry.steps().iter().map(|step| step.after.as_str()));
+    names.extend(
+        entry
+            .steps()
+            .iter()
+            .filter_map(|step| step.after.as_deref()),
+    );
     for segment in &entry.segments {
         names.extend([segment.from.as_str(), segment.to.as_str()]);
     }
@@ -152,11 +157,12 @@ fn the_self_test_plan_passes_the_plan_checks_against_a_pinned_set() {
     let [step] = echo.steps() else {
         panic!("the echo entry has one step");
     };
-    let sent = step.send.strip_suffix('\r').unwrap();
+    let send = step.send().unwrap();
+    let sent = send.send.strip_suffix('\r').unwrap();
     let answer = format!("kyto self-test: echo {sent} ({} bytes)", sent.len());
-    assert!(step.expect.is_match(answer.as_bytes()), "{answer}");
+    assert!(send.expect.is_match(answer.as_bytes()), "{answer}");
     for other in [ready, sent, "kyto self-test: echo hello bench (12 bytes)"] {
-        assert!(!step.expect.is_match(other.as_bytes()), "{other}");
+        assert!(!send.expect.is_match(other.as_bytes()), "{other}");
     }
     assert!(has(b"kyto self-test: echo \0") && has(b" bytes)\r\n\0"));
     assert!(!has(answer.as_bytes()));

@@ -386,9 +386,10 @@ impl<'a> Shown<'a> {
             return false;
         };
         let lost = |(_, state): (u64, SignalSeen)| state == SignalSeen::Lost;
-        let with_before = self.signals().filter(|(at, _)| *at == before.at_ns);
-        let between = |(at, _): &(u64, SignalSeen)| before.at_ns < *at && *at < matched.at_ns;
-        with_before.last().is_some_and(lost) || self.signals().filter(between).any(lost)
+        let with = |(at, _): &(u64, SignalSeen)| *at == before.at_ns && *at < matched.at_ns;
+        let after = |(at, _): &(u64, SignalSeen)| before.at_ns < *at && *at < matched.at_ns;
+        let with_before = self.signals().filter(with).last();
+        with_before.is_some_and(lost) || self.signals().filter(after).any(lost)
     }
 
     /// Why no frame of the board came for a step that waited for one, the

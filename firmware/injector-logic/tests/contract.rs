@@ -1,7 +1,7 @@
 //! The pages with the requirements and the contract of the firmware
 //! (`docs/firmware/requirements.md`, `docs/firmware/contract.md`) against the
 //! tests: every requirement has a test in the contract, and every test that the
-//! contract names is there.
+//! contract names is there, also for what the libraries get wrong.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,31 @@ const REQUIREMENTS: &str = include_str!("../../../docs/firmware/requirements.md"
 const CONTRACT: &str = include_str!("../../../docs/firmware/contract.md");
 
 /// The files whose tests the contract may name.
-const TESTS: [(&str, &str); 5] = [
+const TESTS: [(&str, &str); 12] = [
+    (
+        "firmware/injector-chip/tests/control.rs",
+        include_str!("../../injector-chip/tests/control.rs"),
+    ),
+    (
+        "firmware/injector-chip/tests/device.rs",
+        include_str!("../../injector-chip/tests/device.rs"),
+    ),
+    (
+        "firmware/injector-chip/tests/pullup.rs",
+        include_str!("../../injector-chip/tests/pullup.rs"),
+    ),
+    (
+        "firmware/injector-chip/tests/start.rs",
+        include_str!("../../injector-chip/tests/start.rs"),
+    ),
+    (
+        "firmware/injector-chip/tests/usb.rs",
+        include_str!("../../injector-chip/tests/usb.rs"),
+    ),
+    (
+        "firmware/injector-chip/tests/watchdog.rs",
+        include_str!("../../injector-chip/tests/watchdog.rs"),
+    ),
     (
         "firmware/injector-logic/tests/fuzz.rs",
         include_str!("fuzz.rs"),
@@ -17,6 +41,10 @@ const TESTS: [(&str, &str); 5] = [
     (
         "firmware/injector-logic/tests/rules.rs",
         include_str!("rules.rs"),
+    ),
+    (
+        "firmware/injector-logic/tests/watch.rs",
+        include_str!("watch.rs"),
     ),
     (
         "firmware/link/tests/fuzz.rs",
@@ -41,6 +69,11 @@ fn requirements(page: &str) -> Vec<&str> {
     page.lines()
         .filter_map(|line| line.strip_prefix("### "))
         .collect()
+}
+
+/// Whether the source `text` has the test, whose name stands in backquotes.
+fn has(text: &str, test: &str) -> bool {
+    text.contains(&format!("#[test]\nfn {}() {{\n", test.trim_matches('`')))
 }
 
 /// What is wrong with the table of the tests in `contract`.
@@ -80,10 +113,9 @@ fn problems(requirements_page: &str, contract: &str) -> Vec<String> {
                 None => problems.push(format!("{test}: there is no requirement {id}")),
             }
         }
-        let function = format!("#[test]\nfn {}() {{\n", test.trim_matches('`'));
         let there = TESTS
             .iter()
-            .any(|(path, text)| file.trim_matches('`') == *path && text.contains(&function));
+            .any(|(path, text)| file.trim_matches('`') == *path && has(text, test));
         if !there {
             problems.push(format!("{test}: is no test in {file}"));
         }
@@ -102,6 +134,26 @@ fn problems(requirements_page: &str, contract: &str) -> Vec<String> {
 fn every_requirement_has_its_tests() {
     assert!(requirements(REQUIREMENTS).len() >= 16);
     assert_eq!(problems(REQUIREMENTS, CONTRACT), Vec::<String>::new());
+}
+
+#[test]
+fn everything_that_the_libraries_get_wrong_has_its_tests() {
+    let (_, table) = CONTRACT.split_once("| What is wrong | Where |").unwrap();
+    let rows: Vec<&str> = table
+        .lines()
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .collect();
+    assert!(rows.len() >= 6);
+    for row in rows {
+        let tests = row.trim_end_matches(" |").rsplit(" | ").next().unwrap();
+        for test in tests.split(", ") {
+            let there = TESTS
+                .iter()
+                .any(|(path, text)| path.starts_with("firmware/injector-chip/") && has(text, test));
+            assert!(there, "{test}");
+        }
+    }
 }
 
 #[test]

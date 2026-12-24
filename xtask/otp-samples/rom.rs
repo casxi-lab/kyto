@@ -9,6 +9,7 @@
 
 #[allow(dead_code, reason = "only the handlers of the faults are used")]
 mod board;
+mod registers;
 
 #[cortex_m_rt::entry]
 fn main() -> ! {

@@ -9,6 +9,8 @@
 //! stand, without telling code from data. What looks like a trace may be
 //! something else; then the check has to learn to tell them apart.
 //!
+//! The names in the symbols of the program are looked at too, where they are left.
+//!
 //! No trace is found when the program puts the constant together at run time,
 //! reaches the registers from another address, or holds its code in another form.
 //! The check finds a slip, and does not show that an image cannot write this
@@ -22,6 +24,10 @@ const FUNCTIONS: [(&[u8; 2], &str); 3] = [
     (b"EB", "explicit_buy"),
     (b"CI", "chain_image"),
 ];
+
+/// The functions of the library that write it (`embassy-rp` 0.10.0, `src/otp.rs`,
+/// lines 90 to 142).
+const LIBRARY: [&str; 2] = ["write_raw_word", "write_ecc_word"];
 
 /// The upper half of the addresses of the controller's registers, with their
 /// aliases for changing single bits (section 13.9): 0x40120000 to 0x4012ffff.
@@ -40,6 +46,21 @@ fn movw(value: u16) -> [u16; 2] {
 /// Whether `pair` is the instruction `wanted` for any register.
 fn is(pair: &[u16], wanted: [u16; 2]) -> bool {
     pair[0] == wanted[0] && pair[1] & 0xf0ff == wanted[1]
+}
+
+/// The names among these symbols of a program that name a function that writes
+/// the memory. The compiler leaves out the name of a function that it puts into
+/// its caller, so that none is there says little.
+pub fn names<'a>(symbols: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let writes = |symbol: &str| {
+        let mut functions = FUNCTIONS.iter().map(|(_, name)| *name).chain(LIBRARY);
+        functions.any(|function| symbol.contains(function))
+    };
+    symbols
+        .into_iter()
+        .filter(|symbol| writes(symbol))
+        .map(|symbol| format!("the symbol `{symbol}`"))
+        .collect()
 }
 
 /// The traces in `image`, which starts at the address `start`.
@@ -127,6 +148,21 @@ mod tests {
         }
         // No word stands across two others.
         assert_eq!(found(&[0xbf00, 0x414f, 0, 0xbf00]), [""; 0]);
+    }
+
+    #[test]
+    fn the_name_of_a_function_that_writes_is_found() {
+        // As the compiler writes a path into a symbol, and as it is.
+        for name in [
+            "_ZN10embassy_rp3otp14write_raw_word17h0123456789abcdefE",
+            "_RNvNtCs1234_10embassy_rp3otp14write_ecc_word",
+            "otp_access",
+            "_ZN10embassy_rp8rom_data12explicit_buy17h0123456789abcdefE",
+        ] {
+            assert_eq!(names(["main", name]), [format!("the symbol `{name}`")]);
+        }
+        let reads = "_ZN10embassy_rp3otp13read_raw_word17h0123456789abcdefE";
+        assert_eq!(names(["main", reads]), [""; 0]);
     }
 
     #[test]

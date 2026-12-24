@@ -95,9 +95,10 @@
   repository states; do not read sources under a license of the GPL family or
   without a stated license. The rules are in `CONTRIBUTING.md`.
 - **Do not write an image of the firmware to a board.** Only a person does that,
-  with authorization, and only with an image that CI built. At present nobody
-  does: no image may be written to a board yet, because the check for code that
-  writes the one-time programmable memory does not read the images.
+  with an authorization that names the digest of the image, and only with an
+  image that CI built. The rules are in `CONTRIBUTING.md`. Never write the
+  programs in `xtask/otp-samples/` to a board: they write the one-time
+  programmable memory, for the check that has to refuse them.
 - Write all documentation and comments in English, from the point of view of
   a person who builds, checks or uses the device: what a part does, its
   limits, and commands that actually run. Write mathematics in LaTeX as
@@ -134,8 +135,8 @@
   are the repository tasks in `xtask/`, the bench tool in `tools/`, which
   runs run plans on simulated devices and on a bench of the devices that it has
   drivers for and writes the bench self-test kernel in `tools/self-test/`, and
-  the firmware in `firmware/`, whose first image only starts the chip of the
-  bench's key injector; `cargo xtask check` runs the format, Clippy and test
+  the firmware in `firmware/`, whose first image, of the bench's key injector,
+  has not run on a chip yet; `cargo xtask check` runs the format, Clippy and test
   steps in all three and builds every image twice.
   CI runs `cargo xtask check` on every pull request to `main` and every push
   to `main`, and its result decides: do not run it locally first. When it

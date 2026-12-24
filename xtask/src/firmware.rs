@@ -13,8 +13,8 @@
 //!    first 4 KiB hold the header that the boot ROM of the chip looks for, and
 //!    no other header follows, so that the image is what the boot ROM starts.
 //! 4. Taken apart again, the UF2 file gives the flat image.
-//! 5. The flat image holds no trace of code that writes the one-time programmable
-//!    memory of the RP2350 ([`crate::traces`]). Two programs that do write it,
+//! 5. The flat image and the symbols of the program hold no trace of code that
+//!    writes the one-time programmable memory of the RP2350 ([`crate::traces`]). Two programs that do write it,
 //!    [`SAMPLES`], are built like the image, and both this rule and the words of
 //!    the crates step refuse each of them; else the step fails.
 //!
@@ -64,10 +64,6 @@ const END: &str = "__flash_binary_end";
 /// `cortex-m-rt` rounds the flash up to it, for a section after the
 /// initialized data that is empty here (`.gnu.sgstubs`).
 const END_ALIGN: u32 = 32;
-
-/// Why no image may be written to a board yet, for the manifest.
-const NOT_FOR_BOARDS: &str =
-    "the check for code that writes the one-time programmable memory does not read the image yet";
 
 /// What distinguishes the chips.
 pub struct Chip {
@@ -195,11 +191,15 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
             .map_err(|problem| format!("{sample}: {problem}"))?;
     }
     fs::create_dir_all(&results).map_err(|error| format!("cannot create {RESULTS}: {error}"))?;
+    let mut images = Vec::new();
+    for (image, product) in products {
+        images.push((image, version(&tree, image)?, product));
+    }
     let write = |name: &str, bytes: &[u8]| {
         fs::write(results.join(name), bytes)
             .map_err(|error| format!("cannot write {RESULTS}/{name}: {error}"))
     };
-    for (image, product) in &products {
+    for (image, _, product) in &images {
         write(&format!("{}.elf", image.name), &product.elf)?;
         write(&format!("{}.uf2", image.name), &product.uf2)?;
     }
@@ -207,7 +207,7 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
         &GitState::read(root),
         &Environment::read(),
         &Tools::read(root),
-        &products,
+        &images,
     );
     write("manifest.json", manifest.as_bytes())?;
     write("licenses.txt", licenses(root)?.as_bytes())?;
@@ -376,7 +376,9 @@ fn changes_builds(name: &str) -> bool {
 
 /// Rule 5 for an image.
 fn no_traces(product: &Product, chip: &Chip) -> Result<(), String> {
-    let traces = traces::find(&product.image, chip.flash.start);
+    let mut traces = traces::find(&product.image, chip.flash.start);
+    let symbols = Elf::parse(&product.elf)?.symbols;
+    traces.extend(traces::names(symbols.iter().map(|(name, _)| name.as_str())));
     if traces.is_empty() {
         Ok(())
     } else {
@@ -472,13 +474,27 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The version of the package of an image, which the image reports.
+fn version(tree: &Tree, image: &Image) -> Result<String, String> {
+    let path = format!("{WORKSPACE}/{}/Cargo.toml", image.name);
+    let text = tree
+        .text(&path)
+        .ok_or_else(|| format!("{path}: is not a tracked text file"))?;
+    let manifest: toml::Table = text.parse().map_err(|error| format!("{path}: {error}"))?;
+    let version = manifest.get("package").and_then(|it| it.get("version"));
+    let version = version.and_then(toml::Value::as_str);
+    version
+        .map(str::to_string)
+        .ok_or_else(|| format!("{path}: gives the package no version of its own"))
+}
+
 /// The manifest of the images: which commit, run and toolchain gave them,
 /// whether they may be written to a board, and their sizes and digests.
 fn manifest(
     git: &GitState,
     environment: &Environment,
     tools: &Tools,
-    products: &[(&Image, Product)],
+    products: &[(&Image, String, Product)],
 ) -> String {
     let github = |name: &str| {
         let value = environment.github.iter().find(|(found, _)| *found == name);
@@ -486,9 +502,10 @@ fn manifest(
     };
     let images: Vec<Json> = products
         .iter()
-        .map(|(image, product)| {
+        .map(|(image, version, product)| {
             json!({
                 "name": image.name,
+                "version": version,
                 "chip": image.chip.name,
                 "target": image.target,
                 "address": format!("{:#010x}", image.chip.flash.start),
@@ -498,14 +515,21 @@ fn manifest(
             })
         })
         .collect();
+    let run = github("GITHUB_RUN_ID");
+    // Only images that CI built from a commit may be written to a board.
+    let why_not = match (run, git.clean) {
+        (None, _) => Some("no run of CI built these files"),
+        (_, Some(true)) => None,
+        _ => Some("the working copy may differ from the commit"),
+    };
     let manifest = json!({
         "format": FORMAT,
         "commit": git.commit,
         "clean": git.clean,
-        "run": { "id": github("GITHUB_RUN_ID"), "attempt": github("GITHUB_RUN_ATTEMPT") },
+        "run": { "id": run, "attempt": github("GITHUB_RUN_ATTEMPT") },
         "rustc": tools.rustc,
-        "for_boards": false,
-        "why_not": NOT_FOR_BOARDS,
+        "for_boards": why_not.is_none(),
+        "why_not": why_not,
         "images": images,
     });
     format!("{manifest:#}\n")
@@ -572,6 +596,14 @@ mod tests {
         };
         let problem = no_traces(&traces, &RP2350).unwrap_err();
         assert!(problem.contains("registers"), "{problem}");
+        // The name of a function that writes it, among the symbols.
+        let symbols = [("otp_access", RP2350.flash.start)];
+        let named = Product {
+            elf: write_elf(&[(RP2350.flash.start, &writes.image[..])], &symbols),
+            ..writes.clone()
+        };
+        let problem = no_traces(&named, &RP2350).unwrap_err();
+        assert!(problem.contains("`otp_access`"), "{problem}");
         let text = "embassy_rp::pac::OTP.sbpi_wdata(0).write_value(0);";
         assert_eq!(refused(text, &traces, &RP2350), Ok(()));
         for (text, product, expected) in
@@ -731,11 +763,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_manifest_names_the_digests_and_forbids_the_boards() {
+    fn manifest_of(run: Option<&'static str>, clean: Option<bool>) -> Json {
         let git = GitState {
             commit: Some("0123".to_string()),
-            clean: Some(true),
+            clean,
         };
         let tools = Tools {
             rustc: Some("rustc 1.99.0".to_string()),
@@ -746,17 +777,23 @@ mod tests {
             uf2: b"abc".to_vec(),
         };
         let environment = Environment::from_sources(
-            |name| (name == "GITHUB_RUN_ID").then(|| "42".to_string()),
+            |name| run.filter(|_| name == "GITHUB_RUN_ID").map(str::to_string),
             None,
         );
-        let text = manifest(&git, &environment, &tools, &[(&IMAGES[0], product)]);
+        let images = [(&IMAGES[0], "0.1.0".to_string(), product)];
+        let text = manifest(&git, &environment, &tools, &images);
         assert!(text.ends_with("}\n"));
-        let manifest: Json = serde_json::from_str(&text).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn the_manifest_names_the_digests() {
+        let manifest = manifest_of(Some("42"), Some(true));
         assert_eq!(manifest["commit"], "0123");
         assert_eq!(manifest["run"], json!({ "id": "42", "attempt": null }));
-        assert_eq!(manifest["for_boards"], false);
         let image = &manifest["images"][0];
         assert_eq!(image["name"], "injector");
+        assert_eq!(image["version"], "0.1.0");
         assert_eq!(image["chip"], "RP2350");
         assert_eq!(image["address"], "0x10000000");
         assert_eq!(image["image"]["bytes"], 0);
@@ -771,5 +808,32 @@ mod tests {
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             );
         }
+    }
+
+    #[test]
+    fn only_images_that_ci_built_from_a_commit_are_for_boards() {
+        let manifest = manifest_of(Some("42"), Some(true));
+        assert_eq!(manifest["for_boards"], true);
+        assert_eq!(manifest["why_not"], Json::Null);
+        for (run, clean, why_not) in [
+            (None, Some(true), "no run of CI"),
+            (Some("42"), Some(false), "may differ from the commit"),
+            (Some("42"), None, "may differ from the commit"),
+        ] {
+            let manifest = manifest_of(run, clean);
+            assert_eq!(manifest["for_boards"], false);
+            assert!(manifest["why_not"].as_str().unwrap().contains(why_not));
+        }
+    }
+
+    #[test]
+    fn the_version_of_an_image_is_that_of_its_package() {
+        let with = |manifest: &str| {
+            let tree = Tree::from_files(&[("firmware/injector/Cargo.toml", manifest)]);
+            version(&tree, &IMAGES[0])
+        };
+        assert_eq!(with("[package]\nversion = \"0.1.0\"\n"), Ok("0.1.0".into()));
+        let shared = with("[package]\nversion.workspace = true\n").unwrap_err();
+        assert!(shared.contains("no version of its own"), "{shared}");
     }
 }

@@ -7,9 +7,11 @@ the frames, the commands, the answers, and what a program on the host has to
 do. The [requirements](requirements.md) state what the firmware must do, and the
 [contract](contract.md) names the tests.
 
-The packets are in `firmware/link`, the decisions in `firmware/injector-logic`.
-Both are tested on the host only. No image has these commands yet, and no
-time on this page has been measured on hardware: each is a design value.
+The packets are in `firmware/link`, the decisions in `firmware/injector-logic`
+and what the libraries lack for the chip in `firmware/injector-chip`. These are
+tested on the host. The image in `firmware/injector`, which connects them to the
+chip, has not run on one yet, and no time on this page has been measured on
+hardware: each is a design value.
 
 `tools/kyto-bench` tests the same packets from the host's side. A pull request
 that changes the packets in `firmware/link` changes those tests as well.
@@ -175,7 +177,8 @@ answer that did not arrive. After a start and after an `attach` it is 0 again.
 | Answer | 100 ms | After this an answer is overdue. At most four packets go before it, so it takes less than 30 ms on the line |
 | Lapse | 1,000 ms | |
 | Release | 250 ms | Shorter than the watchdog |
-| Watchdog | 500 ms | |
+| Watch on the main loop | 100 ms | When the loop does not run for this long, and 10 ms later at most, the firmware turns the pull-up off and restarts the chip |
+| Watchdog | 500 ms | For a chip on which not even that runs |
 | Pull-up off | 500 ms | The board has to see that the keyboard went away |
 | Interval between two polls | 1 ms | What the keyboard asks of the board (`poll_interval_ns`) |
 
@@ -191,6 +194,21 @@ depends on them:
   `detach` that does not arrive while the injector runs: the lapse and the
   release, 1,250 ms, and the packet. An injector that hangs: the watchdog, and
   the time from its reset until the pull-up is off, which is not measured yet.
+
+## What the board sees
+
+A USB 2.0 full-speed keyboard with one interface of the boot protocol, one
+interrupt endpoint for reports of 8 bytes, asked every millisecond, and no power
+drawn from the bus. The vendor and product numbers, 0x1209 and 0x0001, are the
+test numbers of pid.codes, for use inside a workshop only: no device with them is
+sold or given away.
+
+A key reaches the board only by a report whose word the host gets. So the
+keyboard refuses two requests that a full keyboard may answer: to read a report
+by GET_REPORT, and to send a report again at an interval, by SET_IDLE with
+another value than zero. It accepts the state of the lock lights and shows it
+nowhere, and it keeps the choice between the boot and the report protocol, whose
+reports are the same.
 
 ## What the host does
 
@@ -225,9 +243,11 @@ depends on them:
    one until a person unplugged the injector.
 9. **After the injector went silent** take the voltage on `D+` as unknown until
    the state in a packet says that the pull-up is off, also that of `started`:
-   the pull-up may have stayed on. When the watchdog runs out
-   while the pull-up is on, the manual of the chip does not say whether it goes
-   off before the firmware runs again.
+   the pull-up may have stayed on. When the watchdog runs out while the pull-up
+   is on, it may stay on until the firmware runs again and turns it off, which is
+   the first thing that it does. Latches hold the USB pins of the chip over such a
+   reset, and its datasheet does not say in which state (release 9, sections 9.7
+   and 12.7.2.2.1).
 
 The time in `keys` is how long the injector lets the report wait. Its word then
 takes a while to reach the host: 1 ms to see it, two packets of 5.6 ms and

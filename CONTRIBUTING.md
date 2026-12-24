@@ -66,9 +66,10 @@ fails:
    `secrets` in an expression, an `if` condition or a key, even inside a
    string literal;
 9. `firmware`: two builds of every image of the firmware, in two directories,
-   give the same files, byte for byte. The step writes them with a manifest of
-   their digests and the texts of the licenses to `artifacts/firmware/`, which
-   Git ignores.
+   give the same files, byte for byte, and no image holds a trace of code that
+   writes the one-time programmable memory. The step writes the files with a
+   manifest of their digests and the texts of the licenses to
+   `artifacts/firmware/`, which Git ignores.
 
 The `docs`, `files`, `design-tools` and `workflows` steps read only files that
 Git tracks, so build output and ignored files do not change the result. So does
@@ -353,8 +354,9 @@ are the images, what they decide and the packets of their serial links:
 
 | Directory | What it holds |
 | --- | --- |
-| [`firmware/injector/`](firmware/injector) | The key injector of the bench, for the RP2350 of a Raspberry Pi Pico 2. So far it only starts the chip and feeds the watchdog; it has no USB code |
-| [`firmware/injector-logic/`](firmware/injector-logic) | What the key injector decides: sessions, reports, time limits and refusals. No image uses it yet |
+| [`firmware/injector/`](firmware/injector) | The image of the bench's key injector, for the RP2350 of a Raspberry Pi Pico 2: it connects the two packages below to the chip and to the libraries |
+| [`firmware/injector-chip/`](firmware/injector-chip) | What the libraries leave out or get wrong on that chip: the watchdog, the reasons of a start, the pull-up, the report that waits, and the keyboard's descriptors. It reaches the registers through a trait, which the tests on the host replace |
+| [`firmware/injector-logic/`](firmware/injector-logic) | What the key injector decides: sessions, reports, time limits and refusals |
 | [`firmware/link/`](firmware/link) | The packets between the bench host and the key injector, for the firmware and the bench tool alike |
 
 [The page of the key injector](docs/firmware/injector.md) describes the packets
@@ -362,10 +364,9 @@ and what the host has to do. The [requirements](docs/firmware/requirements.md)
 state what the decisions must keep to, and the
 [contract](docs/firmware/contract.md) names the tests of each one.
 
-**No image may be written to a board yet.** The check for code that writes the
-one-time programmable memory of the RP2350 reads only our own sources so far,
-not the images. The manifest of the images says so too, in `for_boards` and
-`why_not`.
+**No image has run on a chip yet.** What the tests on the host cannot show is
+listed in the contract. Before an image is written to a board, the rules under
+[Images for boards](#images-for-boards) have to be met.
 
 - **Code for the chip.** On the host, the program of an image is empty and its
   dependencies are left out, so the format, Clippy and test steps cover the
@@ -408,8 +409,15 @@ not the images. The manifest of the images says so too, in `for_boards` and
   from the sources of the pinned versions; a change of version takes them again.
   The `firmware` step refuses an image whose header for the boot ROM says more
   than the kind of the program, since a version in it can make the boot ROM
-  write this memory. Both find a slip. They cannot show that an image is unable
-  to write it.
+  write this memory. It also reads the finished image and refuses one that holds
+  the code by which the boot ROM finds its function for this memory, or the
+  address of the registers that program it, and a program whose symbols name such
+  a function. Two sample programs that do write
+  it, in `xtask/otp-samples/`, are built each time, and the step fails unless
+  both are refused. They are never kept as files of a run and must never be
+  written to a board. All of this finds a slip. It cannot show that an image is
+  unable to write the memory: an address can be put together while the program
+  runs.
 - **Two equal builds.** The `firmware` step builds every image in the working
   copy and in a copy of the tracked files in another directory. The ELF files,
   the UF2 files and the flat images, from the start of the flash to the end that
@@ -418,7 +426,9 @@ not the images. The manifest of the images says so too, in `for_boards` and
 
 ### Images for boards
 
-These rules apply from the first image that may be written to a board.
+The manifest of a run says in `for_boards` whether its images may be written to
+a board: those that CI built from a commit may, and those of a local build may
+not. That is what the files allow, not the authorization to do it.
 
 - **Only images that CI built.** An image from a local build is never written to
   a board. Whoever writes one needs the authorization for it, which is given
@@ -435,8 +445,8 @@ These rules apply from the first image that may be written to a board.
 - **Two digests.** `manifest.json` gives several SHA-256 digests for each image.
   That of the UF2 file, `uf2.sha256`, is compared after the download and before
   anything is written. That of the flat image, `image.sha256`, is the one that
-  the authorization names. An image that may be written to a board reports it
-  over its serial port when it starts, and the report is compared with it after
+  the authorization names. The image works it out over the flash when it starts
+  and gives it in its answer to `identify`, and that is compared with it after
   the writing.
 - **Before writing.** Download the files of a run by its number:
 
@@ -454,6 +464,13 @@ These rules apply from the first image that may be written to a board.
   holds both digests too. The log does not: the digest that it shows is that of
   the archive that was uploaded. Where there is no `shasum`, `sha256sum` prints
   the same.
+- **While writing.** Nothing but the computer that writes is plugged into the
+  microcontroller: the boot ROM is a USB device of its own, and it turns the
+  pull-up on without asking the firmware. Copy the UF2 file. The ELF file is for
+  reading, since a tool that loads it can leave parts of the flash as they were.
+- **After writing.** Before a board is connected, ask for `identify` over the
+  serial line. When the digest is another one, or no answer comes, the writing
+  counts as failed, and no board is connected.
 - **The record of a writing** holds the number of the run, the commit, the name
   of the file and both digests.
 - **A copy of every image that was written.** GitHub deletes the files of a run

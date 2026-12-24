@@ -10,9 +10,17 @@ hold, and lists what no test shows yet.
 | --- | --- | --- |
 | `Receiver::push`, `decode`, `encode` | `kyto-link` | `LINK-R01` to `LINK-R03` |
 | `Injector::new`, `Injector::handle`, `Injector::next_answer` | `injector-logic` | `INJ-R01` to `INJ-R13` |
+| `MainLoop::runs`, `MainLoop::hangs` | `injector-logic` | `INJ-R14` |
+| `pullup::off`, `pullup::is_on`, `pullup::Driver` | `injector-chip` | `CHIP-R01` |
+| `Keyboard::will_write`, `Keyboard::is_taken`, `Keyboard::heard`, `Keyboard::take_back`, `Bus` | `injector-chip` | `CHIP-R02`, `CHIP-R03` |
+| `tune`, `controller_faults`, `watchdog::start`, `watchdog::feed`, `watchdog::faults` | `injector-chip` | `CHIP-R04` |
+| `started`, `restart` | `injector-chip` | `CHIP-R05` |
+| `FrameWatch::look` | `injector-chip` | `CHIP-R06` |
+| `device::connect` | `injector-chip` | `CHIP-R07` |
 
-Neither package has unsafe code, allocates or depends on a package from
-crates.io.
+None of these packages has unsafe code or allocates. `kyto-link` and
+`injector-logic` depend on no package from crates.io, and `injector-chip` only on
+the USB stack and its traits.
 
 ## What the code for the chip keeps to
 
@@ -28,12 +36,34 @@ was missed; and after a report that it took back it sends the next one in the
 same data packet, DATA0 or DATA1. The tests of the decisions take these rules for
 granted.
 
+## What the libraries get wrong
+
+The image of the key injector uses `embassy-rp` 0.10.0 and `embassy-usb` 0.6.0.
+Where they are wrong for it, `firmware/injector-chip` does the thing itself. A
+change of either version looks at every row again. The tests run on the host
+against a chip of which only the registers are there: they show what is written,
+in which order and what is made of what is read. That the chip then does what its
+manual says is among the [open obligations](#open-obligations).
+
+| What is wrong | Where | What is done | Tests in `firmware/injector-chip/tests/` |
+| --- | --- | --- | --- |
+| `Driver::new` clears the register that keeps five corrections of the USB controller on (RP2350-E12) | `embassy-rp`: `src/usb.rs`, lines 115 to 121 | `tune` writes it again before the pull-up goes on; the main loop reads it back in every pass | `the_tuning_that_the_library_clears_is_put_back`, `a_controller_that_is_not_as_it_was_set_is_a_fault` |
+| The watchdog resets the parts whose bits those are on the RP2040, both when it runs out and when it is asked to | `embassy-rp`: `src/watchdog.rs`, lines 74 to 79 and 120 to 128 | `watchdog::start` and `watchdog::reset` set the whole scope; the main loop reads it back in every pass | `the_watchdog_runs_only_with_its_whole_scope`, `a_watchdog_that_is_not_as_it_was_set_is_a_fault`, `a_reset_that_is_asked_for_has_the_whole_scope` |
+| A halt of the endpoint lets a report that waits go out, and the endpoint does not begin again with DATA0 after it, so the board drops the next report. A report that is written during a halt ends it | `embassy-rp`: `src/usb.rs`, lines 431 to 454 and 635 to 646 | `Bus` takes the report away first and sets the data packet; none is written during a halt | `a_halt_drops_the_report_and_begins_again_with_data0`, `a_halt_is_carried_out_even_when_the_controller_is_stuck`, `no_report_is_written_to_an_endpoint_that_is_halted` |
+| A suspension from before a bus reset is reported after it, and the USB stack then answers nothing | `embassy-rp`: `src/usb.rs`, lines 374 to 418 | `Bus` keeps suspensions to itself | `a_suspended_bus_does_not_reach_the_usb_stack`, `a_driver_that_reports_a_suspension_forever_lets_the_others_run` |
+| A control transfer that the board gives up, by another one or by a bus reset, is waited for without an end | `embassy-rp`: `src/usb.rs`, lines 712 to 721, 757 to 766 and 806 to 814 | `Control` ends it | `a_transfer_ends_when_the_board_starts_another_or_resets_the_bus`, `a_transfer_that_ended_just_before_the_next_one_is_done` |
+| The HID class keeps the boot protocol over a bus reset, and accepts a repetition of reports that it does not do | `embassy-usb`: `src/class/hid.rs` | `device` has its own requests | `a_bus_reset_brings_the_report_protocol_back`, `what_would_send_keys_without_a_word_is_refused` |
+
+One more is left as it is: `embassy-usb` answers GET_STATUS as if the keyboard
+drew its power from the bus, while its descriptor says that it does not.
+
 ## Requirement tests
 
 **Kind** is `negative` when the test gives a case that breaks the requirement or
 tempts the code to, and `positive` when it shows only cases that keep it. A test
 of the workspace, `firmware/injector-logic/tests/contract.rs`, checks this table
-against the requirements and the tests.
+against the requirements and the tests, and that the tests of the table above are
+there.
 
 | Requirement | Test | File | Kind |
 | --- | --- | --- | --- |
@@ -79,6 +109,35 @@ against the requirements and the tests.
 | [INJ-R13](requirements.md#inj-r13) | `detach_is_answered_whatever_the_state` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R13](requirements.md#inj-r13) | `a_detach_again_says_what_became_of_the_keys` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R01](requirements.md#inj-r01), [INJ-R05](requirements.md#inj-r05), [INJ-R06](requirements.md#inj-r06), [INJ-R07](requirements.md#inj-r07), [INJ-R08](requirements.md#inj-r08) | `no_sequence_breaks_the_rules_of_the_injector` | `firmware/injector-logic/tests/fuzz.rs` | negative |
+| [INJ-R14](requirements.md#inj-r14) | `a_main_loop_that_hangs_is_seen_before_the_watchdog_ends_it` | `firmware/injector-logic/tests/watch.rs` | negative |
+| [INJ-R14](requirements.md#inj-r14) | `a_main_loop_that_runs_between_two_looks_never_hangs` | `firmware/injector-logic/tests/watch.rs` | positive |
+| [CHIP-R01](requirements.md#chip-r01) | `it_is_off_after_every_start_until_the_driver_starts` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `every_way_to_turn_it_on_is_taken_back` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `turning_it_off_never_turns_it_on_for_a_moment` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `it_can_be_turned_off_again_and_in_the_middle_of_that` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `it_does_not_wait_forever` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `what_cannot_be_told_counts_as_on` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `only_the_start_of_the_driver_turns_it_on` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `a_device_that_goes_on_after_it_was_turned_off_does_not_turn_it_on` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R02](requirements.md#chip-r02) | `a_report_is_taken_when_the_controller_gives_its_buffer_back` | `firmware/injector-chip/tests/usb.rs` | positive |
+| [CHIP-R02](requirements.md#chip-r02) | `a_buffer_that_something_else_emptied_is_not_a_report_that_was_taken` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R02](requirements.md#chip-r02) | `a_bus_reset_ends_what_came_before_it` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `a_report_is_taken_back_while_the_controller_leaves_it_alone` | `firmware/injector-chip/tests/usb.rs` | positive |
+| [CHIP-R03](requirements.md#chip-r03) | `a_report_that_the_board_takes_at_the_last_moment_is_taken` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `a_missing_acknowledgment_counts_from_the_report_on` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `a_controller_that_does_not_leave_the_report_alone_is_stuck` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `a_halt_drops_the_report_and_begins_again_with_data0` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `no_report_is_written_to_an_endpoint_that_is_halted` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R04](requirements.md#chip-r04) | `the_tuning_that_the_library_clears_is_put_back` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R04](requirements.md#chip-r04) | `a_controller_that_is_not_as_it_was_set_is_a_fault` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R04](requirements.md#chip-r04) | `the_watchdog_runs_only_with_its_whole_scope` | `firmware/injector-chip/tests/watchdog.rs` | negative |
+| [CHIP-R04](requirements.md#chip-r04) | `a_watchdog_that_is_not_as_it_was_set_is_a_fault` | `firmware/injector-chip/tests/watchdog.rs` | negative |
+| [CHIP-R05](requirements.md#chip-r05) | `the_pull_up_is_off_before_the_chip_restarts` | `firmware/injector-chip/tests/start.rs` | negative |
+| [CHIP-R05](requirements.md#chip-r05) | `a_reset_that_is_asked_for_has_the_whole_scope` | `firmware/injector-chip/tests/watchdog.rs` | negative |
+| [CHIP-R05](requirements.md#chip-r05) | `a_reset_by_the_watchdog_counts_on` | `firmware/injector-chip/tests/start.rs` | negative |
+| [CHIP-R05](requirements.md#chip-r05) | `the_boot_rom_is_not_the_watchdog` | `firmware/injector-chip/tests/start.rs` | negative |
+| [CHIP-R06](requirements.md#chip-r06) | `the_bus_runs_while_its_frames_are_counted` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R07](requirements.md#chip-r07) | `what_would_send_keys_without_a_word_is_refused` | `firmware/injector-chip/tests/device.rs` | negative |
 
 The fuzz tests run in CI with every change: 1,000,000 lines, half of them for
 each direction, and 200,000 sequences of at most 64 steps. The lines start most
@@ -88,12 +147,24 @@ rules above.
 
 ## Open obligations
 
-- No image has the serial link, the USB device or these decisions yet, so that
-  the code for the chip keeps to its rules is not shown.
+- The image has not run on a chip, and `firmware/injector` has no tests, because
+  its program is empty on the host. Only reading it shows that it carries out what
+  the decisions ask for in the order of the rules (`image.rs`, `keyboard.rs`), that
+  the timer calls the watch on the main loop, that interrupts are off and nothing
+  runs on once a run ends (`board.rs`), that a register has the right address
+  (`registers.rs`), that the bytes of the serial line are moved (`serial.rs`), and
+  that the digest is taken over the whole image (`identity.rs`).
+- The tests of `firmware/injector-chip` take the manual at its word. That a chip
+  does what they expect of its registers has to be seen on one: that the tuning
+  and the scope of the watchdog hold, that a report can be taken back and what the
+  controller says when an acknowledgment does not arrive.
 - No time has been measured: how late the word on a report is, how long the
   injector takes from a reset until the pull-up is off, and how long a board
   needs to see that the keyboard went away.
 - That a board finds the keyboard, takes its reports, and takes a key as
   released when it was told so, has not been seen on a board.
-- Whether the pull-up goes off when the watchdog runs out, before the firmware
-  runs again, is not in the manual of the chip and has to be measured.
+- Whether the pull-up stays on when the watchdog runs out, until the firmware runs
+  again, and for how long. Latches between the registers and the USB pins close at
+  such a reset and are not cleared by it, and the datasheet does not say in which
+  state they then hold the pins (release 9, sections 7.3.1, 9.7 and 12.7.2.2.1).
+  The firmware takes the worse case, and a program on the host has to as well.

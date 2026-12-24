@@ -1,0 +1,113 @@
+//! A chip of which only the registers are there. It keeps every write in its
+//! order.
+
+mod phy;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+use injector_chip::{Register, Registers};
+use phy::Phy;
+
+/// The bits of SIE_STATUS and of DEV_SM_WATCHDOG that writing a one clears
+/// (section 12.7.5). The others of SIE_STATUS cannot be written.
+const STATUS_CLEARED: u32 = 0xff8e_1800;
+const FIRED: u32 = 1 << 20;
+
+/// What happens to the chip by itself just before a register is read.
+type Event = Box<dyn Fn(&Chip)>;
+
+#[derive(Default)]
+pub struct Chip {
+    values: RefCell<BTreeMap<Register, u32>>,
+    writes: RefCell<Vec<(Register, u32)>>,
+    waited: Cell<u32>,
+    /// Whether the controller never leaves an endpoint alone.
+    pub busy: Cell<bool>,
+    next: RefCell<Option<(Register, Event)>>,
+    pub phy: Phy,
+}
+
+#[allow(dead_code, reason = "each test file uses a part")]
+impl Chip {
+    pub fn new(values: &[(Register, u32)]) -> Chip {
+        let chip = Chip::default();
+        for (register, value) in values {
+            chip.set(*register, *value);
+        }
+        chip
+    }
+
+    pub fn get(&self, register: Register) -> u32 {
+        *self.values.borrow().get(&register).unwrap_or(&0)
+    }
+
+    /// Sets a register as the hardware does.
+    pub fn set(&self, register: Register, value: u32) {
+        self.values.borrow_mut().insert(register, value);
+    }
+
+    /// The cycles that were waited for.
+    pub fn waited(&self) -> u32 {
+        self.waited.get()
+    }
+
+    /// The writes since the last call.
+    pub fn writes(&self) -> Vec<(Register, u32)> {
+        self.writes.take()
+    }
+
+    /// Lets `event` happen just before `register` is read the next time.
+    pub fn before(&self, register: Register, event: impl Fn(&Chip) + 'static) {
+        *self.next.borrow_mut() = Some((register, Box::new(event)));
+    }
+}
+
+impl Registers for Chip {
+    fn read(&self, register: Register) -> u32 {
+        let due = self
+            .next
+            .borrow()
+            .as_ref()
+            .is_some_and(|(at, _)| *at == register);
+        if due {
+            let (_, event) = self.next.take().unwrap();
+            event(self);
+        }
+        self.get(register)
+    }
+
+    fn write(&self, register: Register, value: u32) {
+        self.writes.borrow_mut().push((register, value));
+        if !self.arrives(register) {
+            return;
+        }
+        let old = self.get(register);
+        let new = match register {
+            Register::SerialStatus => old & !(value & STATUS_CLEARED),
+            Register::AbortDone | Register::TransmitErrors => old & !value,
+            Register::StateWatchdog => (value & !FIRED) | (old & FIRED & !value),
+            Register::UsbClock => self.clock(value),
+            _ => value,
+        };
+        self.set(register, new);
+        match register {
+            // The tick generator says that it runs.
+            Register::TickControl => self.set(register, value | (value & 1) << 1),
+            Register::Abort if !self.busy.get() => {
+                self.set(Register::AbortDone, self.get(Register::AbortDone) | value);
+            }
+            Register::Reset if value & 1 << 28 != 0 => self.reset_controller(),
+            Register::MainControl
+            | Register::SerialControl
+            | Register::Muxing
+            | Register::PhyOverride => self.ask(),
+            _ => {}
+        }
+    }
+
+    fn wait(&self, cycles: u32) {
+        self.waited.set(self.waited.get() + cycles);
+        self.clock_goes_on(cycles);
+    }
+}

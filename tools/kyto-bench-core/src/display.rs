@@ -224,7 +224,7 @@ impl<'a> Shown<'a> {
         let own = looks.iter().filter(|look| look.step == step);
         let (baseline, after): (Vec<_>, Vec<_>) = own.partition(|look| look.baseline);
         let baseline = baseline.first().copied();
-        let baseline = baseline.filter(|look| key.is_some() && look.last.at_ns <= from);
+        let baseline = baseline.filter(|look| look.last.at_ns <= from);
         let looked = !self.fails_at_once(step, baseline);
         let after = after.into_iter();
         let after = after.filter(|look| looked && (from..=until).contains(&look.first.at_ns));

@@ -421,6 +421,29 @@ mod tests {
     const PLAN: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
 
     #[test]
+    fn a_stretch_ends_at_the_first_line_after_the_one_that_starts_it() {
+        let plan = RunPlan::parse(PLAN).unwrap();
+        let line = |name: &str, line: u64, at_ns: u64| MarkerSeen {
+            name: name.into(),
+            line,
+            at_ns,
+        };
+        let markers = [
+            line("halted", 0, 1),
+            line("ready", 8, 2),
+            line("ready", 15, 3),
+            line("halted", 22, 4),
+        ];
+        let mut planned = plan.entries[0].measure[1].clone();
+        let bounds = |planned: &Measure| stretch(planned, &[], &markers);
+        assert_eq!(bounds(&planned), (Some(2), Some(4)));
+        planned.to = planned.from.clone();
+        assert_eq!(bounds(&planned), (Some(2), Some(3)));
+        planned.from = Some("record".into());
+        assert_eq!(bounds(&planned), (None, None));
+    }
+
+    #[test]
     fn a_stretch_that_did_not_start_has_no_period() {
         let (plan, instance) = (
             RunPlan::parse(PLAN).unwrap(),

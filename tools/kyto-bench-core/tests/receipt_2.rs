@@ -238,15 +238,16 @@ fn events(acts: &[(u64, Act)]) -> Vec<Event> {
     events.collect()
 }
 
-/// The measurement of item `item` over `periods` periods from `from` ms.
+/// The measurement of item `item` over the time `from` to `to` in ms, with a
+/// sample in each period of `period` ms.
 fn measured(
     meter: &str,
     item: usize,
-    from: u64,
-    to: u64,
-    samples: u64,
+    (from, to): (Option<u64>, Option<u64>),
+    period: u64,
     voltage: bool,
 ) -> Measurement {
+    let samples = from.zip(to).map_or(0, |(from, to)| (to - from) / period);
     let given = Statistics {
         mean_micro: 100_000,
         min_micro: 99_000,
@@ -255,8 +256,8 @@ fn measured(
     let some = samples > 0;
     Measurement {
         meter: meter.into(),
-        from_ns: Some(from * MS),
-        to_ns: Some(to * MS),
+        from_ns: from.map(|from| from * MS),
+        to_ns: from.and(to).map(|to| to * MS),
         samples,
         lost: 0,
         saturated: 0,
@@ -325,6 +326,17 @@ fn configured(script: &Script, plan_text: &str, instance_text: &str) -> Receipt 
         }
     }
     let display = watcher.finish(&plan.pictures, parameters, &recorded);
+    let time = |is: fn(&Act) -> bool| {
+        let at = script.iter().find(|(_, act)| is(act));
+        at.map(|(at, _)| *at)
+    };
+    let on = |act: &Act| {
+        let on = Command::On;
+        matches!(act, Act::Event(EventKind::Power { command, .. }) if *command == on)
+    };
+    let end = |act: &Act| matches!(act, Act::Event(EventKind::End { .. }));
+    let ready = |act: &Act| matches!(act, Act::Line("ready"));
+    let halted = |act: &Act| matches!(act, Act::Line("halted"));
     let cold_boot = ColdBootRecord {
         index: 0,
         boot_method: "usb".into(),
@@ -336,8 +348,8 @@ fn configured(script: &Script, plan_text: &str, instance_text: &str) -> Receipt 
         },
         display: Some(display),
         measurements: vec![
-            measured("running", 0, 2330, 3310, 9, true),
-            measured("core", 1, 2700, 3310, 0, false),
+            measured("running", 0, (time(on), time(end)), 100, true),
+            measured("core", 1, (time(ready), time(halted)), 1000, false),
         ],
         observations: Observations {
             system_logs: Some(Vec::new()),
@@ -755,10 +767,16 @@ fn a_report_that_was_not_taken_is_told_from_an_injector_that_failed() {
 }
 
 /// The script whose frames after the key are `frames`, each at its time, in
-/// place of its own.
+/// place of its own. The steps after the one that waits for the new picture
+/// start once it came.
 fn shown(frames: &[(u64, Act)]) -> Script {
     let mut script = passing();
     script.retain(|(at, act)| !matches!(act, Act::Frame(_)) || *at < 2740);
+    let mut new = frames
+        .iter()
+        .filter(|(_, act)| matches!(act, Act::Frame(NEW)));
+    let late = new.next().map_or(0, |(at, _)| at.saturating_sub(2768));
+    let mut script = delayed(script, 2768, late);
     script.extend(frames.iter().cloned());
     script.sort_by_key(|(at, _)| *at);
     script
@@ -962,7 +980,8 @@ fn a_look_that_may_not_fit_ends_the_cold_boot() {
         let step = format!(
             "  {{ expect_region = \"field\", method = \"exact\", sha256 = \"{digest}\", timeout_ms = 1000 }},\n"
         );
-        let press = "  { inject = \"press\", usage = 0x1E, taken_within_ms = 100 },\n";
+        let press =
+            "  { after = \"ready\", inject = \"press\", usage = 0x1E, taken_within_ms = 100 },\n";
         let steps = format!("steps = [\n{press}{}]\n", step.repeat(count));
         let plan = [&PLAN[..start], &steps, &PLAN[end..]].concat();
         let plan = RunPlan::parse(&plan.replace(region, whole)).unwrap();
@@ -1223,7 +1242,10 @@ fn the_record_of_the_system_under_test_is_whole_and_covers_every_key() {
     // A key pressed after the only request.
     let mut early = passing();
     let at = early.iter().position(|(_, act)| is(asked)(act)).unwrap();
-    let (_, request) = early.remove(at);
+    let (_, mut request) = early.remove(at);
+    if let Act::Event(EventKind::LogRequest { after_step, .. }) = &mut request {
+        *after_step = 4;
+    }
     let hold = early.iter().position(|(_, act)| of_step(5)(act)).unwrap();
     early.insert(hold, (2770, request));
     breaks(&early, rule.0, rule.1, rule.2);

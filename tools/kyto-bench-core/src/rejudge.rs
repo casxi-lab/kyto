@@ -289,11 +289,9 @@ mod tests {
                 let check = check.cloned().unwrap();
                 (check.result, check.detail, cold_boot.observations.steps)
             };
-            // The bytes received before READY end at 41.
-            let (result, detail, steps) = changed(|cold_boot| {
-                let send = &mut cold_boot.events[3];
-                (send.at_ns, send.received) = (7_000_000_000, 41);
-            });
+            // The bytes received before READY end at 41; the send has the time
+            // of that line.
+            let (result, detail, steps) = changed(|cold_boot| cold_boot.events[3].received = 41);
             assert_eq!((result, &detail.unwrap()[..]), (Outcome::Fail, "not sent"));
             assert_eq!((steps[0].send_event, steps[0].response_line), (None, None));
             let (result, detail, steps) =

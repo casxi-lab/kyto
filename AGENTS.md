@@ -115,7 +115,7 @@
   only when the log does not show the cause. Before committing, run
   `git diff --check` and `git diff --cached --check` and review the staged
   diff. The change that adds the first design file or model also adds the
-  checks of the design tools, KiCad 10.0.8 and build123d 0.13.0, as `xtask`
+  checks of the design tools, KiCad 10.0.9 and build123d 0.13.0, as `xtask`
   steps in a separate job on the hosted `ubuntu-24.04` runner, and updates
   `CONTRIBUTING.md` and these instructions; the rules for design files are in
   `CONTRIBUTING.md`.

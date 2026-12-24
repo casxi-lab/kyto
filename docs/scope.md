@@ -221,7 +221,7 @@ Other parts of casξ work with kyto's hardware:
   to do otherwise is open. The battery housing and connector, the exact parts
   of the design that is chosen and the battery capacity are open too.
   Development uses a stable external supply.
-- **Design tools.** Chosen: KiCad 10.0.8 for electronic design and build123d
+- **Design tools.** Chosen: KiCad 10.0.9 for electronic design and build123d
   0.13.0 for mechanical models, with the rules in
   [Contributing](../CONTRIBUTING.md#design-files). Still open, and fixed with
   the first design file: the directory layout, the Python version, the locked

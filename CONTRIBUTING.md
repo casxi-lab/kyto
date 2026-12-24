@@ -140,16 +140,18 @@ of that job and whether it is required are set by the same change.
 
 ## Design files
 
-The electronic design tool is KiCad 10.0.8. The mechanical design tool is
+The electronic design tool is KiCad 10.0.9. The mechanical design tool is
 build123d 0.13.0, a Python library that builds parametric solid models in
 code on Open CASCADE. No design file or model exists yet; the rules below
 apply from the first one, and the directory layout is fixed with it.
 
-- **Tool versions.** Each tool is pinned to one exact version, and the
-  repository records how that version is obtained, with its digest, both on
-  macOS and on the hosted runner. KiCad is the versioned macOS
-  disk image with its SHA-256 and, on the runner, the official `kicad/kicad`
-  container image pinned by its manifest digest. build123d and every package
+- **Tool versions.** Each tool is pinned to one exact version, and
+  [`xtask/design-tools.toml`](xtask/design-tools.toml) registers that version
+  and how it is obtained, with its digest, both on macOS and on the hosted
+  runner. KiCad is the versioned macOS disk image with its SHA-256 and, on the
+  runner, the official `kicad/kicad` container image pinned by its manifest
+  digest; the `full` variant of the image is used because the plain one lacks
+  KiCad's 3D model library. build123d and every package
   it depends on are exact PyPI versions with file hashes, installed with
   `pip install --require-hashes` on one fixed Python minor version from 3.11
   to 3.14. Sources that keep only the latest version, such as KiCad's Ubuntu

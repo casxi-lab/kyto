@@ -1005,6 +1005,9 @@ fn a_region_shows_what_its_key_did_and_in_time() {
         (2768, gone.clone()),
     ];
     assert_eq!(failures(&receipt(&shown(&before))), []);
+    // So does one at the time of both.
+    let at_once = [old.clone(), new.clone(), gone.clone()].map(|act| (2768, act));
+    assert_eq!(failures(&receipt(&shown(&at_once))), []);
     // One before both frames is none between them, though the device said only
     // after the first of them, or never, that the signal was back.
     let mut sooner = vec![

@@ -2373,7 +2373,7 @@ missing frames only make the range of the latency wider. When it is negative,
 or the step has no `latency`, nothing tells whether the picture came before
 the key. That is a fault of the bench, and the cold boot goes on or ends as
 after a step that failed. It is none for a key that the board did not take:
-`step.taken` tells why that step shows nothing.
+`step.taken` judges that.
 
 Without a key, a step has no baseline and looks at the frames that arrive once
 it has started, and missing frames change nothing for it. No step looks at a

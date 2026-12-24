@@ -132,7 +132,7 @@ fn script() -> ScriptProvider {
                 chunk(1, "syn waits for usb"),
                 chunk(300, "ready"),
                 chunk(1500, "key seq=7"),
-                chunk(2000, "ready"),
+                chunk(2500, "ready"),
             ],
             responders: vec![
                 answer("?\r", "STATS seq=1\r\n"),
@@ -454,7 +454,7 @@ fn a_run_with_every_new_key_filled_passes_and_writes_its_samples() {
     assert_eq!(running.energy_micro, Some(energy));
     assert_eq!(
         (core.samples, core.voltage, core.energy_micro),
-        (1, None, None)
+        (2, None, None)
     );
     for (item, seen) in [running, core].into_iter().enumerate() {
         let name = format!("supply-0-0-{item}.txt");
@@ -550,6 +550,18 @@ fn pressing() -> String {
         "end = { marker = \"halted\" }",
         "end = { marker = \"ready\" }",
     )
+}
+
+/// The time of the first event `name` in the cold boot of [`pressing`] on
+/// devices that all work, in the scratch directory `dir`. A run whose devices
+/// fail later is the same until then.
+fn moment(dir: &str, name: &str) -> u64 {
+    let (cold_boot, _, status) = boot(dir, &pressing(), &instance(), |_| {});
+    assert_eq!(status, cli::PASS);
+    let at = names(&cold_boot.events)
+        .iter()
+        .position(|seen| seen == name);
+    cold_boot.events[at.unwrap()].at_ns
 }
 
 #[test]
@@ -659,8 +671,10 @@ fn a_region_that_does_not_show_what_the_key_does_fails_its_step() {
 
 #[test]
 fn a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_fail() {
-    // The signal is there and no frame comes after 1 s.
-    let stalls = |knobs: &mut Knobs| knobs.capture.stalled = ms(2_800)..ms(60_000);
+    // The signal is there and no frame comes once the board has the key.
+    let never = ms(3_600_000);
+    let sent = Nanos(moment("stalled-at", "Inject") + 10 * MS);
+    let stalls = |knobs: &mut Knobs| knobs.capture.stalled = sent..never;
     let (cold_boot, _, status) = boot("stalled", &pressing(), &instance(), stalls);
     assert_eq!(status, cli::BENCH_FAULT);
     let failed = failures(&cold_boot);
@@ -669,7 +683,7 @@ fn a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_f
         "{failed:?}"
     );
     // The board never sends a signal, though it takes the key.
-    let dark = |knobs: &mut Knobs| knobs.capture.signal_after = ms(60_000);
+    let dark = |knobs: &mut Knobs| knobs.capture.signal_after = never;
     let (cold_boot, ..) = boot("dark", &pressing(), &instance(), dark);
     let failed = failures(&cold_boot);
     assert!(
@@ -679,7 +693,8 @@ fn a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_f
     // It sent one in the cold boot before.
     let twice = edited(&pressing(), "cold_boots = 1", "cold_boots = 2");
     let script_twice = |power_on: u32| if power_on == 2 { 3 } else { power_on };
-    let env = TestEnv::new(|knobs| knobs.capture.no_signal = ms(6_000)..ms(60_000));
+    let over = Nanos(moment("dark-from", "ConsoleClosed"));
+    let env = TestEnv::new(|knobs| knobs.capture.no_signal = over..never);
     let mut inner = script();
     let odd: ScriptProvider = Box::new(move |power_on, files| inner(script_twice(power_on), files));
     env.script.replace(Some(odd));
@@ -870,12 +885,12 @@ fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_s
 
     // Its link breaks while the board has not taken the key yet, or it starts
     // again during the cold boot.
+    let (sent, attached) = (moment("sent-at", "Inject"), moment("attached-at", "Attach"));
     let breaks = |knobs: &mut Knobs| {
         knobs.injector.taken_after = ms(90);
-        knobs.injector.link_lost_at = Some(ms(2_700));
+        knobs.injector.link_lost_at = Some(Nanos(sent + 50 * MS));
     };
-    let plan = pressing().replace("wait_ms = 100", "wait_ms = 0");
-    let (cold_boot, _, status) = boot("broken", &plan, &instance(), breaks);
+    let (cold_boot, _, status) = boot("broken", &pressing(), &instance(), breaks);
     assert_eq!(
         (status, end(&cold_boot)),
         (cli::BENCH_FAULT, Some(EndReason::DeviceError))
@@ -885,7 +900,7 @@ fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_s
         _ => None,
     });
     assert_eq!(taken, Some(Taken::Unknown), "{:?}", cold_boot.events);
-    let restarts = |knobs: &mut Knobs| knobs.injector.restarts_at = Some(ms(3_000));
+    let restarts = |knobs: &mut Knobs| knobs.injector.restarts_at = Some(Nanos(attached + MS));
     let (cold_boot, _, status) = boot("restarted", &pressing(), &instance(), restarts);
     assert_eq!(status, cli::BENCH_FAULT);
     let failed = failures(&cold_boot);
@@ -914,7 +929,9 @@ fn a_server_that_does_not_answer_keeps_the_supply_off() {
 
 #[test]
 fn a_meter_that_stops_costs_its_numbers_and_no_verdict() {
-    let stops = |knobs: &mut Knobs| knobs.meter.stops_at = Some(ms(2_700));
+    // One sample is there 150 ms after the stretch has started.
+    let on = moment("meter-on", "Power");
+    let stops = |knobs: &mut Knobs| knobs.meter.stops_at = Some(Nanos(on + 150 * MS));
     let (cold_boot, _, status) = boot("meter", &pressing(), &instance(), stops);
     assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
     let running = &cold_boot.measurements[0];

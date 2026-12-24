@@ -880,8 +880,8 @@ fn a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board() {
     assert_eq!(second([&locked, &dark]), Outcome::Fail);
     assert_eq!(second([&locked, &locked]), Outcome::Pass);
     // A device that stalls is the bench's, whatever came before, and so is one
-    // that cannot tell and gives no picture at all until the end, not even one
-    // of its own, whatever it gives after it.
+    // that cannot tell and gives no picture at all while a step looks, not even
+    // one of its own, whatever it gives later.
     assert_eq!(second([&locked, &shown(&[])]), Outcome::Fault);
     let end = |act: &Act| is(|event| matches!(event, EventKind::End { .. }))(act);
     for late in [None, Some(SignalSeen::Lost), Some(SignalSeen::Locked)] {
@@ -984,6 +984,26 @@ fn a_display_without_a_signal_is_a_fault_of_the_bench() {
     let old: Vec<_> = (0..70).map(|n| (2751 + 17 * n, Act::Frame(OLD))).collect();
     let found = failures(&receipt(&shown(&old[..33])));
     assert!(!found.iter().any(|(name, ..)| name == rule.0), "{found:?}");
+    // The device gives its first picture a millisecond after a step stopped
+    // looking, and the steps after it pass. When it could not tell until then
+    // whether it had a signal, nothing tells what the board showed; when it
+    // said that there was none, the board was late.
+    let plan = plan_text();
+    let limit = "timeout_ms = 1000, since = \"none\"";
+    assert_eq!(plan.matches(limit).count(), 1);
+    let plan = plan.replace(limit, "timeout_ms = 5, since = \"none\"");
+    for (state, silent) in [(SignalSeen::Unknown, true), (SignalSeen::Lost, false)] {
+        let signal = |act: &Act| matches!(act, Act::Event(EventKind::DisplaySignal { .. }));
+        let mut late = passing();
+        late.retain(|(_, act)| !signal(act));
+        late.extend([(2310, display(state)), (2716, display(SignalSeen::Locked))]);
+        late.sort_by_key(|(at, _)| *at);
+        let mut expected = vec![("step.region".into(), "1".into(), Outcome::Fail)];
+        if silent {
+            expected.insert(0, (rule.0.into(), rule.1.into(), rule.2));
+        }
+        assert_eq!(failures(&planned(&late, &plan)), expected);
+    }
     let limit = EventKind::End {
         reason: EndReason::LookLimit,
     };

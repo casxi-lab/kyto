@@ -357,38 +357,66 @@ impl<'a> Shown<'a> {
     /// Why no frame of the board came for a step that waited for one, the
     /// rule `display.no_signal`, or `None` when it passes. A signal that was
     /// never locked is a failure of the board only when it was `locked_before`,
-    /// in an earlier cold boot of the run, and the capture device said until
-    /// the end that there is none or gave a picture of its own.
+    /// in an earlier cold boot of the run, and the capture device said before
+    /// any such step stopped looking that there is none, or gave a picture of
+    /// its own.
     pub fn no_signal(&self, locked_before: bool) -> Option<Unmet> {
+        let unmatched = |step: &usize| {
+            let seen = self.region(*step);
+            seen.is_some_and(|seen| seen.matched.is_none())
+        };
         let steps = 0..self.entry.steps().len();
-        let mut unmatched = steps
-            .filter(|step| {
-                self.region(*step)
-                    .is_some_and(|seen| seen.matched.is_none())
-            })
-            .peekable();
-        unmatched.peek()?;
-        let end = self.events.iter().position(is_end);
-        let until = &self.events[..end.unwrap_or(self.events.len())];
-        let at_end = signals(until).last().map(|(_, state)| state);
-        if at_end == Some(SignalSeen::Unknown) {
+        let steps: Vec<_> = steps.filter(unmatched).collect();
+        if steps.is_empty() {
+            return None;
+        }
+        let silent = |step: &usize| {
+            let until = self.looked_until(*step).map(|(until, _)| until);
+            until.and_then(|until| self.state(until)) == Some(SignalSeen::Unknown)
+        };
+        if steps.iter().any(silent) {
             return Some(Unmet::faulted("the capture device gave no picture"));
         }
         if !was_locked(self.events) {
-            return Some(match locked_before && at_end.is_some() {
+            let said = self.signals().next().is_some();
+            return Some(match locked_before && said {
                 true => {
                     Unmet::failed("the signal was never locked, but was in an earlier cold boot")
                 }
                 false => Unmet::faulted("the signal was never locked"),
             });
         }
-        let stalled = unmatched.any(|step| self.stalled(step));
+        let stalled = steps.into_iter().any(|step| self.stalled(step));
         stalled.then(|| Unmet::faulted("no frame came though the signal was locked"))
     }
 
     /// The states of the signal, each from its time on.
     fn signals(&self) -> impl Iterator<Item = (u64, SignalSeen)> + 'a {
         signals(self.events)
+    }
+
+    /// The state of the signal at the time `at`, once there is one.
+    fn state(&self, at: u64) -> Option<SignalSeen> {
+        let states = self.signals().take_while(|(from, _)| *from <= at);
+        states.last().map(|(_, state)| state)
+    }
+
+    /// When `step`, which started and has no match, stopped looking, and
+    /// whether it had waited until then. One that failed at once, without a
+    /// baseline or with one that matched, did not: what counts for it is what
+    /// came until its key was sent.
+    fn looked_until(&self, step: usize) -> Option<(u64, bool)> {
+        let (expect, pixels) = self.expected(step)?;
+        let (baseline, _) = self.looks(step);
+        let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
+        let key = key_of(self.entry.steps(), step);
+        if let Some(key) = key.filter(|_| baseline.is_none_or(matches)) {
+            return Some((self.pressed(key)?.0, false));
+        }
+        let limit = self.started(step)?.saturating_add(nanos(expect.timeout_ms));
+        let mut events = self.events.iter();
+        let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
+        Some((end.map_or(limit, |end| end.at_ns.min(limit)), true))
     }
 
     /// Whether the capture device stalled while `step`, which has no match,
@@ -399,33 +427,26 @@ impl<'a> Shown<'a> {
     /// when no frame arrived in it. For a step that failed at once, which did
     /// not wait, the ten periods before its key was sent count.
     fn stalled(&self, step: usize) -> bool {
-        let (Some(started), Some((expect, pixels)), Some(capture)) = (
+        let (Some(started), Some((expect, _)), Some(capture), Some((end, waited))) = (
             self.started(step),
             self.expected(step),
             &self.parameters.capture,
+            self.looked_until(step),
         ) else {
             return false;
         };
         let period = capture.frame_period_ns;
         let periods = period.saturating_mul(STALLED_PERIODS);
         let (baseline, after) = self.looks(step);
-        let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
         let key = key_of(self.entry.steps(), step);
-        let sent = key.and_then(|key| Some(self.pressed(key)?.0));
-        if key.is_some() && baseline.is_none_or(matches) {
-            let from = sent.and_then(|sent| Some((sent.checked_sub(periods)?, sent)));
-            return from.is_some_and(|(from, sent)| {
-                baseline.is_none_or(|look| look.last.at_ns < from) && self.locked(from, sent)
-            });
-        }
         let limit = started.saturating_add(nanos(expect.timeout_ms));
-        let end = self.events.iter().find(|event| is_end(event));
-        let end = end.map_or(limit, |end| end.at_ns.min(limit));
         let shown = |from: u64| {
             let lasted = end.saturating_sub(from) >= period.saturating_mul(SHOWN_PERIODS);
             end == limit && lasted
         };
-        if sent.is_some_and(|sent| after.is_empty() && shown(sent) && self.locked(sent, end)) {
+        let sent = key.and_then(|key| Some(self.pressed(key)?.0));
+        let blind = |sent: u64| after.is_empty() && shown(sent) && self.locked(sent, end);
+        if waited && sent.is_some_and(blind) {
             return true;
         }
         let from = if key.is_some() || end.saturating_sub(started) >= periods {
@@ -433,7 +454,7 @@ impl<'a> Shown<'a> {
         } else {
             shown(started).then_some(started)
         };
-        let last = after.last().copied().or(baseline);
+        let last = after.last().copied().filter(|_| waited).or(baseline);
         from.is_some_and(|from| {
             last.is_none_or(|look| look.last.at_ns < from) && self.locked(from, end)
         })
@@ -441,9 +462,8 @@ impl<'a> Shown<'a> {
 
     /// Whether the signal was locked all through the time `from` to `to`.
     fn locked(&self, from: u64, to: u64) -> bool {
-        let before = self.signals().take_while(|(at, _)| *at <= from).last();
         let mut later = self.signals().filter(|(at, _)| *at > from && *at <= to);
-        before.is_some_and(|(_, state)| state == SignalSeen::Locked)
+        self.state(from) == Some(SignalSeen::Locked)
             && later.all(|(_, state)| state == SignalSeen::Locked)
     }
 
@@ -465,11 +485,6 @@ fn signals(events: &[Event]) -> impl Iterator<Item = (u64, SignalSeen)> + '_ {
         EventKind::DisplaySignal { state } => Some((event.at_ns, state)),
         _ => None,
     })
-}
-
-/// Whether `event` ends the steps of a cold boot.
-fn is_end(event: &Event) -> bool {
-    matches!(event.event, EventKind::End { .. })
 }
 
 /// Whether the signal of the display was locked at any time in `events`, those

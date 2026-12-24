@@ -29,7 +29,7 @@ bind_interrupts!(struct Interrupts {
 });
 
 #[embassy_executor::main]
-async fn main(_: Spawner) {
+async fn main(_spawner: Spawner) {
     let (mut chip, start) = begin(&Hardware, WATCHDOG_US as u32, || {
         (embassy_rp::init(Config::default()), identity())
     });

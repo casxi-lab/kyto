@@ -178,24 +178,66 @@ impl<'a> Shown<'a> {
         self.pressed(step)?.1
     }
 
-    /// The looks of `step`: its baseline, and those after it.
+    /// When the time of `step`, which waits for its region, is over, once it
+    /// has started.
+    fn limit(&self, step: usize) -> Option<u64> {
+        let (expect, _) = self.expected(step)?;
+        Some(self.started(step)?.saturating_add(nanos(expect.timeout_ms)))
+    }
+
+    /// When the cold boot ended, once it has.
+    fn end(&self) -> Option<u64> {
+        let mut events = self.events.iter();
+        let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
+        end.map(|event| event.at_ns)
+    }
+
+    /// Whether the region of `step` matched in `look`.
+    fn matches(&self, step: usize, look: &Look) -> bool {
+        self.expected(step)
+            .is_some_and(|(expect, pixels)| expect.comparison.matches(&look.reading(), pixels))
+    }
+
+    /// Whether `step` with this `baseline` fails at once: it has a key, and no
+    /// baseline or one that matched.
+    fn fails_at_once(&self, step: usize, baseline: Option<&Look>) -> bool {
+        key_of(self.entry.steps(), step).is_some()
+            && baseline.is_none_or(|look| self.matches(step, look))
+    }
+
+    /// The looks that `step` can have taken: its baseline, which came by the
+    /// time its key was sent, and, unless it failed at once, those that began
+    /// from then on or, without a key, from its start on, until its time was
+    /// over or the cold boot ended.
     fn looks(&self, step: usize) -> (Option<&'a Look>, Vec<&'a Look>) {
+        let key = key_of(self.entry.steps(), step);
+        let from = match key {
+            Some(key) => self.pressed(key).map(|(sent, _)| sent),
+            None => self.started(step),
+        };
+        let Some(from) = from else {
+            return (None, Vec::new());
+        };
+        let ends = self.limit(step).into_iter().chain(self.end());
+        let until = ends.min().unwrap_or(u64::MAX);
         let looks = self.display.map_or(&[][..], |display| &display.looks);
         let own = looks.iter().filter(|look| look.step == step);
         let (baseline, after): (Vec<_>, Vec<_>) = own.partition(|look| look.baseline);
-        (baseline.first().copied(), after)
+        let baseline = baseline.first().copied();
+        let baseline = baseline.filter(|look| look.last.at_ns <= from);
+        let looked = !self.fails_at_once(step, baseline);
+        let after = after.into_iter();
+        let after = after.filter(|look| looked && (from..=until).contains(&look.first.at_ns));
+        (baseline, after.collect())
     }
 
     /// What `step` showed; `None` when it is no `expect_region` step or did
     /// not start.
     pub fn region(&self, step: usize) -> Option<RegionSeen> {
         self.started(step)?;
-        let (expect, pixels) = self.expected(step)?;
-        let comparison = &expect.comparison;
+        let comparison = &self.expected(step)?.0.comparison;
         let (baseline, after) = self.looks(step);
-        let at = after
-            .iter()
-            .position(|look| comparison.matches(&look.reading(), pixels));
+        let at = after.iter().position(|look| self.matches(step, look));
         let before = at.and_then(|at| match at {
             0 => baseline,
             at => Some(after[at - 1]),
@@ -254,21 +296,17 @@ impl<'a> Shown<'a> {
     /// the key, or it did not take the key, which `step.taken` judges.
     pub fn region_failure(&self, step: usize) -> Option<Unmet> {
         let failure = |text: &str| Some(Unmet::failed(text));
-        let (Some(started), Some(seen)) = (self.started(step), self.region(step)) else {
+        let Some(seen) = self.region(step) else {
             return failure("it did not start");
         };
-        let (expect, pixels) = self.expected(step)?;
         let (baseline, _) = self.looks(step);
-        if seen.key_step.is_some() {
-            let Some(baseline) = baseline else {
-                return failure("no frame came before its key was sent");
-            };
-            if expect.comparison.matches(&baseline.reading(), pixels) {
-                return failure("its region matched before its key was sent");
-            }
+        if self.fails_at_once(step, baseline) {
+            return failure(match baseline {
+                None => "no frame came before its key was sent",
+                Some(_) => "its region matched before its key was sent",
+            });
         }
-        let until = started.saturating_add(nanos(expect.timeout_ms));
-        let Some(matched) = seen.matched.filter(|frame| frame.at_ns <= until) else {
+        let Some(matched) = seen.matched else {
             return failure("its region did not match in time");
         };
         let key_step = seen.key_step?;
@@ -299,19 +337,11 @@ impl<'a> Shown<'a> {
     /// its time is over. `None` while that is not known.
     pub fn outcome(&self, step: usize, now: u64) -> Option<Outcome> {
         let started = self.started(step)?;
-        let (expect, pixels) = self.expected(step)?;
-        let (baseline, _) = self.looks(step);
-        let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
-        let keyed = key_of(self.entry.steps(), step).is_some();
-        let until = started.saturating_add(nanos(expect.timeout_ms));
-        let matched = self
-            .region(step)?
-            .matched
-            .filter(|frame| frame.at_ns <= until);
+        let matched = self.region(step)?.matched;
         let at_ns = match matched {
             Some(frame) => frame.at_ns.max(started),
-            None if keyed && baseline.is_none_or(matches) => started,
-            None => until,
+            None if self.fails_at_once(step, self.looks(step).0) => started,
+            None => self.limit(step)?,
         };
         let failed = matched.is_none() || self.region_failure(step).is_some();
         (at_ns <= now).then_some(Outcome { at_ns, failed })
@@ -357,9 +387,9 @@ impl<'a> Shown<'a> {
     /// Why no frame of the board came for a step that waited for one, the
     /// rule `display.no_signal`, or `None` when it passes. A signal that was
     /// never locked is a failure of the board only when it was `locked_before`,
-    /// in an earlier cold boot of the run, and the capture device said before
-    /// any such step stopped looking that there is none, or gave a picture of
-    /// its own.
+    /// in an earlier cold boot of the run, and the capture device gave a state
+    /// of it in this one that was not still unknown when such a step stopped
+    /// looking.
     pub fn no_signal(&self, locked_before: bool) -> Option<Unmet> {
         let unmatched = |step: &usize| {
             let seen = self.region(*step);
@@ -371,7 +401,7 @@ impl<'a> Shown<'a> {
             return None;
         }
         let silent = |step: &usize| {
-            let until = self.looked_until(*step).map(|(until, _)| until);
+            let until = self.looked_until(*step);
             until.and_then(|until| self.state(until)) == Some(SignalSeen::Unknown)
         };
         if steps.iter().any(silent) {
@@ -401,22 +431,16 @@ impl<'a> Shown<'a> {
         states.last().map(|(_, state)| state)
     }
 
-    /// When `step`, which started and has no match, stopped looking, and
-    /// whether it had waited until then. One that failed at once, without a
-    /// baseline or with one that matched, did not: what counts for it is what
-    /// came until its key was sent.
-    fn looked_until(&self, step: usize) -> Option<(u64, bool)> {
-        let (expect, pixels) = self.expected(step)?;
-        let (baseline, _) = self.looks(step);
-        let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
-        let key = key_of(self.entry.steps(), step);
-        if let Some(key) = key.filter(|_| baseline.is_none_or(matches)) {
-            return Some((self.pressed(key)?.0, false));
+    /// When `step`, which started and has no match, stopped looking: when its
+    /// time was over or the cold boot ended. One that failed at once did not
+    /// wait: what counts for it is what came until its key was sent.
+    fn looked_until(&self, step: usize) -> Option<u64> {
+        if self.fails_at_once(step, self.looks(step).0) {
+            let key = key_of(self.entry.steps(), step)?;
+            return Some(self.pressed(key)?.0);
         }
-        let limit = self.started(step)?.saturating_add(nanos(expect.timeout_ms));
-        let mut events = self.events.iter();
-        let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
-        Some((end.map_or(limit, |end| end.at_ns.min(limit)), true))
+        let limit = self.limit(step)?;
+        Some(self.end().map_or(limit, |end| end.min(limit)))
     }
 
     /// Whether the capture device stalled while `step`, which has no match,
@@ -427,9 +451,9 @@ impl<'a> Shown<'a> {
     /// when no frame arrived in it. For a step that failed at once, which did
     /// not wait, the ten periods before its key was sent count.
     fn stalled(&self, step: usize) -> bool {
-        let (Some(started), Some((expect, _)), Some(capture), Some((end, waited))) = (
+        let (Some(started), Some(limit), Some(capture), Some(end)) = (
             self.started(step),
-            self.expected(step),
+            self.limit(step),
             &self.parameters.capture,
             self.looked_until(step),
         ) else {
@@ -439,14 +463,13 @@ impl<'a> Shown<'a> {
         let periods = period.saturating_mul(STALLED_PERIODS);
         let (baseline, after) = self.looks(step);
         let key = key_of(self.entry.steps(), step);
-        let limit = started.saturating_add(nanos(expect.timeout_ms));
         let shown = |from: u64| {
             let lasted = end.saturating_sub(from) >= period.saturating_mul(SHOWN_PERIODS);
             end == limit && lasted
         };
         let sent = key.and_then(|key| Some(self.pressed(key)?.0));
         let blind = |sent: u64| after.is_empty() && shown(sent) && self.locked(sent, end);
-        if waited && sent.is_some_and(blind) {
+        if sent.is_some_and(blind) {
             return true;
         }
         let from = if key.is_some() || end.saturating_sub(started) >= periods {
@@ -454,7 +477,7 @@ impl<'a> Shown<'a> {
         } else {
             shown(started).then_some(started)
         };
-        let last = after.last().copied().filter(|_| waited).or(baseline);
+        let last = after.last().copied().or(baseline);
         from.is_some_and(|from| {
             last.is_none_or(|look| look.last.at_ns < from) && self.locked(from, end)
         })
@@ -494,7 +517,7 @@ pub fn was_locked(events: &[Event]) -> bool {
 }
 
 /// The region that `expect` names in `entry`.
-fn region_of<'a>(entry: &'a Entry, expect: &RegionStep) -> Option<&'a Region> {
+pub(crate) fn region_of<'a>(entry: &'a Entry, expect: &RegionStep) -> Option<&'a Region> {
     let mut regions = entry.regions.iter();
     regions.find(|region| region.name == expect.region)
 }
@@ -570,7 +593,8 @@ impl<'a> Watcher<'a> {
         if let Some((last, _)) = &self.newest
             && !self.broken
         {
-            self.lost += sequence.saturating_sub(last.sequence + 1);
+            let missing = sequence.saturating_sub(last.sequence.saturating_add(1));
+            self.lost = self.lost.saturating_add(missing);
         }
         self.frames += 1;
         self.broken = false;
@@ -754,12 +778,8 @@ impl<'a> Watcher<'a> {
     /// The pixels of the picture that `step` compares its region with.
     fn picture(&self, step: usize) -> Option<&'a [u8]> {
         let expect = self.entry.steps().get(step)?.expect_region()?;
-        match &expect.comparison {
-            Comparison::Tolerance { picture, .. } => {
-                self.pictures.get(picture).map(|pixels| &pixels[..])
-            }
-            _ => None,
-        }
+        let picture = expect.comparison.picture()?;
+        self.pictures.get(picture).map(|pixels| &pixels[..])
     }
 
     /// Looks at the region of `step` in `frame`, whose bytes are `bytes`, as

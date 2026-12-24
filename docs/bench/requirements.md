@@ -176,16 +176,17 @@ reads every chunk that the console holds before it sends a step, and records
 every send between two chunks of its cold boot; reading a receipt refuses a
 send inside a chunk.
 
-**Evidence.** Unit tests of a slow, missing, unsent and unarmed response, of
-a line that the board began before the send and that is therefore no
-response, and of a send in an entry that declares none; a run on simulated
-devices whose response has no LF; a run on a console that holds a line that
-came after the trigger line but before the send, which is no response; a
-receipt whose send, the first of its cold boot or a second one, was moved
-inside a chunk, which reading refuses at that send; a fuzz test in which the
-steps that the record of a run gives are those that the rules give from its
-lines and sends; and a fuzz test that moves the first send of each written
-receipt inside a chunk.
+**Evidence.** Unit tests of a slow, missing, unsent and unarmed response, of a
+line that the board began before the send and that is therefore no response,
+and of a send in an entry that declares none; receipts of both versions whose
+send came before its trigger line, or without one, and one with a second send
+of a step, which counts for nothing; a run on simulated devices whose response
+has no LF; a run on a console that holds a line that came after the trigger
+line but before the send, which is no response; a receipt whose send, the
+first of its cold boot or a second one, was moved inside a chunk, which
+reading refuses at that send; a fuzz test in which the steps that the record
+of a run gives are those that the rules give from its lines and sends; and a
+fuzz test that moves the first send of each written receipt inside a chunk.
 
 ### VERD-R10
 
@@ -260,45 +261,53 @@ bench fault was given the events or cold boots of that entry fails.
 
 ### VERD-R13
 
-**Every key is taken in time, and the record that the system under test
-keeps is whole.** `step.taken` does not pass for an `inject` step that did
-not start or has a report that was not sent, or not taken within
-`taken_within_ms`. It is a failure of the board only when the injector was
-connected and said that the board did not take the report; when the injector
-failed, could not tell or was not connected, it is a fault of the bench.
-`system_log.incomplete` fails when the last line of a copy of the record did
-not come in time, or when a key was pressed after the last request.
+**Every key is taken in time, and the record that the system under test keeps
+is whole.** `step.taken` does not pass for an `inject` step that did not
+start, or did before it could, or has a report that was not sent, or not taken
+within `taken_within_ms`. It is a failure of the board only when the injector
+was connected and said that the board did not take the report; when the
+injector failed, could not tell or was not connected, it is a fault of the
+bench. `system_log.incomplete` fails when the last line of a copy of the
+record did not come in time, or when a key was pressed after the last request.
 
 **Evidence.** Receipts of version 2 built in code: reports not taken with the
 keyboard configured, in an unknown state and detached, one of which the
-injector lost track, a step without its report and a hold with one of its two;
-and a record without its last line, without a request, and with a key pressed
-after the only request; and runs on simulated devices whose board takes every
-key, which pass, and takes none, which fail, and whose injector cannot tell
-whether the board took one, which is `BENCH FAULT`.
+injector lost track; one taken in the last millisecond of its time, one a
+millisecond later and one before it was sent; a step without its report and a
+hold with one of its two; a key that was sent before the step before it was
+done, before its wait was over or before its line; and a record without its
+last line, without a request, and with a key pressed after the only request;
+and runs on simulated devices whose board takes every key, which pass, and
+takes none, which fail, and whose injector cannot tell whether the board took
+one, which is `BENCH FAULT`.
 
 ### VERD-R14
 
-**The display shows what a key did, and shows it after the key and in
-time.** `step.region` does not pass for a step whose region matched before
-its key was sent, did not match within `timeout_ms`, matched just after the
-signal was lost, or matched in a picture that left the board before the key
-was taken. Frames that the capture device lost just before the match are no
-failure of the board: they change nothing when the frame before them left the
-board after the key was taken, and are a fault of the bench when that is not
-known. `step.latency` does not pass when the longest time that the record
-allows from the taking of the key to the picture is above the limit of the
-step, a fault of the bench when missing frames alone can be why, and
-`display.look_limit` fails when the cold boot reached the limit of its looks.
+**The display shows what a key did, and shows it after the key and in time.**
+`step.region` does not pass for a step that did not start or did before it
+could, that has a key and no frame before it, or whose region matched before
+its key was sent, did not match within `timeout_ms` and before the end of the
+cold boot, matched just after the signal was lost, or matched in a picture
+that left the board before the key was taken. Frames that the capture device
+lost just before the match are no failure of the board: they change nothing
+when the frame before them left the board after the key was taken, and are a
+fault of the bench when that is not known. `step.latency` does not pass when
+the longest time that the record allows from the taking of the key to the
+picture is above the limit of the step, a fault of the bench when missing
+frames alone can be why, and `display.look_limit` fails when the cold boot
+reached the limit of its looks.
 
 **Evidence.** Receipts of version 2 built in code: a region that matched in
 the baseline, never, too late, after a lost signal and before the key was
-taken; missing frames on either side of the instant from which the frame
-before them is known to be later than the key, and after a key that was not
-taken; a latency at its limit and a millisecond above it, with and without
-missing frames; and a cold boot that ended at its limit of looks. Runs on
-simulated devices whose display shows what the key does, never shows it,
-showed it before the key, or fills the limit of looks.
+taken, with and without the latency of the bench; a step that did not start
+and one that started too early; frames that a step does not look at, before
+its start, after its time and after the end; missing frames on either side of
+the instant from which the frame before them is known to be later than the
+key, and after a key that was not taken; a latency at its limit and a
+millisecond above it, with and without missing frames; a cold boot that ended
+at its limit of looks; and steps whose regions fit in that limit and, with one
+step more, do not. Runs on simulated devices whose display shows what the key
+does, never shows it, showed it before the key, or fills the limit of looks.
 
 ## Payload digests and the tool's revision
 

@@ -606,9 +606,11 @@ mod tests {
     use crate::receipt::tests::{example, first, instance_text};
     use crate::receipt::{Command, EventKind, Serial};
 
-    /// A board description and a run plan of version 2.
+    /// A board description, a run plan and an instance configuration of
+    /// version 2.
     const BOARD_2: &str = include_str!("../../kyto-bench/tests/data/version-2/board.toml");
     const PLAN_2: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
+    const INSTANCE_2: &str = include_str!("../../kyto-bench/tests/data/version-2/instance.toml");
 
     /// Console output with the sensitive lines of a network boot, in
     /// documentation values: the board serial 1234abcd, the board's MAC
@@ -868,22 +870,35 @@ mod tests {
             values: vec!["id-1234abcd-é".into()],
             lines: vec![0],
         }];
+        let bytes = crate::receipt::Base64(b"mac 00:00:5e:00:53:01\r".to_vec());
         if let EventKind::Send { bytes_base64, .. } = &mut cold_boot.events[3].event {
-            bytes_base64.0 = b"mac 00:00:5e:00:53:01\r".to_vec();
+            *bytes_base64 = bytes.clone();
         }
+        cold_boot.events[4].event = EventKind::LogRequest {
+            after_step: 0,
+            bytes_base64: bytes,
+        };
+        cold_boot.observations.steps[0].trace = Some(crate::observe::TraceSeen {
+            line: 0,
+            value: "1234abcd".into(),
+        });
         let public = public(&receipt).unwrap();
         let value = "/entries/0/cold_boots/0/observations/values/0/values/0";
+        let trace = "/entries/0/cold_boots/0/observations/steps/0/trace/value";
         let send = "/entries/0/cold_boots/0/events/3/bytes_base64";
+        let request = "/entries/0/cold_boots/0/events/4/bytes_base64";
         let found: Vec<&Replacement> = public
             .replacements
             .iter()
-            .filter(|r| r.field == value || r.field == send)
+            .filter(|r| [value, trace, send, request].contains(&&r.field[..]))
             .collect();
         assert_eq!(
             found,
             [
                 &replacement(send, 4, 17, &["board.network-link"]),
+                &replacement(request, 4, 17, &["board.network-link"]),
                 &replacement(value, 3, 8, &["board.board-serial"]),
+                &replacement(trace, 0, 8, &["board.board-serial"]),
             ]
         );
         assert_eq!(
@@ -1204,6 +1219,13 @@ mod tests {
             &|receipt| receipt["inputs"]["run_plan"]["text"] = PLAN_2.into(),
             "/receipt/inputs/run_plan/text",
         );
+        refused(
+            &|receipt| {
+                let seen = &mut receipt["entries"][0]["cold_boots"][0]["observations"];
+                seen["steps"][0]["trigger_line"] = Value::Null;
+            },
+            "/receipt/entries",
+        );
         // Nothing else is asked of the plan: one that is no TOML is read.
         let mut unread = public.clone();
         unread.receipt["inputs"]["run_plan"]["text"] = "x".into();
@@ -1502,14 +1524,19 @@ mod tests {
         assert_eq!(verify(&leaked, &secrets), Err(vec![leak(RELAY_RULE, at)]));
     }
 
-    /// How a public version treats the string at `at`.
-    fn kind(at: &str) -> &'static str {
+    /// How a public version treats the string at `at`, when `fixed` are those
+    /// that it does not rewrite.
+    fn kind(at: &str, fixed: &BTreeSet<String>) -> &'static str {
         if WITHHELD.iter().any(|(field, _)| *field == at) {
             "withheld"
         } else if TEXTS.contains(&at) {
             "text"
         } else if is_digest(at) {
             "digest"
+        } else if is_picture(at) {
+            "picture"
+        } else if fixed.contains(at) {
+            "fixed"
         } else if at.ends_with("/serial/bytes_base64") {
             "console"
         } else if key(at) == "bytes_base64" {
@@ -1528,8 +1555,15 @@ mod tests {
     /// of it.
     #[test]
     fn every_string_of_a_receipt_has_its_kind() {
-        use crate::observe::{BootFile, FirmwareSeen, MarkerSeen, ModeSeen, ReadSeen, SegmentSeen};
-        use crate::receipt::{Check, EndReason, Event, Outcome, Refusal};
+        use crate::display::{Display, FrameSeen, Look, RegionSeen};
+        use crate::observe::{
+            BootFile, FirmwareSeen, MarkerSeen, ModeSeen, ReadSeen, SegmentSeen, TraceSeen,
+        };
+        use crate::receipt::{
+            Base64, Check, EndReason, Event, KeyAction, Outcome, Refusal, SignalSeen, Taken,
+            UsbLoad, UsbState,
+        };
+        use crate::records::{DeviceRecord, Measurement, PictureRecord, Series};
         let mut receipt = example();
         let text = |text: &str| text.to_string();
         let digest = Sha256::of(b"");
@@ -1558,6 +1592,43 @@ mod tests {
                 role: crate::instance::Role::Console,
                 detail: text("d"),
             },
+            EventKind::SetSignal {
+                signal: text("s"),
+                level: crate::board::Level::Low,
+            },
+            EventKind::CaptureReady {},
+            EventKind::DisplaySignal {
+                state: SignalSeen::Locked,
+            },
+            EventKind::DeliveryReady {},
+            EventKind::UsbLoad {
+                result: UsbLoad::Complete,
+            },
+            EventKind::Attach {
+                confirmed: true,
+                starts: Some(1),
+                injector_ns: Some(1),
+            },
+            EventKind::Detach {
+                confirmed: true,
+                starts: Some(1),
+                injector_ns: Some(1),
+            },
+            EventKind::Inject {
+                step: 0,
+                action: KeyAction::Press,
+                page: Some(7),
+                usage: Some(4),
+                taken: Taken::Yes,
+                taken_at_ns: Some(1),
+                usb: Some(UsbState::Configured),
+                injector_ns: Some(1),
+            },
+            EventKind::AwaitRegion { step: 0 },
+            EventKind::LogRequest {
+                after_step: 0,
+                bytes_base64: Base64(b"x".to_vec()),
+            },
         ];
         let events: Vec<Event> = kinds
             .into_iter()
@@ -1582,6 +1653,27 @@ mod tests {
                 sha256: digest.clone(),
             }],
         }];
+        // The tables of a bench with every device, and of a plan with a
+        // picture.
+        let instance = Instance::parse(INSTANCE_2).unwrap();
+        let parameters = &mut receipt.inputs.instance.parameters;
+        let newer = instance.parameters().clone();
+        parameters.identity = newer.identity;
+        parameters.board_state = newer.board_state;
+        parameters.meters = newer.meters;
+        (parameters.capture, parameters.input) = (newer.capture, newer.input);
+        let devices = instance.devices();
+        receipt.bench.inventory_sha256 = devices.inventory_sha256.clone();
+        receipt.bench.devices = DeviceRecord::list(devices, |key| instance.bound_by(key));
+        let plan = crate::plan::RunPlan::parse(PLAN_2).unwrap();
+        receipt.inputs.pictures = vec![PictureRecord::new(&plan.pictures[0], vec![0])];
+        receipt.series = Some(Series {
+            id: text("s"),
+            index: 1,
+            count: None,
+            previous_sha256: Some(digest.clone()),
+            unrecorded: 0,
+        });
         let entry = &mut receipt.entries[0];
         (entry.reference, entry.payload.pin) = (Some(text("r")), Some(text("p")));
         entry.events = events.clone();
@@ -1589,7 +1681,54 @@ mod tests {
         let cold_boot = &mut entry.cold_boots[0];
         cold_boot.events = events;
         cold_boot.checks.push(check);
+        let frame = FrameSeen {
+            sequence: 1,
+            at_ns: 0,
+        };
+        cold_boot.display = Some(Display {
+            frames: 1,
+            lost: 0,
+            looks: vec![Look {
+                step: 0,
+                baseline: false,
+                first: frame,
+                last: frame,
+                frames: 1,
+                sha256: digest.clone(),
+                brightness: Some(crate::region::Brightness(vec![0])),
+                outliers: Some(0),
+                pixels_base64: Some(Base64(vec![0])),
+            }],
+        });
+        cold_boot.measurements = vec![Measurement {
+            meter: text("m"),
+            from_ns: None,
+            to_ns: None,
+            samples: 0,
+            lost: 0,
+            saturated: 0,
+            failure: Some(text("f")),
+            voltage: None,
+            current: None,
+            energy_micro: None,
+            file: Some(text("f")),
+            file_sha256: Some(digest.clone()),
+        }];
         let seen = &mut cold_boot.observations;
+        seen.steps[0].trace = Some(TraceSeen {
+            line: 0,
+            value: text("7"),
+        });
+        seen.steps[0].region = Some(RegionSeen {
+            method: crate::steps::Method::Pattern,
+            key_step: None,
+            expected: text("01"),
+            found: Some(text("01")),
+            outliers: None,
+            before: None,
+            matched: None,
+            latency: None,
+        });
         seen.markers.push(MarkerSeen {
             name: text("m"),
             line: 0,
@@ -1630,20 +1769,25 @@ mod tests {
         };
         seen.segments.push(segment);
         let mut found = BTreeMap::new();
-        walk(
-            &mut serde_json::to_value(&receipt).unwrap(),
-            "",
-            &mut |at, _| {
-                let steps = at.split('/').map(|step| {
-                    if step.parse::<usize>().is_ok() {
-                        "*"
-                    } else {
-                        step
-                    }
-                });
-                found.insert(steps.collect::<Vec<_>>().join("/"), kind(at));
-            },
-        );
+        let mut value = serde_json::to_value(&receipt).unwrap();
+        let fixed = fixed(&value);
+        walk(&mut value, "", &mut |at, _| {
+            let steps = at.split('/').map(|step| {
+                if step.parse::<usize>().is_ok() {
+                    "*"
+                } else {
+                    step
+                }
+            });
+            let steps = steps.collect::<Vec<_>>().join("/");
+            // Of the identity record, the value of one part alone is fixed.
+            let kind = kind(at, &fixed);
+            if kind != "fixed" || !steps.ends_with("/value") {
+                found.insert(steps, kind);
+            }
+        });
+        let values = fixed.iter().filter(|at| at.ends_with("/value"));
+        assert_eq!(values.count(), 1);
         let events = |at: &str| {
             [
                 ("event", "plain"),
@@ -1655,6 +1799,13 @@ mod tests {
                 ("generation", "plain"),
                 ("role", "plain"),
                 ("detail", "plain"),
+                ("signal", "plain"),
+                ("level", "plain"),
+                ("state", "plain"),
+                ("result", "plain"),
+                ("action", "plain"),
+                ("taken", "plain"),
+                ("usb", "plain"),
             ]
             .map(|(key, kind)| (format!("{at}/events/*/{key}"), kind))
         };
@@ -1672,9 +1823,16 @@ mod tests {
             ("/bench/hardware_revision/kind", "plain"),
             ("/bench/hardware_revision/value", "digest"),
             ("/bench/capabilities/names/*", "plain"),
+            ("/bench/inventory_sha256", "digest"),
             ("/bench/devices/*/role", "plain"),
+            ("/bench/devices/*/name", "plain"),
             ("/bench/devices/*/kind", "plain"),
             ("/bench/devices/*/model", "plain"),
+            ("/bench/devices/*/firmware/version", "plain"),
+            ("/bench/devices/*/firmware/sha256", "digest"),
+            ("/bench/devices/*/bound_by", "plain"),
+            ("/series/id", "plain"),
+            ("/series/previous_sha256", "digest"),
             ("/inputs/run_plan/sha256", "digest"),
             ("/inputs/run_plan/text", "text"),
             ("/inputs/board_description/id", "plain"),
@@ -1715,6 +1873,32 @@ mod tests {
                 "/inputs/instance/parameters/pins/*/files/*/sha256",
                 "digest",
             ),
+            ("/inputs/instance/parameters/board_state/*/signal", "plain"),
+            ("/inputs/instance/parameters/board_state/*/set_by", "plain"),
+            ("/inputs/instance/parameters/board_state/*/stated", "plain"),
+            ("/inputs/instance/parameters/meters/*/name", "plain"),
+            ("/inputs/instance/parameters/meters/*/device", "plain"),
+            ("/inputs/instance/parameters/meters/*/at", "plain"),
+            (
+                "/inputs/instance/parameters/meters/*/check_record_sha256",
+                "digest",
+            ),
+            ("/inputs/instance/parameters/capture/format", "plain"),
+            (
+                "/inputs/instance/parameters/capture/lossless_record_sha256",
+                "digest",
+            ),
+            (
+                "/inputs/instance/parameters/capture/latency_record_sha256",
+                "digest",
+            ),
+            (
+                "/inputs/instance/parameters/capture/no_signal/*/sha256",
+                "digest",
+            ),
+            ("/inputs/pictures/*/name", "plain"),
+            ("/inputs/pictures/*/sha256", "digest"),
+            ("/inputs/pictures/*/pixels_base64", "picture"),
             ("/reference", "plain"),
             ("/refusal/rule", "plain"),
             ("/refusal/subject", "plain"),
@@ -1730,6 +1914,22 @@ mod tests {
             ("/entries/*/verdict", "plain"),
             ("/entries/*/cold_boots/*/boot_method", "plain"),
             ("/entries/*/cold_boots/*/serial/bytes_base64", "console"),
+            ("/entries/*/cold_boots/*/display/looks/*/sha256", "digest"),
+            (
+                "/entries/*/cold_boots/*/display/looks/*/brightness",
+                "plain",
+            ),
+            (
+                "/entries/*/cold_boots/*/display/looks/*/pixels_base64",
+                "plain",
+            ),
+            ("/entries/*/cold_boots/*/measurements/*/meter", "plain"),
+            ("/entries/*/cold_boots/*/measurements/*/failure", "plain"),
+            ("/entries/*/cold_boots/*/measurements/*/file", "plain"),
+            (
+                "/entries/*/cold_boots/*/measurements/*/file_sha256",
+                "digest",
+            ),
             ("/entries/*/cold_boots/*/verdict", "plain"),
             ("/verdict", "plain"),
         ]
@@ -1755,6 +1955,10 @@ mod tests {
             ("values/*/values/*", "plain"),
             ("segments/*/name", "plain"),
             ("segments/*/sha256", "digest"),
+            ("steps/*/trace/value", "plain"),
+            ("steps/*/region/method", "plain"),
+            ("steps/*/region/expected", "fixed"),
+            ("steps/*/region/found", "plain"),
         ] {
             expected.insert(format!("{cold_boot}/observations/{at}"), kind);
         }

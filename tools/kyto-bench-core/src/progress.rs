@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::document::Version;
 use crate::observe::{MarkerSeen, StepSeen, TraceSeen};
 use crate::plan::{AfterFailedStep, Entry, Measure};
 use crate::power::{command, nanos};
@@ -34,13 +35,19 @@ pub type RegionOutcome<'a> = &'a dyn Fn(usize, u64) -> Option<Outcome>;
 /// The record of a cold boot so far, as the steps read it.
 #[derive(Clone, Copy)]
 pub struct Progress<'a> {
+    /// The version of the receipt whose rules hold.
+    pub version: Version,
     pub entry: &'a Entry,
     pub bytes: &'a [u8],
     pub lines: &'a [Span],
-    /// The marker lines, in order, and the end of the last complete line.
+    /// The marker lines, in order, the places among them of those of each
+    /// name, and the end of the last complete line.
     pub markers: &'a [MarkerSeen],
+    pub named: &'a BTreeMap<String, Vec<usize>>,
     pub complete: u64,
-    /// The response of each `send` step that has one.
+    /// The event of each `send` step that was sent, and its response if it has
+    /// one.
+    pub sends: &'a BTreeMap<usize, usize>,
     pub responses: &'a BTreeMap<usize, Span>,
     pub events: &'a [Event],
     pub region: RegionOutcome<'a>,
@@ -50,18 +57,23 @@ impl<'a> Progress<'a> {
     /// The events that `step` made, with their indexes: its send, its
     /// reports or its start.
     fn own(&self, step: usize) -> impl Iterator<Item = (usize, &'a Event)> + use<'a> {
+        let sent = self.sends.get(&step).copied();
         let events = self.events.iter().enumerate();
-        events.filter(move |(_, event)| match event.event {
-            EventKind::Send { step: own, .. }
-            | EventKind::Inject { step: own, .. }
-            | EventKind::AwaitRegion { step: own } => own == step,
+        events.filter(move |(index, event)| match event.event {
+            EventKind::Send { .. } => sent == Some(*index),
+            EventKind::Inject { step: own, .. } | EventKind::AwaitRegion { step: own } => {
+                own == step
+            }
             _ => false,
         })
     }
 
     /// The first event that `step` made, once it has started.
     fn first(&self, step: usize) -> Option<&'a Event> {
-        self.own(step).next().map(|(_, event)| event)
+        match self.entry.steps().get(step)?.send() {
+            Some(_) => self.events.get(*self.sends.get(&step)?),
+            None => self.own(step).next().map(|(_, event)| event),
+        }
     }
 
     /// What became of `step` by `now`; `None` while it is not known.
@@ -90,18 +102,11 @@ impl<'a> Progress<'a> {
         let last = reports
             .last()
             .filter(|_| reports.len() == inject.reports())?;
-        let taken = |event: &&Event| match event.event {
-            EventKind::Inject {
-                taken: Taken::Yes,
-                taken_at_ns,
-                ..
-            } => taken_at_ns,
-            _ => None,
-        };
         let over = last.at_ns.saturating_add(nanos(inject.taken_within_ms));
+        let taken = |report: &&Event| taken_in_time(report, inject).is_some();
         Some(Outcome {
-            at_ns: taken(last).unwrap_or(over),
-            failed: !reports.iter().all(|report| taken(report).is_some()),
+            at_ns: taken_in_time(last, inject).unwrap_or(over),
+            failed: !reports.iter().all(taken),
         })
     }
 
@@ -116,10 +121,7 @@ impl<'a> Progress<'a> {
     /// The line of the marker that `step` starts after, once it was read.
     pub fn trigger(&self, step: usize) -> Option<&'a MarkerSeen> {
         let after = self.entry.steps().get(step)?.after.as_ref()?;
-        let from = self.search_from(step)?;
-        let at = self.markers.partition_point(|marker| marker.line < from);
-        let mut markers = self.markers[at..].iter();
-        markers.find(|marker| &marker.name == after && marker.line < self.complete)
+        self.marker(after, self.search_from(step)?)
     }
 
     /// The offset from which on the line of the marker of `step` counts: the
@@ -159,6 +161,30 @@ impl<'a> Progress<'a> {
         };
         let waited = since.saturating_add(nanos(planned.wait_ms));
         Some(waited.max(line.unwrap_or(0)))
+    }
+
+    /// Whether `step` could start when `event`, its own, came. Version 1 goes
+    /// by the bytes received before it alone.
+    pub fn could_start(&self, step: usize, event: &Event) -> bool {
+        match self.version {
+            Version::V1 => self.starts(step, u64::MAX).is_some(),
+            Version::V2 => {
+                let mut line = self.trigger(step).into_iter();
+                let starts = self.starts(step, event.at_ns);
+                line.all(|marker| marker.line < event.received)
+                    && starts.is_some_and(|starts| starts <= event.at_ns)
+            }
+        }
+    }
+
+    /// The steps that started before they could, but for sends, which then
+    /// are none.
+    pub fn early(&self) -> BTreeSet<usize> {
+        let early = |step: &usize| {
+            let first = self.first(*step);
+            first.is_some_and(|event| !self.could_start(*step, event))
+        };
+        (0..self.entry.steps().len()).filter(early).collect()
     }
 
     /// The steps that did something in a cold boot that ended at `end`, and
@@ -247,9 +273,10 @@ impl<'a> Progress<'a> {
     /// The first complete line of the marker `name` that starts at `from` or
     /// after.
     fn marker(&self, name: &str, from: u64) -> Option<&'a MarkerSeen> {
-        let at = self.markers.partition_point(|marker| marker.line < from);
-        let mut markers = self.markers[at..].iter();
-        markers.find(|marker| marker.name == name && marker.line < self.complete)
+        let named = self.named.get(name)?;
+        let at = named.partition_point(|at| self.markers[*at].line < from);
+        let marker = &self.markers[*named.get(at)?];
+        (marker.line < self.complete).then_some(marker)
     }
 
     /// The start and the end of the stretch of the supply that `measure`
@@ -297,6 +324,21 @@ impl<'a> Progress<'a> {
         };
         (outcome.at_ns <= now).then_some(outcome)
     }
+}
+
+/// When the board took the report of `event`, which `inject` sent, if it did
+/// in time.
+pub(crate) fn taken_in_time(event: &Event, inject: &InjectStep) -> Option<u64> {
+    let EventKind::Inject {
+        taken: Taken::Yes,
+        taken_at_ns,
+        ..
+    } = event.event
+    else {
+        return None;
+    };
+    let over = event.at_ns.saturating_add(nanos(inject.taken_within_ms));
+    taken_at_ns.filter(|at| (event.at_ns..=over).contains(at))
 }
 
 /// The steps of `entry` after which a run asks for the record that the

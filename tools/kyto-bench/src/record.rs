@@ -186,8 +186,8 @@ impl<'a> Capture<'a> {
             bytes_base64: Base64(bytes.to_vec()),
         };
         let received = self.received();
-        add(&mut self.events, at, received, send);
-        self.matcher.sent(step, at.0);
+        let event = add(&mut self.events, at, received, send);
+        self.matcher.sent(step, event, at.0);
         Ok(())
     }
 

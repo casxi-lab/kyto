@@ -172,8 +172,10 @@ pub struct Matcher<'a> {
     complete: u64,
     /// Whether the last boot mode line was of the network mode.
     network: bool,
-    /// The offset after each line in `seen.markers`.
+    /// The offset after each line in `seen.markers`, and the places there of
+    /// the lines of each name.
     marker_ends: Vec<u64>,
+    named: BTreeMap<String, Vec<usize>>,
     /// Whether the marker that ends the cold boot has appeared.
     end_seen: bool,
     /// Each value of `seen.identity` and `seen.values`, by field.
@@ -181,7 +183,8 @@ pub struct Matcher<'a> {
     /// The send that waits for its response: its step, the bytes received
     /// before it and the time until which a line can answer it.
     waiting: Option<(usize, u64, u64)>,
-    /// The responses so far, by their steps.
+    /// The index of the event that sent each step so far, and its response.
+    sends: BTreeMap<usize, usize>,
     responses: BTreeMap<usize, Span>,
     seen: Observations,
 }
@@ -208,9 +211,11 @@ impl<'a> Matcher<'a> {
             complete: 0,
             network: false,
             marker_ends: Vec::new(),
+            named: BTreeMap::new(),
             end_seen: false,
             known: BTreeSet::new(),
             waiting: None,
+            sends: BTreeMap::new(),
             responses: BTreeMap::new(),
             seen: Observations::default(),
         }
@@ -229,11 +234,14 @@ impl<'a> Matcher<'a> {
         self.splitter = splitter;
     }
 
-    /// Records that the bytes of `step` were sent at `at_ns`, after the bytes
-    /// received so far: the first line that starts from there on and matches
-    /// answers it, in a receipt of version 2 only within its timeout.
-    pub fn sent(&mut self, step: usize, at_ns: u64) {
-        if let Some(send) = self.entry.steps().get(step).and_then(|step| step.send()) {
+    /// Records that the event `event` sent the bytes of `step`, which could
+    /// start, at `at_ns`, after the bytes received so far: the first line that
+    /// starts from there on and matches answers it, in a receipt of version 2
+    /// only within its timeout. A step is sent once.
+    pub fn sent(&mut self, step: usize, event: usize, at_ns: u64) {
+        let send = self.entry.steps().get(step).and_then(|step| step.send());
+        if let Some(send) = send.filter(|_| !self.sends.contains_key(&step)) {
+            self.sends.insert(step, event);
             let until = match self.version {
                 Version::V1 => u64::MAX,
                 Version::V2 => at_ns.saturating_add(nanos(send.timeout_ms)),
@@ -246,11 +254,14 @@ impl<'a> Matcher<'a> {
     /// what became of its `expect_region` steps.
     pub fn progress<'b>(&'b self, events: &'b [Event], region: RegionOutcome<'b>) -> Progress<'b> {
         Progress {
+            version: self.version,
             entry: self.entry,
             bytes: &self.bytes,
             lines: &self.lines,
             markers: &self.seen.markers,
+            named: &self.named,
             complete: self.complete,
+            sends: &self.sends,
             responses: &self.responses,
             events,
             region,
@@ -332,6 +343,8 @@ impl<'a> Matcher<'a> {
         for name in names {
             self.end_seen |= matches!(&entry.end, End::Marker(end) if end.marker == name);
             let at_ns = line.at_ns;
+            let named = self.named.entry(name.clone()).or_default();
+            named.push(seen.markers.len());
             seen.markers.push(MarkerSeen {
                 name,
                 line: offset,
@@ -570,29 +583,45 @@ impl<'a> ColdBootInputs<'a> {
 /// so each comes exactly where it was sent. Fails when the index does not
 /// describe the transcript.
 pub fn observe(inputs: &ColdBootInputs<'_>) -> Result<Observations, IndexError> {
+    judged(inputs).map(|(seen, _)| seen)
+}
+
+/// The same, and the steps that started before they could, as
+/// [`Progress::early`] gives them.
+pub(crate) fn judged(
+    inputs: &ColdBootInputs<'_>,
+) -> Result<(Observations, BTreeSet<usize>), IndexError> {
     let (tftp, payload) = (&inputs.parameters.tftp, inputs.payload);
     let mut matcher = Matcher::new(inputs.board, inputs.entry, tftp, payload);
     matcher.version = inputs.version;
-    let sends = inputs.events.iter().filter_map(|event| match event.event {
-        EventKind::Send { step, .. } => Some((step, event.at_ns, event.received)),
+    let events = inputs.events.iter().enumerate();
+    let sends = events.filter_map(|(index, event)| match event.event {
+        EventKind::Send { step, .. } => Some((step, index, event)),
         _ => None,
     });
     let mut sends = sends.peekable();
+    let shown = inputs.shown();
+    let region = |step, now| shown.outcome(step, now);
+    // A send that came before its step could start is as if it were not there.
+    let send = |matcher: &mut Matcher<'_>, (step, index, event): (usize, usize, &Event)| {
+        let progress = matcher.progress(inputs.events, &region);
+        if progress.could_start(step, event) {
+            matcher.sent(step, index, event.at_ns);
+        }
+    };
     for (at_ns, bytes) in lines::chunks(inputs.transcript, inputs.index)? {
-        while let Some((step, at_ns, _)) = sends.next_if(|send| send.2 <= matcher.received()) {
-            matcher.sent(step, at_ns);
+        while let Some(next) = sends.next_if(|(.., event)| event.received <= matcher.received()) {
+            send(&mut matcher, next);
         }
         matcher.push(at_ns, bytes);
     }
-    for (step, at_ns, _) in sends {
-        matcher.sent(step, at_ns);
-    }
-    let shown = inputs.shown();
-    let mut seen = matcher.finish(inputs.events, &|step, now| shown.outcome(step, now));
+    sends.for_each(|next| send(&mut matcher, next));
+    let early = matcher.progress(inputs.events, &region).early();
+    let mut seen = matcher.finish(inputs.events, &region);
     for step in &mut seen.steps {
         step.region = shown.region(step.step);
     }
-    Ok(seen)
+    Ok((seen, early))
 }
 
 #[cfg(test)]
@@ -722,7 +751,7 @@ mod tests {
             let starts = matcher.progress(&events, &|_, _| None).starts(step, at_ns);
             if starts.is_some_and(|starts| starts <= at_ns) {
                 events.push(sent(step, at_ns, matcher.received()));
-                matcher.sent(step, at_ns);
+                matcher.sent(step, events.len() - 1, at_ns);
                 let reply = answer
                     .get(step)
                     .map(|line| (at_ns + 2 * MS, format!("{line}\r\n").into_bytes()));
@@ -951,7 +980,7 @@ mod tests {
         // One that was sent is done at the line of its response, or fails
         // when its timeout is over.
         let events = [sent(0, 7 * MS, matcher.received())];
-        matcher.sent(0, 7 * MS);
+        matcher.sent(0, 0, 7 * MS);
         let outcome =
             |matcher: &Matcher<'_>, now| matcher.progress(&events, &nothing).outcome(0, now);
         assert_eq!(outcome(&matcher, 1007 * MS - 1), None);
@@ -968,7 +997,8 @@ mod tests {
         late.push(1007 * MS + 1, b"STATS seq=1\r\n");
         assert_eq!(late.finish(&events, &nothing).steps[0].response_line, None);
         first.version = Version::V1;
-        first.sent(0, 7 * MS);
+        first.sends.clear();
+        first.sent(0, 0, 7 * MS);
         first.push(1007 * MS + 1, b"STATS seq=1\r\n");
         assert!(
             first.finish(&events, &nothing).steps[0]

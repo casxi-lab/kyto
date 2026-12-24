@@ -1574,17 +1574,17 @@ can carry an earlier time than the send.
 ## Public versions
 
 A public version holds a receipt with the values that identify the board, the
-network or the bench, as its board description and instance configuration
-give them, replaced by `#`, byte for byte, and lists what was replaced, so
-that the record of a run can be published from a bench. The
-library makes it from the receipt, with the sensitive lines of the board
-description that the receipt records and of the description of the same `id`
-built into the tool, and the
+network or the bench, as its board description and instance configuration give
+them, replaced by `#`, byte for byte, and lists what was replaced, so that the
+record of a run can be published from a bench. The library makes it from the
+receipt, with the sensitive lines of the board description that the receipt
+records and of the description of the same `id` built into the tool, and the
 [values to hide](#values-to-hide) of the instance configuration, and gives it
 only when the [leak check](#the-leak-check) finds none of those values in it.
-It is written in the form of a receipt and
-[read as strictly](#reading-a-public-version). A public version is for
-reading: where bytes were replaced it no longer shows what the board sent,
+It is written in the form of a receipt and [read as
+strictly](#reading-a-public-version). This section describes version 1; the
+tool writes [version 2](#public-versions-of-version-2). A public version is
+for reading: where bytes were replaced it no longer shows what the board sent,
 and the receipt stays the record of the run.
 
 The sensitive lines of [the Raspberry Pi 5](#the-raspberry-pi-5) are forms
@@ -2326,6 +2326,10 @@ its release, unless the board took that report before.
 every step is done and the last copy of the
 [record](#the-record-of-the-system-under-test) is complete.
 
+A receipt can hold an event of a step that came before the step could start,
+though no run makes one. A `send` then counts as not sent, as in version 1,
+and an `inject` or `expect_region` step does not pass.
+
 **`send`** is the step of version 1, `{ after, send, expect, timeout_ms }`. A
 line that is complete only after its `timeout_ms` is not its response, also
 when the cold boot goes on.
@@ -2634,9 +2638,15 @@ when the region reads the same after it. The items are in the order of their
 steps, and for each step in that of their frames; those of a step can be
 earlier than its `await_region` event. A step with a key has looks once the
 report of the key was sent, also when the cold boot ended before the step
-started. `looks` has at most 65536 items, and their pixels at most 16 MiB, in
-a cold boot. A look that does not fit ends the cold boot and is not recorded,
-and its step has no match in it.
+started. A look at a frame that its step [does not look
+at](#steps-of-version-2), such as one after its time is over, is given back as
+recorded and counts for nothing. `looks` has at most 65536 items, and their
+pixels at most 16 MiB, in a cold boot. As its last look may have to hold them,
+a step counts all the bytes of its region toward the 16 MiB, unless the region
+has more than 262144 pixels, from the time it begins to look until it is done,
+and then those that it holds. A look, or a step that begins to look, that does
+not fit ends the cold boot: it is not recorded, and its step has no match in
+it.
 
 #### Steps in a receipt
 
@@ -2738,12 +2748,12 @@ role `input` and without a signal that the tool sets:
 | --- | --- | --- | --- | --- |
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
 | `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
-| `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` when the step's wait ended, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait, and the state when its key was sent counts for it. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault when the state was still `"unknown"` at the end of such a wait, whatever came later: until then the device gave no picture at all, not even one of its own |
+| `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went back, or on by over a second less than the clock of the bench |
+| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` when the step's wait ended, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait, and the state when its key was sent counts for it. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault without any `display_signal` event, and when the state was still `"unknown"` at the end of such a wait, whatever came later: until then the device gave no picture at all, not even one of its own |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
-| `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, could not tell, as after a bus reset, or did not have its keyboard connected |
-| `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
+| `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or did before it [could](#steps-of-version-2), or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, could not tell, as after a bus reset, or did not have its keyboard connected |
+| `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, or did before it [could](#steps-of-version-2), it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
 | `step.latency` | after the `step.region` of the step | the index of the step | fail, or fault | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not. It is a fault when `max_ns` is above the limit and `min_ns` is not, the numbers of `before` and `match` do not follow each other, and no `display_signal` event with `"lost"` is between them |
 | `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
 
@@ -2770,7 +2780,18 @@ Beyond the rules of version 1, reading a receipt of version 2 checks that
 - `measurements` has the items of `measure` in order, with `null` exactly
   where [this section](#measurements-in-a-receipt) says so. It opens no file
   of samples;
-- every index names a step or an event of the kind that it must.
+- every index names a step or an event of the kind that it must. The events of
+  the steps are in cold boots only, stand in the order of the steps, each once
+  and the press of a `"hold"` before its release, and their `received` never
+  goes back;
+- an `attach` or a `detach` has `starts` and `injector_ns` exactly when it is
+  `confirmed`, and a `device_error` of the role `input` follows a report whose
+  `taken` is `"unknown"`;
+- each look keeps the rules of [its keys](#the-display-in-a-receipt): only a
+  step with a key has a baseline, a look of one frame has that frame as its
+  first and its last, pixels that it holds read as it says, and it has no more
+  outliers than its region has pixels. `frames` counts at least the frames
+  that `looks` names. That a look holds pixels where it must is not checked.
 
 [Re-deriving](#re-deriving-verdicts) makes `observations`, the checks and the
 verdicts again, those of the new keys from the events, the console output,

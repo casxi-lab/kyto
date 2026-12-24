@@ -100,7 +100,7 @@ const SOURCES: [(&str, &str); 69] = sources![
 /// tests and of rule names. A change that adds or removes a requirement, a
 /// row or a rule changes these in the same change.
 const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 8), ("VERD", 14)];
-const REQUIREMENT_TEST_ROWS: usize = 158;
+const REQUIREMENT_TEST_ROWS: usize = 164;
 const RULE_ROWS: usize = 42;
 
 /// The constructors that name a rule as their first argument, called in

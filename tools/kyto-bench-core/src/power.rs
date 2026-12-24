@@ -250,7 +250,7 @@ pub fn input_checks(events: &[Event], injects: bool) -> Vec<Check> {
         let went = detach.at_ns.saturating_sub(attach.at_ns);
         let clocks = attach.injector_ns.zip(detach.injector_ns);
         let behind = clocks.is_some_and(|(from, to)| {
-            from.saturating_add(went) > to.saturating_add(FELL_BEHIND_NS)
+            to < from || from.saturating_add(went) > to.saturating_add(FELL_BEHIND_NS)
         });
         let mut starts = attach.starts.zip(detach.starts).into_iter();
         starts.any(|(from, to)| from != to) || behind

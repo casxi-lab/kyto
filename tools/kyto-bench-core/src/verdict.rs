@@ -3,6 +3,8 @@
 //! expects, and the verdicts of cold boots, entries and runs. A run and a
 //! reader of its receipt call the same functions on the same records.
 
+use std::collections::BTreeSet;
+
 use crate::board::{Board, BootMethod, DeliveryMethod};
 use crate::display::{Display, Shown};
 use crate::document::Version;
@@ -10,10 +12,11 @@ use crate::instance::{Parameters, PinnedFile};
 use crate::lines::{self, IndexError, Line};
 use crate::names::PayloadName;
 use crate::observe::{
-    ColdBootInputs, FirmwareSeen, MarkerSeen, Observations, ReadSeen, StepSeen, observe,
+    self, ColdBootInputs, FirmwareSeen, MarkerSeen, Observations, ReadSeen, StepSeen,
 };
 use crate::plan::{BOARD_MARKER, End, Entry, Picture};
 use crate::power::{self, Needs, nanos};
+use crate::progress::taken_in_time;
 use crate::receipt::{
     Check, Command, EndReason, EntryRecord, Event, EventKind, KeyAction, Outcome, PayloadFile,
     Receipt, Taken, Unmet, UsbLoad, UsbState, Verdict,
@@ -59,7 +62,8 @@ pub struct ColdBoot<'a> {
 /// `tftp.server`, `tftp.prefix`, `tftp.unplanned_file` and
 /// `identity.disagree`. Those before `boot.usb_load` are faults when they do
 /// not pass and the others failures, but for `display.no_signal`,
-/// `boot.usb_load`, `step.taken` and `step.region`, which can be either. Fails when the index does not describe the transcript.
+/// `boot.usb_load`, `step.taken`, `step.region` and `step.latency`, which can
+/// be either. Fails when the index does not describe the transcript.
 pub fn judge(c: &ColdBoot<'_>) -> Result<(Observations, Vec<Check>), IndexError> {
     let (board, entry, events) = (c.board, c.entry, c.events);
     let inputs = ColdBootInputs {
@@ -74,7 +78,7 @@ pub fn judge(c: &ColdBoot<'_>) -> Result<(Observations, Vec<Check>), IndexError>
         events,
         display: c.display,
     };
-    let seen = observe(&inputs)?;
+    let (seen, early) = observe::judged(&inputs)?;
     let lines = lines::split(lines::chunks(c.transcript, c.index)?);
     let (confirmation, needs) = (
         &c.parameters.confirmation,
@@ -85,6 +89,7 @@ pub fn judge(c: &ColdBoot<'_>) -> Result<(Observations, Vec<Check>), IndexError>
         c,
         shown: inputs.shown(),
         seen: &seen,
+        early: &early,
         lines: &lines,
         checks,
     };
@@ -121,6 +126,8 @@ struct Judging<'a> {
     c: &'a ColdBoot<'a>,
     shown: Shown<'a>,
     seen: &'a Observations,
+    /// The steps that started before they could.
+    early: &'a BTreeSet<usize>,
     lines: &'a [Line],
     checks: Vec<Check>,
 }
@@ -296,6 +303,8 @@ impl Judging<'_> {
         }
         for (number, step) in entry.steps().iter().enumerate() {
             let subject = number.to_string();
+            let early = self.early.contains(&number);
+            let early = || early.then(|| Unmet::failed("it started before it could"));
             let seen = self.seen.steps.iter().find(|seen| seen.step == number);
             match &step.action {
                 Action::Send(send) => {
@@ -303,10 +312,12 @@ impl Judging<'_> {
                     self.fail("step.response", &subject, failure);
                 }
                 Action::Inject(inject) => {
-                    self.either("step.taken", &subject, self.untaken(inject, seen));
+                    let unmet = self.untaken(inject, seen).or_else(early);
+                    self.either("step.taken", &subject, unmet);
                 }
                 Action::ExpectRegion(expect) => {
-                    self.either("step.region", &subject, shown.region_failure(number));
+                    let unmet = shown.region_failure(number).or_else(early);
+                    self.either("step.region", &subject, unmet);
                     if expect.max_latency_ns.is_some() {
                         self.either("step.latency", &subject, shown.latency_failure(number));
                     }
@@ -333,26 +344,32 @@ impl Judging<'_> {
     }
 
     /// Why the board did not take every report of `inject` in time, or `None`
-    /// when it did. It is a fault of the bench when the injector failed or was
-    /// not connected.
+    /// when it did. It is a fault of the bench when nothing tells whether it did
+    /// or the keyboard was not connected.
     fn untaken(&self, inject: &InjectStep, seen: Option<&StepSeen>) -> Option<Unmet> {
         let Some(seen) = seen else {
             return Some(Unmet::failed("it did not start"));
         };
-        let (mut fault, mut untaken) = (false, false);
-        for index in &seen.inject_events {
-            if let EventKind::Inject { taken, usb, .. } = &self.c.events[*index].event {
-                let apart = *usb == Some(UsbState::Detached);
-                fault |= *taken == Taken::Unknown || (*taken == Taken::No && apart);
-                untaken |= *taken != Taken::Yes;
-            }
+        let reports = seen.inject_events.iter();
+        let reports: Vec<_> = reports.map(|index| &self.c.events[*index]).collect();
+        let any = |is: fn(&Taken, &Option<UsbState>) -> bool| {
+            let mut reports = reports.iter();
+            reports.any(|report| match &report.event {
+                EventKind::Inject { taken, usb, .. } => is(taken, usb),
+                _ => false,
+            })
+        };
+        if any(|taken, _| *taken == Taken::Unknown) {
+            return Some(Unmet::faulted("nothing tells whether the board took it"));
         }
-        let unsent = seen.inject_events.len() < inject.reports();
-        match untaken {
-            _ if fault => Some(Unmet::faulted("the injector failed or was not connected")),
-            true => Some(Unmet::failed("the board did not take a report in time")),
-            false => unsent.then(|| Unmet::failed("a report was not sent")),
+        if any(|taken, usb| *taken == Taken::No && *usb == Some(UsbState::Detached)) {
+            return Some(Unmet::faulted("the keyboard was not connected"));
         }
+        let taken = |report: &&Event| taken_in_time(report, inject).is_some();
+        if !reports.iter().all(taken) {
+            return Some(Unmet::failed("the board did not take a report in time"));
+        }
+        (reports.len() < inject.reports()).then(|| Unmet::failed("a report was not sent"))
     }
 
     /// `system_log.incomplete`, for an entry that asks for the record that

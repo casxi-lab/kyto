@@ -644,7 +644,7 @@ fn online(rng: &mut Rng, context: &Context, chunks: Vec<(u64, Vec<u8>)>) -> Onli
             let send = steps[step].send().unwrap();
             let bytes_base64 = Base64(send.send.clone().into_bytes());
             events.push(event(at, received, EventKind::Send { step, bytes_base64 }));
-            matcher.sent(step, at);
+            matcher.sent(step, events.len() - 1, at);
             let expect = &send.expect;
             let answer = ANSWERS.iter().find(|line| expect.is_match(line.as_bytes()));
             if let Some(answer) = answer.filter(|_| rng.chance(80)) {

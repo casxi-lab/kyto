@@ -7,6 +7,7 @@
 //! The tool writes version 2 and reads version 1 too, whose receipts have
 //! none of the keys that [`crate::records`] lists.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use base64::Engine as _;
@@ -18,16 +19,18 @@ use serde_json::Value as Json;
 
 use crate::board::{Board, Level};
 use crate::digest::{Sha256, is_lower_hex};
-use crate::display::{Display, FrameSeen};
+use crate::display::{Display, FrameSeen, RegionSeen, region_of};
 use crate::document::{Header, Version, check};
 use crate::identity::{self, IdentityError, IdentityRecord, ReadMethod, UNKNOWN, Value};
 use crate::instance::{Parameters, Quantity, Role};
 use crate::lines;
 use crate::names::{GenerationName, PayloadName};
-use crate::observe::Observations;
+use crate::observe::{MarkerSeen, Observations};
 use crate::plan::{self, Entry, RunPlan};
-use crate::records::{self, Capabilities, DeviceRecord, Measurement, PictureRecord, Series};
-use crate::steps::{Comparison, Keys};
+use crate::records::{
+    self, Capabilities, DeviceRecord, DeviceRole, Measurement, PictureRecord, Series,
+};
+use crate::steps::{Comparison, Keys, key_of};
 
 /// The `format` of a receipt.
 pub const FORMAT: &str = "kyto-bench receipt";
@@ -716,12 +719,15 @@ impl Receipt {
     pub(crate) fn check_version_1(&self, board: &Board) -> Result<(), ReceiptError> {
         let identity = &self.inputs.instance.parameters.identity;
         let plan = plan::version_of(&self.inputs.run_plan.text);
+        let cold_boots = self.entries.iter().flat_map(|entry| &entry.cold_boots);
+        let mut steps = cold_boots.flat_map(|cold_boot| &cold_boot.observations.steps);
         check! {
             "/inputs/run_plan/text" => plan != Some(Version::V2), HOLDS_V1;
             "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
             "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
             "/start/events" => !self.start.events.iter().any(records::is_new), OLD_EVENTS;
             "/entries" => !self.events().any(records::is_new), OLD_EVENTS;
+            "/entries" => steps.all(|step| step.trigger_line.is_some()), "each step has its trigger line in version 1";
         }
         Ok(())
     }
@@ -831,15 +837,8 @@ impl Receipt {
                     received == serial.length || offsets.is_ok()
                 };
                 for (position, event) in cold_boot.events.iter().enumerate() {
-                    let send = matches!(
-                        event.event,
-                        EventKind::Send { .. }
-                            | EventKind::Inject { .. }
-                            | EventKind::AwaitRegion { .. }
-                            | EventKind::LogRequest { .. }
-                    );
                     check! {
-                        at(&format!("events/{position}/received")) => !send || between(event.received),
+                        at(&format!("events/{position}/received")) => !is_of_steps(event) || between(event.received),
                             BETWEEN_CHUNKS;
                     }
                 }
@@ -861,7 +860,7 @@ impl Receipt {
     /// Checks what only a receipt of version 2 has against `plan` and
     /// `board`: the series, the bench, the pictures of the plan and, in each
     /// cold boot, the boot method, the parts that the entry asks for, and
-    /// that every index names a step of its kind.
+    /// that every index names a step or an event of its kind.
     fn check_new(&self, plan: &RunPlan, board: &Board) -> Result<(), ReceiptError> {
         let (bench, inputs) = (&self.bench, &self.inputs);
         let parameters = &inputs.instance.parameters;
@@ -871,7 +870,24 @@ impl Receipt {
         plan.check_parameters(board, parameters, &capabilities.names)
             .map_err(fails("/inputs/run_plan/text"))?;
         let version = inputs.instance.format_version;
-        let old = |version: Version| version == Version::V1;
+        let old = |device: &DeviceRecord| {
+            Role::REQUIRED.map(DeviceRole::Role).contains(&device.role)
+                && device.firmware.is_none()
+                && device.bound_by.is_none()
+        };
+        let confirmed = |event: &Event| match event.event {
+            EventKind::Attach {
+                confirmed,
+                starts,
+                injector_ns,
+            }
+            | EventKind::Detach {
+                confirmed,
+                starts,
+                injector_ns,
+            } => starts.is_some() == confirmed && injector_ns.is_some() == confirmed,
+            _ => true,
+        };
         let failed = |event: &Event| match event.event {
             EventKind::DeviceError { role, .. } => Some(role),
             _ => None,
@@ -882,8 +898,13 @@ impl Receipt {
             "/inputs/instance/parameters" => version != 1 || (parameters.board_state.is_empty()
                 && parameters.meters.is_empty() && parameters.capture.is_none()
                 && parameters.input.is_none()), "a configuration of version 1 has none of the new tables";
-            "/inputs/instance/parameters/identity" => !old(board.version()) || old(parameters.identity.version()),
-                "a description of version 1 has no new identity field";
+            "/inputs/instance/parameters/identity" => version != 1 || parameters.identity.version() == Version::V1,
+                "a configuration of version 1 holds a record of version 1";
+            "/bench/devices" => version != 1 || (devices.iter().all(old) && bench.inventory_sha256.is_none()),
+                "a configuration of version 1 has none of the new roles and keys";
+            "/start/events" => !self.start.events.iter().any(is_of_steps), ONLY_IN_COLD_BOOTS;
+            "/entries" => !self.entries.iter().flat_map(|entry| &entry.events).any(is_of_steps), ONLY_IN_COLD_BOOTS;
+            "/entries" => self.events().all(confirmed), "an injector that confirmed gave its starts and its clock";
             "/entries" => self.events().filter_map(failed).all(|role| records::has_role(devices, role)),
                 "a device that failed is one of the bench";
             "/inputs/pictures" => inputs.pictures.len() == plan.pictures.len()
@@ -893,7 +914,8 @@ impl Receipt {
         for (index, (entry, planned)) in self.entries.iter().zip(&plan.entries).enumerate() {
             for (number, cold_boot) in entry.cold_boots.iter().enumerate() {
                 let at = |key: &str| format!("/entries/{index}/cold_boots/{number}/{key}");
-                let logs = &cold_boot.observations.system_logs;
+                let (seen, events) = (&cold_boot.observations, &cold_boot.events);
+                let logs = &seen.system_logs;
                 let shows = planned
                     .steps()
                     .iter()
@@ -905,7 +927,15 @@ impl Receipt {
                         "one for each item of measure";
                     at("observations/system_logs") => logs.is_some() == planned.system_log.is_some(),
                         "there exactly for an entry with system_log";
+                    at("observations") => names_its_events(seen, planned, events),
+                        "every index names a step or an event of its kind";
                 }
+                // Only complete lines start and end a stretch.
+                let bytes = &cold_boot.serial.bytes_base64.0;
+                let last = bytes.iter().rposition(|byte| *byte == b'\n');
+                let complete =
+                    |marker: &MarkerSeen| last.is_some_and(|last| marker.line <= last as u64);
+                let markers = &seen.markers[..seen.markers.partition_point(complete)];
                 for (item, (seen, planned)) in cold_boot
                     .measurements
                     .iter()
@@ -917,21 +947,98 @@ impl Receipt {
                         .iter()
                         .find(|meter| meter.name == planned.meter);
                     let file = records::samples_file(index, number, item);
-                    seen.check(&at(&format!("measurements/{item}")), planned, meter, &file)?;
+                    let bounds = records::stretch(planned, events, markers);
+                    let at = at(&format!("measurements/{item}"));
+                    seen.check(&at, planned, meter, bounds, &file)?;
                 }
-                for (position, event) in cold_boot.events.iter().enumerate() {
+                let mut last = None;
+                for (position, event) in events.iter().enumerate() {
+                    let place = place(planned, event).map(|place| (place, event.received));
+                    let follows = |(before, received): ((usize, u8), u64)| {
+                        place.is_none_or(|(place, now)| place > before && now >= received)
+                    };
+                    let unknown = matches!(
+                        event.event,
+                        EventKind::Inject {
+                            taken: Taken::Unknown,
+                            ..
+                        }
+                    );
+                    let mut later = events[position..].iter();
                     check! {
                         at(&format!("events/{position}")) => is_of_step(planned, event),
                             "an event names a step of its kind and what that step does";
+                        at(&format!("events/{position}")) => last.is_none_or(follows),
+                            "the events of the steps stand in their order, each once";
+                        at(&format!("events/{position}")) => !unknown || later.any(|event| failed(event) == Some(Role::Input)),
+                            "a report of which nothing is known comes before the failure of the injector";
                     }
+                    last = place.or(last);
                 }
                 if let Some(display) = &cold_boot.display {
-                    check_display(&at("display"), display, planned)?;
+                    let rgb = parameters
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.format.is_rgb());
+                    check_display(&at("display"), display, planned, &inputs.pictures, rgb)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Whether `event` is of a step.
+fn is_of_steps(event: &Event) -> bool {
+    matches!(
+        event.event,
+        EventKind::Send { .. }
+            | EventKind::Inject { .. }
+            | EventKind::AwaitRegion { .. }
+            | EventKind::LogRequest { .. }
+    )
+}
+
+/// The step that `event` is of and its place there: what the step does first,
+/// the release of a hold, or the request for the record after it.
+fn place(entry: &Entry, event: &Event) -> Option<(usize, u8)> {
+    match event.event {
+        EventKind::Send { step, .. } | EventKind::AwaitRegion { step } => Some((step, 0)),
+        EventKind::Inject { step, action, .. } => {
+            let inject = entry.steps().get(step).and_then(|step| step.inject());
+            let hold = inject.is_some_and(|inject| matches!(inject.keys, Keys::Hold { .. }));
+            Some((step, u8::from(hold && action == KeyAction::Release)))
+        }
+        EventKind::LogRequest { after_step, .. } => Some((after_step, 2)),
+        _ => None,
+    }
+}
+
+/// Whether every index in `seen`, of a cold boot of `entry` with `events`,
+/// names a step of the entry or an event of its kind.
+fn names_its_events(seen: &Observations, entry: &Entry, events: &[Event]) -> bool {
+    let steps = entry.steps();
+    let own = |index: &usize, step: usize| {
+        let place = events.get(*index).and_then(|event| place(entry, event));
+        place.is_some_and(|(own, place)| own == step && place < 2)
+    };
+    let mut logs = seen.system_logs.iter().flatten();
+    let is_request = |index: usize| {
+        let event = events.get(index).map(|event| &event.event);
+        matches!(event, Some(EventKind::LogRequest { .. }))
+    };
+    seen.steps.iter().all(|seen| {
+        let key = |region: &RegionSeen| region.key_step == key_of(steps, seen.step);
+        steps.get(seen.step).is_some_and(|step| {
+            seen.send_event
+                .is_none_or(|index| step.send().is_some() && own(&index, seen.step))
+                && seen
+                    .inject_events
+                    .iter()
+                    .all(|index| step.inject().is_some() && own(index, seen.step))
+                && seen.region.as_ref().is_none_or(key)
+        })
+    }) && logs.all(|log| is_request(log.request_event))
 }
 
 /// Whether `event` names a step of `entry` that it can be of.
@@ -974,9 +1081,18 @@ fn is_of_step(entry: &Entry, event: &Event) -> bool {
 }
 
 /// Checks that the looks of `display` are those of `expect_region` steps of
-/// `entry`, in their order, with the frames of each step in theirs.
-fn check_display(at: &str, display: &Display, entry: &Entry) -> Result<(), ReceiptError> {
+/// `entry`, in their order, with the frames of each step in theirs, and that
+/// pixels, three bytes each when the frames are `rgb`, read as their look says
+/// beside the picture of `pictures`.
+fn check_display(
+    at: &str,
+    display: &Display,
+    entry: &Entry,
+    pictures: &[PictureRecord],
+    rgb: bool,
+) -> Result<(), ReceiptError> {
     let steps = entry.steps();
+    let mut frames = BTreeSet::new();
     let mut last: Option<(usize, FrameSeen)> = None;
     for (index, look) in display.looks.iter().enumerate() {
         let at = format!("{at}/looks/{index}");
@@ -990,7 +1106,25 @@ fn check_display(at: &str, display: &Display, entry: &Entry) -> Result<(), Recei
             .brightness
             .as_ref()
             .map(|brightness| brightness.0.len() as u32);
-        let pixels = look.pixels_base64.as_ref();
+        let region = expect.and_then(|expect| region_of(entry, expect));
+        let pixels = region.map_or(0, |region| {
+            u64::from(region.width) * u64::from(region.height)
+        });
+        // What the pixels that it holds read, when it holds as many as it must.
+        let read = |bytes: &Base64| {
+            let (expect, region) = expect.zip(region)?;
+            let picture = pictures
+                .iter()
+                .find(|picture| expect.comparison.picture() == Some(&picture.name[..]));
+            let picture = picture.map(|picture| &picture.pixels_base64.0[..]);
+            let whole = bytes.0.len() as u64 == pixels * if rgb { 3 } else { 1 };
+            whole.then(|| {
+                expect
+                    .comparison
+                    .read(&bytes.0, region.width, region.height, picture)
+            })
+        };
+        frames.extend([look.first.sequence, look.last.sequence]);
         let after = match last {
             Some((step, _)) if step < look.step => true,
             Some((step, frame)) => {
@@ -1010,11 +1144,15 @@ fn check_display(at: &str, display: &Display, entry: &Entry) -> Result<(), Recei
             &at => expect.is_some(), "a look is of an expect_region step";
             &at => after, "the looks stand in the order of their steps and frames, a baseline first";
             &at => look.first.sequence <= look.last.sequence && look.first.at_ns <= look.last.at_ns
-                && (1..=numbers).contains(&look.frames), "a stretch of at least one frame";
-            &at => !look.baseline || look.frames == 1, "a baseline is one frame";
+                && (1..=numbers).contains(&look.frames) && (look.frames == 1) == (look.first == look.last),
+                "a stretch of at least one frame";
+            &at => !look.baseline || (look.frames == 1 && key_of(steps, look.step).is_some()),
+                "a baseline is one frame, of a step with a key";
             &at => cells == pattern, "brightness is given for the cells of a pattern";
             &at => look.outliers.is_some() == tolerance, "outliers are given for a tolerance";
-            &at => pixels.is_none_or(|pixels| look.sha256.matches(&pixels.0)), DIGEST;
+            &at => look.outliers <= Some(pixels), "at most every pixel is an outlier";
+            &at => look.pixels_base64.as_ref().is_none_or(|bytes| read(bytes) == Some(look.reading())),
+                "the pixels read as the look says";
         }
         last = Some((look.step, look.last));
     }
@@ -1024,6 +1162,7 @@ fn check_display(at: &str, display: &Display, entry: &Entry) -> Result<(), Recei
         .filter_map(|look| look.pixels_base64.as_ref());
     check! {
         at => display.looks.len() <= crate::display::MAX_LOOKS, "at most 65536 looks";
+        at => frames.len() as u64 <= display.frames, "at least the frames that the steps looked at";
         at => bytes.map(|bytes| bytes.0.len()).sum::<usize>() <= crate::display::MAX_LOOK_BYTES,
             "the pixels of the looks have at most 16 MiB";
     }
@@ -1109,6 +1248,7 @@ pub(crate) fn decoded(at: &str, text: &str) -> Option<Vec<u8>> {
 const DIGEST: &str = "the SHA-256 of the recorded text";
 const HOLDS_V1: &str = "a receipt of version 1 holds documents of version 1 only";
 const OLD_EVENTS: &str = "version 1 has no such event, device role or reason";
+const ONLY_IN_COLD_BOOTS: &str = "only a cold boot has events of a step";
 const NOT_RUN: &str = "only an entry is NOT RUN";
 const BETWEEN_CHUNKS: &str = "it comes between two chunks: at the offset of a chunk or the length";
 
@@ -1381,8 +1521,8 @@ steps = [{ after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 
             }
         }
         // A second send of the cold boot inside a chunk is refused too, and
-        // read at the end of the output.
-        let mut receipt = example();
+        // read at the end of the output, in version 1 alone.
+        let mut receipt = first(example());
         let events = &mut receipt.entries[0].cold_boots[0].events;
         let mut second = events[3].clone();
         (second.at_ns, second.received) = (7_650_000_000, 50);
@@ -1391,6 +1531,9 @@ steps = [{ after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 
         assert_eq!(invalid_at(&receipt), second_at);
         receipt.entries[0].cold_boots[0].events[4].received = 61;
         assert!(Receipt::parse(receipt.render().as_bytes()).is_ok());
+        let mut newer = example();
+        newer.entries[0].cold_boots[0].events = receipt.entries[0].cold_boots[0].events.clone();
+        assert_eq!(invalid_at(&newer), "/entries/0/cold_boots/0/events/4");
         // Another event inside a chunk is read.
         let mut receipt = example();
         receipt.entries[0].cold_boots[0].events[4].received = 50;
@@ -1607,6 +1750,59 @@ steps = [{ after = "ready", send = "?\r", expect = '^STATS seq=1', timeout_ms = 
             let mut newer = receipt.clone();
             newer.entries[0].cold_boots[0].events[4].event = event;
             assert_eq!(invalid_at(&newer), "/entries");
+        }
+        // Each of its steps waits for a line.
+        let mut newer = receipt;
+        newer.entries[0].cold_boots[0].observations.steps[0].trigger_line = None;
+        assert_eq!(invalid_at(&newer), "/entries");
+    }
+
+    /// The version of an instance configuration, not that of the description
+    /// of its board, says which identity record and which devices it holds.
+    #[test]
+    fn a_configuration_of_version_1_has_no_part_of_version_2() {
+        let text = instance_text().replace("format_version = 1", "format_version = 2");
+        let instance = Instance::parse(&text).unwrap();
+        let mut receipt = example();
+        receipt.inputs.instance = InstanceRecord {
+            format_version: 2,
+            sha256: Sha256::of(text.as_bytes()),
+            parameters: instance.parameters().clone(),
+        };
+        let identity = &receipt.inputs.instance.parameters.identity;
+        assert_eq!(identity.version(), Version::V2);
+        assert_eq!(
+            Receipt::parse(receipt.render().as_bytes()),
+            Ok(receipt.clone())
+        );
+        receipt.inputs.instance.format_version = 1;
+        let at = "/inputs/instance/parameters/identity";
+        assert_eq!(invalid_at(&receipt), at);
+
+        type Edit = fn(&mut Bench);
+        let edits: [Edit; 4] = [
+            |bench| bench.inventory_sha256 = Some(Sha256::of(b"")),
+            |bench| bench.devices[0].bound_by = Some(records::BoundBy::UsbSerial),
+            |bench| {
+                let version = "1".into();
+                let sha256 = None;
+                bench.devices[0].firmware = Some(crate::instance::Firmware { version, sha256 })
+            },
+            |bench| {
+                let role = DeviceRole::Role(Role::UsbLoader);
+                let loader = DeviceRecord {
+                    role,
+                    ..bench.devices[0].clone()
+                };
+                bench.devices.push(loader)
+            },
+        ];
+        for (number, edit) in edits.iter().enumerate() {
+            let mut receipt = example();
+            edit(&mut receipt.bench);
+            assert_eq!(invalid_at(&receipt), "/bench/devices", "edit {number}");
+            receipt.inputs.instance.format_version = 2;
+            assert!(Receipt::parse(receipt.render().as_bytes()).is_ok());
         }
     }
 

@@ -1,0 +1,667 @@
+# The reference environment of measurements: the image, the packages added to
+# it, and every file that a disk gets. This file is the only definition of the
+# environment. A change of anything it holds, but comments and addresses, gives
+# the environment a new version, and a measurement names the version it used.
+#
+# The digest of the image was computed from the whole downloaded file and is the
+# one its publisher gives. The packages were compared with the signed indexes of
+# their archives. An address says where a file came from; the archive of
+# Raspberry Pi drops old versions, so the packages are kept as files and are
+# installed from them.
+format = 1
+version = 1
+
+[image]
+file = "2026-12-22-raspios-trixie-arm64-lite.img.xz"
+url = "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-22/2026-12-22-raspios-trixie-arm64-lite.img.xz"
+size = 558893912
+sha256 = "3b8aa46f9bbac4bbcf38aeda827e2856c610b293deb283e71a9ed07bcaf592dc"
+kernel = "6.18.65+rpt-rpi-2712"
+# The names at the top of the boot partition. A disk holds these, the directory
+# `reference-environment` and nothing else.
+boot_names = [
+    "LICENCE.broadcom",
+    "bcm2710-rpi-2-b.dtb",
+    "bcm2710-rpi-3-b-plus.dtb",
+    "bcm2710-rpi-3-b.dtb",
+    "bcm2710-rpi-cm0.dtb",
+    "bcm2710-rpi-cm3.dtb",
+    "bcm2710-rpi-zero-2-w.dtb",
+    "bcm2710-rpi-zero-2.dtb",
+    "bcm2711-rpi-4-a.dtb",
+    "bcm2711-rpi-4-b.dtb",
+    "bcm2711-rpi-400.dtb",
+    "bcm2711-rpi-cm4-io.dtb",
+    "bcm2711-rpi-cm4.dtb",
+    "bcm2711-rpi-cm4s.dtb",
+    "bcm2711-rpi-zero-3-w.dtb",
+    "bcm2712-d-rpi-5-b.dtb",
+    "bcm2712-rpi-5-b.dtb",
+    "bcm2712-rpi-500.dtb",
+    "bcm2712-rpi-cm5-cm4io.dtb",
+    "bcm2712-rpi-cm5-cm5io.dtb",
+    "bcm2712-rpi-cm5l-cm4io.dtb",
+    "bcm2712-rpi-cm5l-cm5io.dtb",
+    "bcm2712d0-rpi-5-b.dtb",
+    "bootcode.bin",
+    "cmdline.txt",
+    "config.txt",
+    "fixup.dat",
+    "fixup4.dat",
+    "fixup4cd.dat",
+    "fixup4db.dat",
+    "fixup4x.dat",
+    "fixup_cd.dat",
+    "fixup_db.dat",
+    "fixup_x.dat",
+    "initramfs8",
+    "initramfs_2712",
+    "issue.txt",
+    "kernel8.img",
+    "kernel_2712.img",
+    "meta-data",
+    "network-config",
+    "overlays",
+    "start.elf",
+    "start4.elf",
+    "start4cd.elf",
+    "start4db.elf",
+    "start4x.elf",
+    "start_cd.elf",
+    "start_db.elf",
+    "start_x.elf",
+    "user-data",
+]
+
+# The image unpacked, and its second partition, which holds the system. The
+# partition is read back from a disk before the first start.
+[image.unpacked]
+size = 3120562176
+sha256 = "eeb76a2bec3d755afe14cca833dded457e31dbdc5048bfbef50d8d855d7c5d86"
+
+[image.system_partition]
+size = 2575302656
+sha256 = "eb15dbd245dee42715715e5109113bdba048d339f0e7734f3fe6c5dda43b4792"
+
+# The files of the image that a BCM2712 board reads at a start. They stay as the
+# image has them.
+
+[[image_file]]
+file = "kernel_2712.img"
+sha256 = "cd596f5efe2841a135cd1b80beed88defee5345abe000873b7a0cc7cac9cd75f"
+
+[[image_file]]
+file = "initramfs_2712"
+sha256 = "9b0ed74e9eeff17772efeebf37bba47999fe5c361eb9ae249b7c81dd935382b8"
+
+[[image_file]]
+file = "bcm2712-rpi-5-b.dtb"
+sha256 = "19fdaa6f092b05b9678ef5e0368e2e6c8cc93f9592a4840f397c20acdb4836f2"
+
+[[image_file]]
+file = "bcm2712d0-rpi-5-b.dtb"
+sha256 = "20608209e629f6e15d96ced15f3a2f2a7fd13f1cdc71bfe2bef90746f9108609"
+
+[[image_file]]
+file = "bcm2712-d-rpi-5-b.dtb"
+sha256 = "50ae31f4c998d84367a61dc0aeabb3c1ad0a10a3b8734fb4cc8e8a066e47ae54"
+
+[[image_file]]
+file = "bcm2712-rpi-cm5-cm5io.dtb"
+sha256 = "2265720964c8368043d56b87faf103236de545b4b51faead3a56354306cac918"
+
+[[image_file]]
+file = "bcm2712-rpi-cm5l-cm5io.dtb"
+sha256 = "def9db33a590a6e69c7d0b480763fb95454d1c25ccf70c75e18fec8b3f0cc0b7"
+
+[[image_file]]
+file = "overlays/overlay_map.dtb"
+sha256 = "2d4617de880e377a6a63ee1a642ec69b22700ed1b74d0e89bc5e7653b333121a"
+
+[[image_file]]
+file = "overlays/vc4-kms-v3d-pi5.dtbo"
+sha256 = "10aed8569c51aeeffa7a09c51a45de8dd56c12d6b72f2b93e7f8d19594818e2d"
+
+[[image_file]]
+file = "overlays/dwc2.dtbo"
+sha256 = "3e6f8e33e5749bcb2a5c7808b48123e65e88fc465d64ec16b74d50ffe5037e34"
+
+[[image_file]]
+file = "overlays/nospi10.dtbo"
+sha256 = "ae1301db6abbebf0c484c53c15901355a927548bcac4621f043f0ae307026a83"
+
+[[image_file]]
+file = "meta-data"
+sha256 = "542f08037a09de6aa35e454c5f5f0dfad7d2a02866ea47a7a374ddf84a1aca30"
+
+[[image_file]]
+file = "network-config"
+sha256 = "b7c620dbe384df8eccdb831f78715f4219bbe3f876ba1df27550be6492dc03e7"
+
+# The files of `disk/` and where they go on the boot partition. A file without
+# `configurations` goes on every disk.
+
+[[disk_file]]
+source = "config-pi5.txt"
+target = "config.txt"
+configurations = ["pi5"]
+sha256 = "f38b1d4e05e03f4fb1fbe3e4b46fdddc06f138fbd61f555422ba2850679784a0"
+
+[[disk_file]]
+source = "config-cm5.txt"
+target = "config.txt"
+configurations = ["cm5"]
+sha256 = "170ac5a104d290fe44ca9d2876e97954156047438de06bd638a30c9cabafd195"
+
+[[disk_file]]
+source = "config-cm5-write-test.txt"
+target = "config.txt"
+configurations = ["cm5-write-test"]
+sha256 = "def90a707a11d618d6ee75843617795258420c6e299d809765377d7c20dc9a42"
+
+[[disk_file]]
+source = "cmdline.txt"
+target = "cmdline.txt"
+sha256 = "6d0ddfb8dd08de6195f58bce28cae0c95c6e754707cefe24d6761119511480df"
+
+[[disk_file]]
+source = "user-data"
+target = "user-data"
+sha256 = "ac67ce91f4ae499fb38111628c6ebf432cdca4af4ec9910547871695627a0464"
+
+[[disk_file]]
+source = "install.sh"
+target = "reference-environment/install.sh"
+sha256 = "96ed4ac581fd09aa76d0c7dc9771792f6c70b1609a9aded55b1571ef8f5de54b"
+
+[[disk_file]]
+source = "load.sh"
+target = "reference-environment/load.sh"
+sha256 = "b29b89767175b1915ab54d21fc3195924e37490497efa9514b9a1fcb82db1d91"
+
+[[disk_file]]
+source = "packages.sha256"
+target = "reference-environment/packages.sha256"
+sha256 = "da404d360d8c209d686836e79f1d91eda32895b6c889006129664c0bd12f0d98"
+
+# The packages, as files in `reference-environment/packages/` on the disk. The
+# tools are fio, mmc-utils, trace-cmd, stress-ng, iperf3, i2c-tools, evtest
+# and libdrm-tests; the others are what they need. None replaces a package of the
+# image.
+
+[[package]]
+name = "evtest"
+version = "1:1.35-1+b1"
+architecture = "arm64"
+file = "evtest_1.35-1+b1_arm64.deb"
+size = 15688
+sha256 = "7fee662f317a35b27325b7beaf7c3e82ddabf508b5ab49e39ee83a34343338c4"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/e/evtest/evtest_1.35-1+b1_arm64.deb"
+
+[[package]]
+name = "fio"
+version = "3.39-1"
+architecture = "arm64"
+file = "fio_3.39-1_arm64.deb"
+size = 550084
+sha256 = "91be263363f9d4f8196dc56855f504e65f8ee71256c7df1bff2118f546f348a6"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/f/fio/fio_3.39-1_arm64.deb"
+
+[[package]]
+name = "i2c-tools"
+version = "4.4-2"
+architecture = "arm64"
+file = "i2c-tools_4.4-2_arm64.deb"
+size = 78840
+sha256 = "3123635e7da9c00d96daa24be09fda90c2f8e571702e4b515a910ee27b43d062"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/i/i2c-tools/i2c-tools_4.4-2_arm64.deb"
+
+[[package]]
+name = "iperf3"
+version = "3.18-2+deb13u2"
+architecture = "arm64"
+file = "iperf3_3.18-2+deb13u2_arm64.deb"
+size = 37308
+sha256 = "6e0327c87c767f0936ae9aa5bceb4fed27c041f2218428bb2a5cbebf60009d2a"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/i/iperf3/iperf3_3.18-2+deb13u2_arm64.deb"
+
+[[package]]
+name = "libaio1t64"
+version = "0.3.113-8+b1"
+architecture = "arm64"
+file = "libaio1t64_0.3.113-8+b1_arm64.deb"
+size = 15040
+sha256 = "733b961bd2b6f1b644f14681ee57ce353e2854e21e49e445e3ae250e585c7301"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/liba/libaio/libaio1t64_0.3.113-8+b1_arm64.deb"
+
+[[package]]
+name = "libboost-iostreams1.83.0"
+version = "1.83.0-4.2"
+architecture = "arm64"
+file = "libboost-iostreams1.83.0_1.83.0-4.2_arm64.deb"
+size = 251516
+sha256 = "f0c60676f13a63aced5ecae1b5ec7b2a05a155e7c5b947f9b58d2645927e7d45"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/b/boost1.83/libboost-iostreams1.83.0_1.83.0-4.2_arm64.deb"
+
+[[package]]
+name = "libdaxctl1"
+version = "81-1"
+architecture = "arm64"
+file = "libdaxctl1_81-1_arm64.deb"
+size = 20580
+sha256 = "9973ae7ade146965a32d131646894d7cdd0eec36449bd18c01b4deb4f2d46afc"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/n/ndctl/libdaxctl1_81-1_arm64.deb"
+
+[[package]]
+name = "libdrm-amdgpu1"
+version = "2.4.134-3~bpo13+1+rpt1"
+architecture = "arm64"
+file = "libdrm-amdgpu1_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+size = 28320
+sha256 = "fc1193658b5457568f0310b73ef9490460219eac5e917e25a373ea486bea4c9c"
+url = "https://archive.raspberrypi.com/debian/pool/main/libd/libdrm/libdrm-amdgpu1_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+
+[[package]]
+name = "libdrm-etnaviv1"
+version = "2.4.134-3~bpo13+1+rpt1"
+architecture = "arm64"
+file = "libdrm-etnaviv1_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+size = 17664
+sha256 = "2a6a4ee7e8049ca0e7cd5fc5d7a1946ac3a0208e35859bc2361e043c2cf550ba"
+url = "https://archive.raspberrypi.com/debian/pool/main/libd/libdrm/libdrm-etnaviv1_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+
+[[package]]
+name = "libdrm-tegra0"
+version = "2.4.134-3~bpo13+1+rpt1"
+architecture = "arm64"
+file = "libdrm-tegra0_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+size = 14398
+sha256 = "526c90fe462a428733f3c779ec3d22872122451cad848a0c0d2a47da93a09a0c"
+url = "https://archive.raspberrypi.com/debian/pool/main/libd/libdrm/libdrm-tegra0_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+
+[[package]]
+name = "libdrm-tests"
+version = "2.4.134-3~bpo13+1+rpt1"
+architecture = "arm64"
+file = "libdrm-tests_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+size = 131398
+sha256 = "def5e8e92cd89967684d66aa83cd33d26e711efd6bde0863ec2f117dcd86655d"
+url = "https://archive.raspberrypi.com/debian/pool/main/libd/libdrm/libdrm-tests_2.4.134-3~bpo13+1+rpt1_arm64.deb"
+
+[[package]]
+name = "libegl-mesa0"
+version = "26.2.8-1~bpo13+0~rpt1"
+architecture = "arm64"
+file = "libegl-mesa0_26.2.8-1~bpo13+0~rpt1_arm64.deb"
+size = 164986
+sha256 = "fdbe9fd7a5b1d59d4d52acdb72f48ae55a7e6b4002151278029b55414d23696d"
+url = "https://archive.raspberrypi.com/debian/pool/main/m/mesa/libegl-mesa0_26.2.8-1~bpo13+0~rpt1_arm64.deb"
+
+[[package]]
+name = "libegl1"
+version = "1.7.0-1+b2"
+architecture = "arm64"
+file = "libegl1_1.7.0-1+b2_arm64.deb"
+size = 33952
+sha256 = "b663ad1777df7ed8e320f897bbf678c2baef67f5458fe4a43195ac9b444c7afb"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libg/libglvnd/libegl1_1.7.0-1+b2_arm64.deb"
+
+[[package]]
+name = "libgbm1"
+version = "26.2.8-1~bpo13+0~rpt1"
+architecture = "arm64"
+file = "libgbm1_26.2.8-1~bpo13+0~rpt1_arm64.deb"
+size = 65490
+sha256 = "c1899399640e7f91c64927fbefc9e5e865200e9d81de60506e21b07d3a3ebe59"
+url = "https://archive.raspberrypi.com/debian/pool/main/m/mesa/libgbm1_26.2.8-1~bpo13+0~rpt1_arm64.deb"
+
+[[package]]
+name = "libgfapi0"
+version = "11.1-6"
+architecture = "arm64"
+file = "libgfapi0_11.1-6_arm64.deb"
+size = 3235660
+sha256 = "97fba3199ba02dd977cc5d46d3eeed78d42cd39c754cdbe6c6941e6a1fbb02bb"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/g/glusterfs/libgfapi0_11.1-6_arm64.deb"
+
+[[package]]
+name = "libgfrpc0"
+version = "11.1-6"
+architecture = "arm64"
+file = "libgfrpc0_11.1-6_arm64.deb"
+size = 3203620
+sha256 = "6c29475522754ba486dc1f1eb3696dcfa89187df42da2bcb1684ce467727c499"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/g/glusterfs/libgfrpc0_11.1-6_arm64.deb"
+
+[[package]]
+name = "libgfxdr0"
+version = "11.1-6"
+architecture = "arm64"
+file = "libgfxdr0_11.1-6_arm64.deb"
+size = 3180568
+sha256 = "750b94db4e478b90409a856f9bfaf3d58216cd61eaeae99facd56ef17fd37305"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/g/glusterfs/libgfxdr0_11.1-6_arm64.deb"
+
+[[package]]
+name = "libgles2"
+version = "1.7.0-1+b2"
+architecture = "arm64"
+file = "libgles2_1.7.0-1+b2_arm64.deb"
+size = 18036
+sha256 = "c727fa1746ed3e343d1a2917932363d71e961eacca0443a1e2296587e03c47fb"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libg/libglvnd/libgles2_1.7.0-1+b2_arm64.deb"
+
+[[package]]
+name = "libglusterfs0"
+version = "11.1-6"
+architecture = "arm64"
+file = "libglusterfs0_11.1-6_arm64.deb"
+size = 3391388
+sha256 = "4cbe4cb7d7b6f9b5b3bc08a0f5b2cf8e04f00df2b757741c2d68c155fa6f9773"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/g/glusterfs/libglusterfs0_11.1-6_arm64.deb"
+
+[[package]]
+name = "libglvnd0"
+version = "1.7.0-1+b2"
+architecture = "arm64"
+file = "libglvnd0_1.7.0-1+b2_arm64.deb"
+size = 41588
+sha256 = "29ec7b8cf1c9a47055de643eb0a1921854e762b4789a7f3bc3b0dea498fd4da9"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libg/libglvnd/libglvnd0_1.7.0-1+b2_arm64.deb"
+
+[[package]]
+name = "libi2c0"
+version = "4.4-2"
+architecture = "arm64"
+file = "libi2c0_4.4-2_arm64.deb"
+size = 9736
+sha256 = "ba334060dff683136ec37249675fb9b8542dec645a008f24fbfccd920abe257a"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/i/i2c-tools/libi2c0_4.4-2_arm64.deb"
+
+[[package]]
+name = "libibverbs1"
+version = "56.1-1"
+architecture = "arm64"
+file = "libibverbs1_56.1-1_arm64.deb"
+size = 58884
+sha256 = "c3c57dcc2d4bf2ac2d73a4c93da3d0939198ad6f1de80f10b60b9042d33cbe54"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/r/rdma-core/libibverbs1_56.1-1_arm64.deb"
+
+[[package]]
+name = "libiperf0"
+version = "3.18-2+deb13u2"
+architecture = "arm64"
+file = "libiperf0_3.18-2+deb13u2_arm64.deb"
+size = 93880
+sha256 = "3df6de48e99337fdda473056c461a3f6699d604c1a97df4450f223668fdb56f3"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/i/iperf3/libiperf0_3.18-2+deb13u2_arm64.deb"
+
+[[package]]
+name = "libjudydebian1"
+version = "1.0.5-5.1+b1"
+architecture = "arm64"
+file = "libjudydebian1_1.0.5-5.1+b1_arm64.deb"
+size = 94972
+sha256 = "8f91a5c9bc92035b7dedcf83e29a239abcc0e3dfdd702a0c010fbc647cf2ab0d"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/j/judy/libjudydebian1_1.0.5-5.1+b1_arm64.deb"
+
+[[package]]
+name = "libllvm19"
+version = "1:19.1.7-3+b1"
+architecture = "arm64"
+file = "libllvm19_19.1.7-3+b1_arm64.deb"
+size = 23285344
+sha256 = "8a48e1a49f7fcc3be74e697767d72902f4b03041401d1529bcfad1849df39148"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/l/llvm-toolchain-19/libllvm19_19.1.7-3+b1_arm64.deb"
+
+[[package]]
+name = "libnbd0"
+version = "1.22.2-1+b1"
+architecture = "arm64"
+file = "libnbd0_1.22.2-1+b1_arm64.deb"
+size = 77632
+sha256 = "37573c6a0c8c64914c2db9ba6c5ef5a0dc04819a32dcc085bb00766341273d55"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libn/libnbd/libnbd0_1.22.2-1+b1_arm64.deb"
+
+[[package]]
+name = "libndctl6"
+version = "81-1"
+architecture = "arm64"
+file = "libndctl6_81-1_arm64.deb"
+size = 57872
+sha256 = "6a265b5b9a440ae5094d147acd1c47387736e24d16492d95b9d727727503c137"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/n/ndctl/libndctl6_81-1_arm64.deb"
+
+[[package]]
+name = "libnfs14"
+version = "5.0.2-1+deb13u1"
+architecture = "arm64"
+file = "libnfs14_5.0.2-1+deb13u1_arm64.deb"
+size = 102304
+sha256 = "4441a413d33b97ee1530030f088d1c07fb444491836c5900bc91e369e0a0b523"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libn/libnfs/libnfs14_5.0.2-1+deb13u1_arm64.deb"
+
+[[package]]
+name = "libpmem1"
+version = "1.13.1-1.1+b1"
+architecture = "arm64"
+file = "libpmem1_1.13.1-1.1+b1_arm64.deb"
+size = 47012
+sha256 = "6fb4d7569f301d279211f0bc53cda7c21324aec7f2b7e4c8ed30928bbeb88384"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/p/pmdk/libpmem1_1.13.1-1.1+b1_arm64.deb"
+
+[[package]]
+name = "librados2"
+version = "18.2.7+ds-1+deb13u1"
+architecture = "arm64"
+file = "librados2_18.2.7+ds-1+deb13u1_arm64.deb"
+size = 3162024
+sha256 = "f8b7c392ad1549942c75c93e42382243a3d967d39d642f9fc8a6cc28695a6319"
+url = "https://snapshot.debian.org/archive/debian-security/20261224T000000Z/pool/updates/main/c/ceph/librados2_18.2.7+ds-1+deb13u1_arm64.deb"
+
+[[package]]
+name = "librbd1"
+version = "18.2.7+ds-1+deb13u1"
+architecture = "arm64"
+file = "librbd1_18.2.7+ds-1+deb13u1_arm64.deb"
+size = 2221060
+sha256 = "22a826c5f2fa1fb11d6c01cb01bc841eaf08bb15aa4b911034ebb14d080a7bc9"
+url = "https://snapshot.debian.org/archive/debian-security/20261224T000000Z/pool/updates/main/c/ceph/librbd1_18.2.7+ds-1+deb13u1_arm64.deb"
+
+[[package]]
+name = "librdmacm1t64"
+version = "56.1-1"
+architecture = "arm64"
+file = "librdmacm1t64_56.1-1_arm64.deb"
+size = 67232
+sha256 = "5e60c3b1ae5f0ac3e68afcf1af6531bd8da6b255f6703de42af5a53f5c3153ad"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/r/rdma-core/librdmacm1t64_56.1-1_arm64.deb"
+
+[[package]]
+name = "libsctp1"
+version = "1.0.21+dfsg-1"
+architecture = "arm64"
+file = "libsctp1_1.0.21+dfsg-1_arm64.deb"
+size = 25816
+sha256 = "27aad7a493fe911a81b041aba3a3453ecf7d27fa8c0d080ee44b7349dd2e3944"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/l/lksctp-tools/libsctp1_1.0.21+dfsg-1_arm64.deb"
+
+[[package]]
+name = "libsensors-config"
+version = "1:3.6.2-2"
+architecture = "all"
+file = "libsensors-config_3.6.2-2_all.deb"
+size = 16236
+sha256 = "3056da80c7d963af795dab480ab6f6f4b154ad4ac39f522dc52d17c834fea253"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/l/lm-sensors/libsensors-config_3.6.2-2_all.deb"
+
+[[package]]
+name = "libsensors5"
+version = "1:3.6.2-2"
+architecture = "arm64"
+file = "libsensors5_3.6.2-2_arm64.deb"
+size = 36444
+sha256 = "7469f1ccce8afdba33d3b11847d0ecdf2221805a0694dee21ee4d622e8f72145"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/l/lm-sensors/libsensors5_3.6.2-2_arm64.deb"
+
+[[package]]
+name = "libtraceevent1-plugin"
+version = "1:1.8.4-2"
+architecture = "arm64"
+file = "libtraceevent1-plugin_1.8.4-2_arm64.deb"
+size = 20616
+sha256 = "0b3885b3ccbe0647658b1d00afbd4abcdbb8665e3d62d8308d1300b40e3786b7"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libt/libtraceevent/libtraceevent1-plugin_1.8.4-2_arm64.deb"
+
+[[package]]
+name = "libtraceevent1"
+version = "1:1.8.4-2"
+architecture = "arm64"
+file = "libtraceevent1_1.8.4-2_arm64.deb"
+size = 53260
+sha256 = "c279e50a3ddd096f7136bff9b7451b2705fcbfb351efc3730f222e37b199af97"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libt/libtraceevent/libtraceevent1_1.8.4-2_arm64.deb"
+
+[[package]]
+name = "libtracefs1"
+version = "1.8.1-1"
+architecture = "arm64"
+file = "libtracefs1_1.8.1-1_arm64.deb"
+size = 61028
+sha256 = "5f8c12e8034c86f1843d5b7cb16d5bb96c32b79262f3dd4a57c7ae3bb953046f"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libt/libtracefs/libtracefs1_1.8.1-1_arm64.deb"
+
+[[package]]
+name = "libwayland-client0"
+version = "1.24.0-2~bpo13+1~rpt1"
+architecture = "arm64"
+file = "libwayland-client0_1.24.0-2~bpo13+1~rpt1_arm64.deb"
+size = 33542
+sha256 = "6ba34ab53ddf12d8d959512a7bbf467cd8f5a2eb6d2ff02f665769c18a2dcc68"
+url = "https://archive.raspberrypi.com/debian/pool/main/w/wayland/libwayland-client0_1.24.0-2~bpo13+1~rpt1_arm64.deb"
+
+[[package]]
+name = "libwayland-server0"
+version = "1.24.0-2~bpo13+1~rpt1"
+architecture = "arm64"
+file = "libwayland-server0_1.24.0-2~bpo13+1~rpt1_arm64.deb"
+size = 42408
+sha256 = "05858aaf843a23ce4de7f2f5884a0689967ab2af23ed1ae9086a08977155845f"
+url = "https://archive.raspberrypi.com/debian/pool/main/w/wayland/libwayland-server0_1.24.0-2~bpo13+1~rpt1_arm64.deb"
+
+[[package]]
+name = "libx11-xcb1"
+version = "2:1.8.12-1"
+architecture = "arm64"
+file = "libx11-xcb1_1.8.12-1_arm64.deb"
+size = 247336
+sha256 = "1eafaa4295e129d6a81e742ab8da43194daa6b916199923c8cef8ad358985894"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libx11/libx11-xcb1_1.8.12-1_arm64.deb"
+
+[[package]]
+name = "libxcb-dri3-0"
+version = "1.17.0-2+b1"
+architecture = "arm64"
+file = "libxcb-dri3-0_1.17.0-2+b1_arm64.deb"
+size = 107068
+sha256 = "247bf758dd78d6c285fdd47942ddacf4a3189fd50de4f0891c9bd9aea12da3a1"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxcb/libxcb-dri3-0_1.17.0-2+b1_arm64.deb"
+
+[[package]]
+name = "libxcb-present0"
+version = "1.17.0-2+b1"
+architecture = "arm64"
+file = "libxcb-present0_1.17.0-2+b1_arm64.deb"
+size = 105784
+sha256 = "73521d715554a2230901d1d480465d6358b3083a5ce8801639595ffde6f31441"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxcb/libxcb-present0_1.17.0-2+b1_arm64.deb"
+
+[[package]]
+name = "libxcb-randr0"
+version = "1.17.0-2+b1"
+architecture = "arm64"
+file = "libxcb-randr0_1.17.0-2+b1_arm64.deb"
+size = 116736
+sha256 = "dbeb78d1d032959fe65548758ab12bfc6bb5919ec2984c3d871496b52aef929a"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxcb/libxcb-randr0_1.17.0-2+b1_arm64.deb"
+
+[[package]]
+name = "libxcb-shm0"
+version = "1.17.0-2+b1"
+architecture = "arm64"
+file = "libxcb-shm0_1.17.0-2+b1_arm64.deb"
+size = 105480
+sha256 = "e9e871dc5d2f9265eb5d3028f0d0545cb6f8b748a68997b4c43f5a9416c7ead7"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxcb/libxcb-shm0_1.17.0-2+b1_arm64.deb"
+
+[[package]]
+name = "libxcb-sync1"
+version = "1.17.0-2+b1"
+architecture = "arm64"
+file = "libxcb-sync1_1.17.0-2+b1_arm64.deb"
+size = 108792
+sha256 = "eb428ac77daac9e5eea8a4e9ba48d1d78cc8ca400e415c8e4628cc729c6f4749"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxcb/libxcb-sync1_1.17.0-2+b1_arm64.deb"
+
+[[package]]
+name = "libxcb-xfixes0"
+version = "1.17.0-2+b1"
+architecture = "arm64"
+file = "libxcb-xfixes0_1.17.0-2+b1_arm64.deb"
+size = 109644
+sha256 = "19cdb8502827bc010993e69eaba09c670024976f7edd35b2b504bd646b141b0a"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxcb/libxcb-xfixes0_1.17.0-2+b1_arm64.deb"
+
+[[package]]
+name = "libxshmfence1"
+version = "1.3.3-1"
+architecture = "arm64"
+file = "libxshmfence1_1.3.3-1_arm64.deb"
+size = 11104
+sha256 = "34b494c83cebcf138d1f87c2cbdd5ee8efe9da2befbd69c2a025b0e214c64d2d"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/libx/libxshmfence/libxshmfence1_1.3.3-1_arm64.deb"
+
+[[package]]
+name = "libz3-4"
+version = "4.13.3-1"
+architecture = "arm64"
+file = "libz3-4_4.13.3-1_arm64.deb"
+size = 7506868
+sha256 = "29a7b924a5a38c9ac4e2a64aa11586a9c54f26b579b18e4f75adf8f7c1106e45"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/z/z3/libz3-4_4.13.3-1_arm64.deb"
+
+[[package]]
+name = "mesa-libgallium"
+version = "26.2.8-1~bpo13+0~rpt1"
+architecture = "arm64"
+file = "mesa-libgallium_26.2.8-1~bpo13+0~rpt1_arm64.deb"
+size = 16675932
+sha256 = "e337b0a1435a20b5e79b0fc465f0723a22c53db368102ba886af9196a0198bbe"
+url = "https://archive.raspberrypi.com/debian/pool/main/m/mesa/mesa-libgallium_26.2.8-1~bpo13+0~rpt1_arm64.deb"
+
+[[package]]
+name = "mmc-utils"
+version = "0+git20240329.f757f413-1+b1"
+architecture = "arm64"
+file = "mmc-utils_0+git20240329.f757f413-1+b1_arm64.deb"
+size = 46012
+sha256 = "2f561546aaab8805f5140110c763f466ddf2ab04ca8289a5dcbba8db3efa3fd6"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/m/mmc-utils/mmc-utils_0+git20240329.f757f413-1+b1_arm64.deb"
+
+[[package]]
+name = "stress-ng"
+version = "0.19.02-1"
+architecture = "arm64"
+file = "stress-ng_0.19.02-1_arm64.deb"
+size = 2311124
+sha256 = "aad5a3735a07dcd2c9dfcb71af6fb48e8c0e0c1a428e8e0b3d4474df0898fabb"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/s/stress-ng/stress-ng_0.19.02-1_arm64.deb"
+
+[[package]]
+name = "trace-cmd"
+version = "3.3.1-1+b1"
+architecture = "arm64"
+file = "trace-cmd_3.3.1-1+b1_arm64.deb"
+size = 329060
+sha256 = "471fc88c0ea3c03308d9e89262e0a76164d0649c75032edfafc588c2f6c9d00c"
+url = "https://snapshot.debian.org/archive/debian/20261224T000000Z/pool/main/t/trace-cmd/trace-cmd_3.3.1-1+b1_arm64.deb"

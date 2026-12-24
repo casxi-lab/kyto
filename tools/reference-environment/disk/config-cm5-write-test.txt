@@ -1,0 +1,35 @@
+# Reference environment, configuration "cm5-write-test": the USB disk of a
+# Compute Module 5 for the sessions of the eMMC write test only. The disk goes
+# back to the configuration "cm5" after them.
+
+# Raspberry Pi OS sets these in the image; they are kept as they are.
+dtparam=audio=on
+camera_auto_detect=1
+display_auto_detect=1
+auto_initramfs=1
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+disable_fw_kms_setup=1
+arm_64bit=1
+disable_overscan=1
+arm_boost=1
+
+[cm4]
+otg_mode=1
+
+[cm5]
+dtoverlay=dwc2,dr_mode=host
+
+[pi5]
+dtoverlay=nospi10
+
+[all]
+
+# USB devices may draw the full current of the board's USB supply. This needs
+# a 5 V, 5 A supply and does not make a supply give more.
+usb_max_current_enable=1
+
+# The eMMC is on, without its command queue, and the controller looks for it
+# once instead of polling.
+dtparam=sd_cqe=0
+dtparam=sd_poll_once

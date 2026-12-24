@@ -228,6 +228,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kyto-reference-environment"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "kyto-self-test"
 version = "0.0.0"
 dependencies = [

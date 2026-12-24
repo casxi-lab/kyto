@@ -136,10 +136,11 @@ bench self-test: a small kernel for the Raspberry Pi 5, written from its
 instruction words, that answers lines on the debug UART, its `config.txt` and
 a run plan that boots it from the network and sends it a line. It has run on
 simulated devices and on a bench. A receipt is evidence only when a clean,
-known revision of the tool wrote it on real devices. Apart from the bench
-tool, the board
-descriptions, the formats of run plans and receipts and the bench self-test,
-none of the items above exists today. Until a power circuit exists, the
+known revision of the tool wrote it on real devices. The firmware in
+`firmware/` has one image, for the key injector of the bench, which so far only
+starts its chip and must not be written to a board yet. Apart from the bench
+tool, the board descriptions, the formats of run plans and receipts, the bench
+self-test and this image, none of the items above exists today. Until a power circuit exists, the
 development boards, a whole Raspberry Pi 5 board and a Compute Module 5 in its
 official IO board, run from a stable external supply.
 

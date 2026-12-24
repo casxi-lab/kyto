@@ -87,12 +87,14 @@
   an image names for it, each place with a `SAFETY` comment, and code that
   writes registers names the section of the datasheet or the line of the
   library that it relies on. The firmware, the checks and the bench tool never
-  write the one-time programmable memory of an RP2350. Do not write an image to
-  a board: only a person does that, with authorization, and only with an image
-  that CI built. No image may be written to a board yet. Before taking a file
+  write the one-time programmable memory of an RP2350. Before taking a file
   from another project, even only to read it, look up the license that its
   repository states; do not read sources under a license of the GPL family or
   without a stated license. The rules are in `CONTRIBUTING.md`.
+- **Do not write an image of the firmware to a board.** Only a person does that,
+  with authorization, and only with an image that CI built. At present nobody
+  does: no image may be written to a board yet, because the check for code that
+  writes the one-time programmable memory does not read the images.
 - Write all documentation and comments in English, from the point of view of
   a person who builds, checks or uses the device: what a part does, its
   limits, and commands that actually run. Write mathematics in LaTeX as

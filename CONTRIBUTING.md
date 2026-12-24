@@ -33,8 +33,9 @@ fails:
 
 1. `fmt`, in the `xtask`, `tools` and `firmware` workspaces in this order;
 2. `crates`: the packages that Cargo resolves for the firmware are those of
-   `firmware/allowed-crates.toml`, and no file of the firmware holds a word that
-   leads to the one-time programmable memory of the RP2350, as
+   `firmware/allowed-crates.toml`, which also lists the parts of Rust's own
+   library; the texts of their licenses are there; and no file of the firmware
+   holds a word that leads to the one-time programmable memory of the RP2350, as
    [Firmware](#firmware) describes;
 3. `clippy` with warnings as errors in the three workspaces and once more on
    each image for its chip, because on the host its program is empty; then
@@ -68,11 +69,12 @@ fails:
    their digests and the texts of the licenses to `artifacts/firmware/`, which
    Git ignores.
 
-The `docs`, `files`, `design-tools` and `workflows` steps, and the `crates` step
-for the words, read only files that Git tracks, so build output and ignored
-files do not change the result; add a new file to the index with `git add`
-before running the check. The `docs` step
-reads Markdown files only; design files and models are not part of it.
+The `docs`, `files`, `design-tools` and `workflows` steps read only files that
+Git tracks, so build output and ignored files do not change the result. So does
+the `crates` step for the list of the packages, the license texts in `firmware/`
+and the words, and the `firmware` step for its second build. Add a new file to
+the index with `git add` before running the check. The `docs` step reads
+Markdown files only; design files and models are not part of it.
 
 `cargo xtask check --receipt <path>` also writes a JSON receipt of the run to
 `<path>`, whether the check passes or fails. It records, in this order, the
@@ -353,10 +355,13 @@ not the images. The manifest of the images says so too, in `for_boards` and
 
 - **Code for the chip.** On the host, the program of an image is empty and its
   dependencies are left out, so the format, Clippy and test steps cover the
-  workspace on any machine. Unsafe code is denied; a module that needs it lifts
-  that with the reason beside it, and every place has a `SAFETY` comment. Code
-  that writes registers names the section of the datasheet, or the line of the
-  library, that it relies on.
+  workspace on any machine. Unsafe code is denied. Only the package of an image
+  may lift that, for the modules of its board support that it names, with the
+  reason beside it, and every place has a `SAFETY` comment. Code that writes
+  registers names the section of the datasheet, or the line of the library,
+  that it relies on. An image holds no code that decides an order, a time limit
+  or a refusal: such code goes into a package without unsafe code that is
+  tested on the host.
 - **Packages.** They come only from crates.io, in exact versions.
   [`firmware/allowed-crates.toml`](firmware/allowed-crates.toml) lists every
   package that Cargo resolves, with its version, its features, the license
@@ -364,8 +369,15 @@ not the images. The manifest of the images says so too, in `for_boards` and
   the `crates` step compares the list with Cargo's. A package in an image is
   under the MIT License, the Apache License 2.0 or the BSD 3-Clause License, and
   MIT is taken where it is offered; one that only runs during the build may
-  also be under the Unicode License. A change of the list is reviewed like
+  also be under the Unicode License 3.0. A change of the list is reviewed like
   code.
+- **Rust's own library.** Every image also links `core` and `compiler_builtins`,
+  which Cargo does not name, so the list has them apart. `core` is under the MIT
+  License, with tables of characters under the Unicode License 3.0;
+  `compiler_builtins` is under the MIT License and the Apache License 2.0 with
+  the LLVM exception. Their texts are in `firmware/licenses/`, for the version
+  of Rust that the list names; a change of `rust-toolchain.toml` takes them
+  again.
 - **Other people's sources.** Before taking a file from another project, to
   copy or only to read, look up the license that its repository states. Do not
   read sources under a license of the GPL family, such as the AGPL, or without
@@ -389,13 +401,25 @@ not the images. The manifest of the images says so too, in `for_boards` and
 
 These rules apply from the first image that may be written to a board.
 
-- Only images that CI built are written to a board, never one from a local
-  build. What a run on a board is to prove needs the image of a run on `main`;
-  to look for a fault, the image of a pull request from a branch of this
-  repository will do. Whoever writes an image needs the authorization for it,
-  which is given outside this repository.
-- Download the files of a run by its number, and compare the digest of the UF2
-  file with the one in `manifest.json` before anything is written:
+- **Only images that CI built.** An image from a local build is never written to
+  a board. Whoever writes one needs the authorization for it, which is given
+  outside this repository and names the image by its digest.
+  - What a run on a board is to prove needs the files of a run of the check on
+    `main`.
+  - To look for a fault, the files of a run on the head of a pull request will
+    do, when its branch is one of this repository. What is seen with them is an
+    observation, never evidence.
+  - When the image on `main` after the merge has the same digest, the
+    authorization still holds and the image counts as that of `main`. What was
+    measured before the merge stays an observation, and is measured again when
+    evidence is needed.
+- **Two digests.** `manifest.json` gives several SHA-256 digests for each image.
+  That of the UF2 file, `uf2.sha256`, is compared after the download and before
+  anything is written. That of the flat image, `image.sha256`, is the one that
+  the authorization names. An image that may be written to a board reports it
+  over its serial port when it starts, and the report is compared with it after
+  the writing.
+- **Before writing.** Download the files of a run by its number:
 
   ```sh
   gh run download <run> --repo casxi-lab/kyto \
@@ -404,8 +428,16 @@ These rules apply from the first image that may be written to a board.
   shasum -a 256 injector.uf2
   ```
 
-- GitHub deletes the files of a run after 90 days. Keep a copy of every image
-  that was written to a board, with its manifest and the number of the run.
+  Then check that `manifest.json` has `for_boards` and `clean` as `true` and the
+  `commit` and `run` that were asked for, that its `image.sha256` is the one in
+  the authorization, and that the digest printed is its `uf2.sha256`. The log
+  and the receipt of the same run show both digests too. Where there is no
+  `shasum`, `sha256sum` prints the same.
+- **The record of a writing** holds the number of the run, the commit, the name
+  of the file and both digests.
+- **A copy of every image that was written.** GitHub deletes the files of a run
+  after 90 days. Before that, copy all of them, with the manifest and the
+  licenses, to a place outside this repository.
 
 The files of a run are:
 
@@ -413,9 +445,8 @@ The files of a run are:
 | --- | --- |
 | `<image>.uf2` | What is copied to the drive that the boot ROM of the chip shows |
 | `<image>.elf` | The linked program with its symbols |
-| `manifest.json` | The commit, the compiler, whether the images may be written to a board, and for each image its chip, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
-| `licenses.txt` | The license of every package that an image can hold |
-| `rust-*` | The licenses of Rust's own library, of which every image holds parts |
+| `manifest.json` | The commit, the run, the compiler, whether the images may be written to a board, and for each image its chip, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
+| `licenses.txt` | The license, with its text, of the parts of Rust's own library that every image links and of every package that an image can hold |
 
 ## Measurements and records
 

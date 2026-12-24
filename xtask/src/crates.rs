@@ -19,12 +19,18 @@
 //!    offers that. A package in an image has one of [`IMAGE_LICENSES`], one of
 //!    the build may also have one of [`BUILD_LICENSES`].
 //! 4. A direct dependency states its purpose. The text of the license of a
-//!    package in an image is there, in the package or in `firmware/`.
+//!    package in an image is there, in the package or in `firmware/`. The text
+//!    in the package names the holder of the copyright; where it does not, a
+//!    file in `firmware/` says what the package states instead.
 //! 5. No text file of the firmware holds one of the words [`ONE_TIME`], with
 //!    which its code could write the one-time programmable memory of the RP2350,
 //!    not even in a comment. Only its documents, license texts, lock file and
 //!    [`LIST`] are left out. The words were taken from the sources of the
 //!    versions [`READ`]; other versions need them to be taken again.
+//! 6. The list also holds the parts of Rust's own library that every image
+//!    links, [`LIBRARY`], which Cargo does not name, each with its licenses and
+//!    their texts. They were taken from the version of Rust that the list
+//!    states, which is the one in `rust-toolchain.toml`.
 //!
 //! Cargo reports the features of a package for all its users together, so a
 //! feature of a build tool may be listed for a package of an image as well.
@@ -46,17 +52,29 @@ use crate::repo::Tree;
 /// The list of the packages.
 pub const LIST: &str = "firmware/allowed-crates.toml";
 
+/// Where the version of Rust is pinned.
+const TOOLCHAIN: &str = "rust-toolchain.toml";
+
 /// The licenses of a package in an image.
 const IMAGE_LICENSES: [&str; 3] = ["Apache-2.0", "BSD-3-Clause", "MIT"];
 
-/// Words that the text of each of these licenses holds.
-const LICENSE_TEXTS: [(&str, &str); 3] = [
+/// The parts of Rust's own library that a program without the standard library
+/// and without a memory allocator links.
+const LIBRARY: [&str; 2] = ["compiler_builtins", "core"];
+
+/// Words that the text of each license holds.
+const LICENSE_TEXTS: [(&str, &str); 5] = [
     ("Apache-2.0", "Apache License"),
+    (
+        "Apache-2.0 WITH LLVM-exception",
+        "LLVM Exceptions to the Apache 2.0 License",
+    ),
     (
         "BSD-3-Clause",
         "Redistribution and use in source and binary forms",
     ),
-    ("MIT", "Permission is hereby granted, free of charge"),
+    ("MIT", "to deal in the Software without restriction"),
+    ("Unicode-3.0", "UNICODE LICENSE V3"),
 ];
 
 /// The licenses that only a package of the build may have as well.
@@ -147,7 +165,26 @@ struct Allowed {
     text: Option<String>,
 }
 
-/// A package in an image, with the license that was chosen and its text.
+/// What the list holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct List {
+    /// The version of Rust that `library` was taken from.
+    rust: String,
+    library: Vec<Part>,
+    crates: BTreeMap<Id, Allowed>,
+}
+
+/// A part of Rust's own library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Part {
+    name: String,
+    license: String,
+    /// The files with the texts of its licenses.
+    texts: Vec<String>,
+}
+
+/// A package or a part of Rust's own library in an image, with the license that
+/// was chosen and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Licensed {
     pub name: String,
@@ -166,9 +203,10 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     }
     let mut problems = words(&tree);
     problems.extend(unread_versions(&packages));
-    let allowed = list(&tree)?;
-    problems.extend(compare(&allowed, &packages));
-    problems.extend(license_texts(root, &tree, &allowed, &packages).err());
+    let list = list(&tree)?;
+    problems.extend(compare(&list.crates, &packages));
+    problems.extend(license_texts(root, &tree, &list.crates, &packages).err());
+    problems.extend(library_texts(&tree, &list).err());
     if problems.is_empty() {
         Ok(())
     } else {
@@ -176,10 +214,14 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     }
 }
 
-/// The packages in the images with the texts of their licenses.
+/// What the images can hold of Rust's own library and of the packages, with the
+/// texts of the licenses.
 pub fn licensed(root: &Path) -> Result<Vec<Licensed>, String> {
     let tree = Tree::load(root)?;
-    license_texts(root, &tree, &list(&tree)?, &resolve(root)?)
+    let list = list(&tree)?;
+    let mut texts = library_texts(&tree, &list)?;
+    texts.extend(license_texts(root, &tree, &list.crates, &resolve(root)?)?);
+    Ok(texts)
 }
 
 /// Whether rule 5 looks at the file: at everything that the compiler could
@@ -290,9 +332,16 @@ fn license_fits(chosen: &str, offered: &str, place: Place) -> Result<(), String>
     if !ways.contains(&chosen) {
         return Err(format!("offers `{offered}`, not {chosen:?}"));
     }
+    // A way with MIT that asks for fewer of the other licenses.
     let mit = BTreeSet::from(["MIT".to_string()]);
-    if ways.contains(&mit) && chosen != mit {
-        return Err(format!("offers MIT, which is taken before {chosen:?}"));
+    let others = |way: &BTreeSet<String>| way - &mit;
+    let fewer = |way: &BTreeSet<String>| {
+        others(way) != others(&chosen) && others(way).is_subset(&others(&chosen))
+    };
+    if let Some(way) = ways.iter().find(|way| way.contains("MIT") && fewer(way)) {
+        return Err(format!(
+            "offers MIT in {way:?}, which is taken before {chosen:?}"
+        ));
     }
     for license in &chosen {
         let known = IMAGE_LICENSES.contains(&license.as_str())
@@ -395,16 +444,19 @@ fn license_texts(
             std::fs::read_to_string(&path).map_err(|error| error.to_string())
         };
         match text {
-            Ok(text) if is_text_of(&entry.license, &text) => texts.push(Licensed {
+            Ok(text) if !is_text_of(&entry.license, &text) => problems.push(format!(
+                "{name} {version}: `{file}` does not hold the text of {}",
+                entry.license
+            )),
+            Ok(text) if !file.contains('/') && !names_a_holder(&text) => problems.push(format!(
+                "{name} {version}: `{file}` names no holder of the copyright; write what the package states into a file in {WORKSPACE}/licenses/"
+            )),
+            Ok(text) => texts.push(Licensed {
                 name: name.clone(),
                 version: version.clone(),
                 license: entry.license.clone(),
                 text,
             }),
-            Ok(_) => problems.push(format!(
-                "{name} {version}: `{file}` does not hold the text of {}",
-                entry.license
-            )),
             Err(error) => problems.push(format!(
                 "{name} {version}: has no license text `{file}`: {error}"
             )),
@@ -425,38 +477,129 @@ fn is_text_of(license: &str, text: &str) -> bool {
         .any(|(name, words)| *name == license && text.contains(words))
 }
 
+/// Whether a line of `text` states a copyright, with a year or the sign before
+/// the holder. The conditions of the licenses only mention "the copyright
+/// notice", and a form that nobody filled in has `<year>` there.
+fn names_a_holder(text: &str) -> bool {
+    text.lines().map(str::to_lowercase).any(|line| {
+        line.split_once("copyright").is_some_and(|(_, rest)| {
+            let rest = rest.trim_start();
+            !rest.contains("<year>")
+                && (rest.starts_with("(c)")
+                    || rest.starts_with('©')
+                    || rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    })
+}
+
+/// Rule 6: the parts of Rust's own library with the texts of their licenses, or
+/// what is wrong.
+fn library_texts(tree: &Tree, list: &List) -> Result<Vec<Licensed>, String> {
+    let mut problems = Vec::new();
+    let toolchain = tree
+        .text(TOOLCHAIN)
+        .and_then(|text| text.parse::<Table>().ok())
+        .and_then(|table| {
+            table
+                .get("toolchain")?
+                .get("channel")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .ok_or_else(|| format!("{TOOLCHAIN}: names no `toolchain.channel`"))?;
+    if toolchain != list.rust {
+        problems.push(format!(
+            "{LIST}: the licenses of Rust's own library were taken from Rust {}, but {TOOLCHAIN} has {toolchain}; read them again",
+            list.rust
+        ));
+    }
+    let names: BTreeSet<&str> = list.library.iter().map(|part| part.name.as_str()).collect();
+    if names != BTreeSet::from(LIBRARY) || list.library.len() != LIBRARY.len() {
+        problems.push(format!(
+            "{LIST}: `library` does not list {LIBRARY:?}, each once"
+        ));
+    }
+    let mut texts = Vec::new();
+    for part in &list.library {
+        let mut text = String::new();
+        for file in &part.texts {
+            match tree.text(&format!("{WORKSPACE}/{file}")) {
+                Some(more) if text.is_empty() => text = more.to_string(),
+                Some(more) => text = format!("{}\n\n{more}", text.trim_end()),
+                None => problems.push(format!(
+                    "{}: `{file}` is not a tracked text file",
+                    part.name
+                )),
+            }
+        }
+        match ways(&part.license)?.as_slice() {
+            [licenses] => problems.extend(
+                licenses
+                    .iter()
+                    .filter(|license| !is_text_of(license, &text))
+                    .map(|license| format!("{}: has no text of {license}", part.name)),
+            ),
+            _ => problems.push(format!(
+                "{}: `{}` leaves a choice open",
+                part.name, part.license
+            )),
+        }
+        texts.push(Licensed {
+            name: format!("{} of Rust", part.name),
+            version: list.rust.clone(),
+            license: part.license.clone(),
+            text,
+        });
+    }
+    if problems.is_empty() {
+        Ok(texts)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
 /// Reads [`LIST`].
-fn list(tree: &Tree) -> Result<BTreeMap<Id, Allowed>, String> {
+fn list(tree: &Tree) -> Result<List, String> {
     let text = tree
         .text(LIST)
         .ok_or_else(|| format!("{LIST}: is not a tracked text file"))?;
     parse_list(text).map_err(|problem| format!("{LIST}: {problem}"))
 }
 
-fn parse_list(text: &str) -> Result<BTreeMap<Id, Allowed>, String> {
+fn parse_list(text: &str) -> Result<List, String> {
     let mut table = text.parse::<Table>().map_err(|error| error.to_string())?;
-    let crates = match table.remove("crates") {
-        Some(Toml::Array(crates)) if table.is_empty() => crates,
-        _ => return Err("does not hold the array `crates` and nothing else".to_string()),
+    let keys = ["rust", "library", "crates"].map(|key| table.remove(key));
+    let [
+        Some(Toml::String(rust)),
+        Some(Toml::Array(library)),
+        Some(Toml::Array(crates)),
+    ] = keys
+    else {
+        return Err(
+            "does not hold the text `rust` and the arrays `library` and `crates`".to_string(),
+        );
     };
+    if let Some(key) = table.keys().next() {
+        return Err(format!("`{key}` is not a key of this file"));
+    }
+    let library = library
+        .into_iter()
+        .map(parse_part)
+        .collect::<Result<_, String>>()?;
     let mut allowed = BTreeMap::new();
     for entry in crates {
         let Toml::Table(mut entry) = entry else {
             return Err("holds an entry that is not a table".to_string());
         };
-        let features = match entry.remove("features") {
-            Some(Toml::Array(features)) => features
-                .iter()
-                .map(|feature| feature.as_str().map(str::to_string))
-                .collect::<Option<BTreeSet<String>>>(),
-            _ => None,
-        };
+        let features = names(entry.remove("features"));
         let mut fields = Fields::of(&entry)?;
         let id = (fields.required("name")?, fields.required("version")?);
         let in_entry = |problem: String| format!("{} {}: {problem}", id.0, id.1);
         let read = Allowed {
             features: features
-                .ok_or_else(|| in_entry("has no list `features` of names".to_string()))?,
+                .ok_or_else(|| in_entry("has no list `features` of names".to_string()))?
+                .into_iter()
+                .collect(),
             license: fields.required("license").map_err(in_entry)?,
             place: Place::parse(&fields.required("place").map_err(in_entry)?).map_err(in_entry)?,
             purpose: fields.optional("purpose"),
@@ -467,7 +610,37 @@ fn parse_list(text: &str) -> Result<BTreeMap<Id, Allowed>, String> {
             return Err(in_entry("is there twice".to_string()));
         }
     }
-    Ok(allowed)
+    Ok(List {
+        rust,
+        library,
+        crates: allowed,
+    })
+}
+
+fn parse_part(entry: Toml) -> Result<Part, String> {
+    let Toml::Table(mut entry) = entry else {
+        return Err("`library` holds an entry that is not a table".to_string());
+    };
+    let texts = names(entry.remove("texts"));
+    let mut fields = Fields::of(&entry)?;
+    let name = fields.required("name")?;
+    let in_entry = |problem: String| format!("{name}: {problem}");
+    let part = Part {
+        license: fields.required("license").map_err(in_entry)?,
+        texts: texts.ok_or_else(|| in_entry("has no list `texts` of names".to_string()))?,
+        name: name.clone(),
+    };
+    fields.finish().map_err(in_entry)?;
+    Ok(part)
+}
+
+/// The names in an array of TOML that holds nothing else.
+fn names(value: Option<Toml>) -> Option<Vec<String>> {
+    value?
+        .as_array()?
+        .iter()
+        .map(|name| name.as_str().map(str::to_string))
+        .collect()
 }
 
 /// The packages that Cargo resolves for the firmware.
@@ -717,7 +890,12 @@ mod tests {
         })
     }
 
-    const LISTED: &str = r#"crates = [
+    const LISTED: &str = r#"rust = "1.99.0"
+    library = [
+        { name = "core", license = "MIT AND Unicode-3.0", texts = ["licenses/rust.txt", "licenses/rust-unicode.txt"] },
+        { name = "compiler_builtins", license = "MIT AND Apache-2.0 WITH LLVM-exception", texts = ["licenses/rust-compiler-builtins.txt", "licenses/rust-libm.txt"] },
+    ]
+    crates = [
         { name = "embassy-rp", version = "0.10.0", features = ["rt"], license = "MIT", place = "image", purpose = "the chip" },
         { name = "rp-pac", version = "7.0.0", features = [], license = "BSD-3-Clause", place = "image", text = "licenses/rp-pac.txt" },
         { name = "mac", version = "1.0.0", features = [], license = "MIT", place = "build" },
@@ -735,7 +913,7 @@ mod tests {
     fn problems(from: &str, to: &str) -> Vec<String> {
         assert!(LISTED.contains(from), "{from}");
         let list = parse_list(&LISTED.replacen(from, to, 1)).unwrap();
-        compare(&list, &read(&metadata()).unwrap())
+        compare(&list.crates, &read(&metadata()).unwrap())
     }
 
     #[test]
@@ -798,6 +976,7 @@ mod tests {
             ("GPL-3.0-only", "GPL-3.0-only", Place::Build, false),
             ("MIT", "MIT AND GPL-3.0-only", Place::Image, false),
             ("MIT AND Unicode-3.0", both, Place::Build, true),
+            ("Apache-2.0 AND Unicode-3.0", both, Place::Build, false),
             ("MIT AND Unicode-3.0", both, Place::Image, false),
             ("MIT", both, Place::Build, false),
             (
@@ -900,6 +1079,11 @@ mod tests {
             (r#""image""#, r#""chip""#),
             (r#"license = "MIT", "#, ""),
             (r#""inner""#, r#""mac""#),
+            ("library", "libraries"),
+            (r#"rust = "1.99.0""#, "rust = 1.99"),
+            (r#"rust = "1.99.0""#, "rust = \"1.99.0\"\n more = 1"),
+            ("texts", "text"),
+            (r#"license = "MIT AND Unicode-3.0", "#, ""),
         ] {
             assert!(parse_list(&LISTED.replacen(from, to, 1)).is_err(), "{to}");
         }
@@ -967,7 +1151,7 @@ mod tests {
         packages.retain(|(name, _), _| name == "rp-pac");
         let texts = |text: &str| {
             let list = parse_list(&LISTED.replacen("licenses/rp-pac.txt", text, 1)).unwrap();
-            license_texts(root, &tree, &list, &packages)
+            license_texts(root, &tree, &list.crates, &packages)
         };
         let found = texts("licenses/rp-pac.txt").unwrap();
         assert!(found[0].text.starts_with("Copyright"));
@@ -988,5 +1172,94 @@ mod tests {
                 .unwrap_err()
                 .contains("has no license text")
         );
+    }
+
+    #[test]
+    fn a_license_text_in_a_package_names_a_holder() {
+        for (text, names) in [
+            ("MIT License\n\nCopyright (c) 2016 A Person\n", true),
+            ("Copyright © 2018–2026 A Person", true),
+            ("  copyright 2018 The Developers of a Project", true),
+            ("Portions copyright (c) an organization", true),
+            (
+                "Copyright (c) 2016 A Person <someone@example.invalid>",
+                true,
+            ),
+            (
+                "The above copyright notice and this permission notice",
+                false,
+            ),
+            ("THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE", false),
+            ("Copyright (c) <year> <copyright holders>", false),
+            ("", false),
+        ] {
+            assert_eq!(names_a_holder(text), names, "{text}");
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut packages = read(&metadata()).unwrap();
+        packages.retain(|(name, _), _| name == "rp-pac");
+        // This directory stands for the package, and the file for its license.
+        for package in packages.values_mut() {
+            package.directory = root.join("firmware/licenses");
+        }
+        let texts = |license: &str, file: &str| {
+            let listed = LISTED.replacen("BSD-3-Clause", license, 1).replacen(
+                "licenses/rp-pac.txt",
+                file,
+                1,
+            );
+            let list = parse_list(&listed).unwrap();
+            license_texts(root, &Tree::from_files(&[]), &list.crates, &packages)
+        };
+        assert!(texts("BSD-3-Clause", "rp-pac.txt").is_ok());
+        let problem = texts("MIT", "sha2-const-stable.txt").unwrap_err();
+        assert!(problem.contains("names no holder"), "{problem}");
+    }
+
+    #[test]
+    fn the_library_of_rust_has_the_texts_of_its_licenses() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let tree = Tree::load(root).unwrap();
+        let texts = |from: &str, to: &str| {
+            assert!(LISTED.contains(from), "{from}");
+            let list = parse_list(&LISTED.replacen(from, to, 1)).unwrap();
+            library_texts(&tree, &list)
+        };
+        let found = texts("rust", "rust").unwrap();
+        let names: Vec<&str> = found.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(names, ["core of Rust", "compiler_builtins of Rust"]);
+        assert!(found[0].text.contains("The Rust Project Contributors"));
+        assert!(found[0].text.contains("Unicode, Inc."));
+        let core = r#"{ name = "core""#;
+        let twice = format!(r#"{core}, license = "MIT", texts = ["licenses/rust.txt"] }}, {core}"#);
+        for (from, to, expected) in [
+            ("1.99.0", "1.98.0", "read them again"),
+            (r#""core""#, r#""std""#, "does not list"),
+            (core, twice.as_str(), "does not list"),
+            (
+                "licenses/rust.txt",
+                "licenses/none.txt",
+                "not a tracked text file",
+            ),
+            (r#"licenses/rust.txt", ""#, "", "has no text of MIT"),
+            (
+                r#", "licenses/rust-unicode.txt""#,
+                "",
+                "has no text of Unicode-3.0",
+            ),
+            (
+                "licenses/rust-compiler-builtins.txt",
+                "licenses/rust.txt",
+                "has no text of Apache-2.0 WITH",
+            ),
+            (
+                "MIT AND Unicode-3.0",
+                "MIT OR Unicode-3.0",
+                "leaves a choice open",
+            ),
+        ] {
+            let problem = texts(from, to).unwrap_err();
+            assert!(problem.contains(expected), "{expected}: {problem}");
+        }
     }
 }

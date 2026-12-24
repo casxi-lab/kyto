@@ -1,7 +1,8 @@
 The Cargo.toml of sha2-const-stable 0.1.0 states the license
 "MIT OR Apache-2.0" and names the authors Cavey Cool and Magnetar Fields.
-Neither the package nor its repository holds a copyright line or the text of a
-license, so this is the text of the MIT License without one.
+Neither the package nor the repository that its Cargo.toml names holds a
+copyright line or the text of a license, so this is the text of the MIT License
+without one.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

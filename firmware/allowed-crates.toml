@@ -1,7 +1,25 @@
-# Every package from crates.io that Cargo resolves for the firmware. The crates
-# step of `cargo xtask check` compares this list with Cargo's own, so a package,
-# a version or a feature cannot come in unseen; `xtask/src/crates.rs` has the
-# rules.
+# What the firmware takes from others: the parts of Rust's own library, and every
+# package from crates.io that Cargo resolves. The crates step of `cargo xtask
+# check` compares the packages with Cargo's own list, so a package, a version or
+# a feature cannot come in unseen; `xtask/src/crates.rs` has the rules.
+
+# The parts of Rust's own library that every image links. Cargo does not name
+# them. `rust` is the version that they were taken from, and `texts` are the
+# files with their licenses, as github.com/rust-lang/rust has them at the tag of
+# that version:
+#   - `rust.txt`: LICENSE-MIT
+#   - `rust-unicode.txt`: LICENSES/Unicode-3.0.txt, for the tables of characters
+#     in library/core/src/unicode
+#   - `rust-compiler-builtins.txt`: library/compiler-builtins/LICENSE.txt
+#   - `rust-libm.txt`: library/compiler-builtins/libm/LICENSE.txt, for the
+#     functions of `libm` that are part of `compiler_builtins`
+rust = "1.99.0"
+library = [
+    { name = "core", license = "MIT AND Unicode-3.0", texts = ["licenses/rust.txt", "licenses/rust-unicode.txt"] },
+    { name = "compiler_builtins", license = "MIT AND Apache-2.0 WITH LLVM-exception", texts = ["licenses/rust-compiler-builtins.txt", "licenses/rust-libm.txt"] },
+]
+
+# The packages:
 #
 # - `place` is `image` for a package whose code can become part of an image,
 #   and `build` for one that only runs during the build or is only locked.
@@ -9,10 +27,12 @@
 #   package offers it, else Apache-2.0 or BSD-3-Clause; a package of the build
 #   may also be under Unicode-3.0.
 # - `text` is the file with that license in the package, when it is not
-#   `LICENSE-MIT`. For a package that ships no text it is a file in `licenses/`,
-#   with the text that the source of the package has at the commit named here:
+#   `LICENSE-MIT`. For a package that ships no text, or one without a copyright
+#   line, it is a file in `licenses/`:
 #   - `cortex-m.txt`: LICENSE-MIT of github.com/rust-embedded/cortex-m at
 #     b79801ce4884fe46105b562f701a7d2fd5c586c7
+#   - `half.txt`, `num_enum.txt`: LICENSE-MIT of the package, after the holder of
+#     the copyright that another file of the package names
 #   - `embassy.txt`: LICENSE-MIT of github.com/embassy-rs/embassy at
 #     ca966f8ff4ee81c14bccade56b7a52c1fc154e26
 #   - `embedded-storage.txt`: LICENSE-MIT of
@@ -21,13 +41,15 @@
 #   - `void.txt`: LICENSE-MIT of github.com/reem/rust-void at
 #     a6e061227f47ba8798b7e828ed0ac4e25382eb15
 #   - `rp-pac.txt`, `rp2040-boot2.txt`: the copyright line of the files that
-#     the package was made from, `svd/rp235x.svd` and `src/include/pico/`, with
-#     the conditions of LICENSE.TXT of github.com/raspberrypi/pico-sdk at
+#     the package was made from, `svd/rp235x.svd` in the first and those under
+#     `src/` in the second, whose years run from 2019 to 2022, with the
+#     conditions of LICENSE.TXT of github.com/raspberrypi/pico-sdk at
 #     079c6f39023649b154152db30f1d781e884879bc. Both packages state
 #     BSD-3-Clause and have no license file.
 #   - `sha2-const-stable.txt`: the text of the MIT License. The package states
-#     MIT OR Apache-2.0; its license file is empty, and its repository,
-#     github.com/saleemrashid/sha2-const, has none.
+#     MIT OR Apache-2.0, but its license file is empty. The repository that its
+#     Cargo.toml names, github.com/saleemrashid/sha2-const, is that of the package
+#     it was derived from, and has no license file either.
 # - `purpose` is for a direct dependency of the firmware.
 crates = [
     { name = "arrayvec", version = "0.7.9", features = [], license = "MIT", place = "image" },
@@ -38,7 +60,7 @@ crates = [
     { name = "byteorder", version = "1.5.1", features = [], license = "MIT", place = "image" },
     { name = "cfg-if", version = "1.0.5", features = [], license = "MIT", place = "image" },
     { name = "cordyceps", version = "0.3.5", features = ["default", "no-cache-pad"], license = "MIT", place = "image", text = "LICENSE" },
-    { name = "cortex-m", version = "0.7.10", features = [], license = "MIT", place = "image", text = "licenses/cortex-m.txt", purpose = "the instructions that end a run after a fault" },
+    { name = "cortex-m", version = "0.7.10", features = [], license = "MIT", place = "image", text = "licenses/cortex-m.txt", purpose = "waits of a number of cycles, and the instructions that end a run after a fault" },
     { name = "cortex-m-rt", version = "0.7.7", features = ["device"], license = "MIT", place = "image", text = "licenses/cortex-m.txt", purpose = "the vector table, the start-up code and the linker script" },
     { name = "critical-section", version = "1.2.0", features = ["restore-state-u8"], license = "MIT", place = "image" },
     { name = "embassy-embedded-hal", version = "0.6.0", features = [], license = "MIT", place = "image", text = "licenses/embassy.txt" },
@@ -66,13 +88,13 @@ crates = [
     { name = "fixed", version = "1.31.0", features = [], license = "MIT", place = "image" },
     { name = "futures-core", version = "0.3.34", features = [], license = "MIT", place = "image" },
     { name = "futures-sink", version = "0.3.34", features = [], license = "MIT", place = "image" },
-    { name = "half", version = "2.7.1", features = [], license = "MIT", place = "image" },
+    { name = "half", version = "2.7.1", features = [], license = "MIT", place = "image", text = "licenses/half.txt" },
     { name = "hash32", version = "0.3.1", features = [], license = "MIT", place = "image" },
     { name = "heapless", version = "0.9.4", features = [], license = "MIT", place = "image" },
     { name = "nb", version = "0.1.3", features = ["unstable"], license = "MIT", place = "image" },
     { name = "nb", version = "1.1.0", features = [], license = "MIT", place = "image" },
     { name = "num-traits", version = "0.2.19", features = [], license = "MIT", place = "image" },
-    { name = "num_enum", version = "0.7.6", features = [], license = "MIT", place = "image" },
+    { name = "num_enum", version = "0.7.6", features = [], license = "MIT", place = "image", text = "licenses/num_enum.txt" },
     { name = "pio", version = "0.3.0", features = [], license = "MIT", place = "image", text = "LICENSE" },
     { name = "pio-core", version = "0.3.0", features = [], license = "MIT", place = "image", text = "LICENSE" },
     { name = "rand_core", version = "0.6.4", features = [], license = "MIT", place = "image" },

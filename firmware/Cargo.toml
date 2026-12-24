@@ -19,8 +19,8 @@ rust-version = "1.99"
 # `allowed-crates.toml` lists every package that Cargo resolves, with its
 # version, features and license, and the check compares the two.
 [workspace.dependencies]
-# The interrupt handling around the wait instruction and the instructions that
-# stop interrupts, in the code that ends a run after a fault.
+# The waits of a number of cycles and the instruction that stops the interrupts,
+# in the code that sets the reset scope and ends a run after a fault.
 cortex-m = { version = "=0.7.10", default-features = false }
 # The vector table, the start-up code, the linker script `link.x` and the
 # attributes of the handlers of exceptions.

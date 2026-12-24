@@ -16,8 +16,9 @@ the input injection and display capture are partly written: the bench tool
 runs run plans on a bench of the devices that it has drivers for and on
 simulated devices, the bench self-test has run on simulated devices and on a
 bench, and the input injection and display capture have interfaces and
-simulated devices that no run uses yet; every other part has the status
-`planned`.
+simulated devices that no run uses yet, and a first image of the injector's
+firmware that only starts its chip and must not be written to a board yet; every
+other part has the status `planned`.
 
 | Status | Meaning |
 | --- | --- |

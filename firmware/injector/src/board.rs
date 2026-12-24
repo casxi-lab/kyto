@@ -58,9 +58,12 @@ fn set_reset_scope() -> bool {
 }
 
 /// Ends a run after a fault: the watchdog resets the chip at once. The
-/// processor's own reset request would leave the peripherals as they are. A
-/// reset with less than the whole scope is still better than none, so what
-/// the registers read back does not count here.
+/// processor's own reset request would leave the peripherals as they are. The
+/// bit that asks for the reset is TRIGGER (section 12.9.7, CTRL). It is written
+/// here and not by the library's `trigger_reset`, which puts the reset scope of
+/// the RP2040 back first (`src/watchdog.rs`, lines 120 to 128). A reset with less
+/// than the whole scope is still better than none, so what the registers read
+/// back does not count here.
 fn reset() -> ! {
     cortex_m::interrupt::disable();
     set_reset_scope();

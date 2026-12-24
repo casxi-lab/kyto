@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 use crate::check::{Cmd, Facts, cargo};
 use crate::crates;
 use crate::elf::Elf;
-use crate::receipt::{GitState, Tools};
+use crate::receipt::{Environment, GitState, Tools};
 use crate::repo::{Entry, Tree};
 use crate::uf2;
 
@@ -177,11 +177,14 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
         write(&format!("{}.elf", image.name), &product.elf)?;
         write(&format!("{}.uf2", image.name), &product.uf2)?;
     }
-    let manifest = manifest(&GitState::read(root), &Tools::read(root), &products);
+    let manifest = manifest(
+        &GitState::read(root),
+        &Environment::read(),
+        &Tools::read(root),
+        &products,
+    );
     write("manifest.json", manifest.as_bytes())?;
-    for (name, bytes) in licenses(root, &machine.sysroot)? {
-        write(name, &bytes)?;
-    }
+    write("licenses.txt", licenses(root)?.as_bytes())?;
     println!("images written to {RESULTS}");
     Ok(())
 }
@@ -421,9 +424,18 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The manifest of the images: which commit and toolchain gave them, whether
-/// they may be written to a board, and their sizes and digests.
-fn manifest(git: &GitState, tools: &Tools, products: &[(&Image, Product)]) -> String {
+/// The manifest of the images: which commit, run and toolchain gave them,
+/// whether they may be written to a board, and their sizes and digests.
+fn manifest(
+    git: &GitState,
+    environment: &Environment,
+    tools: &Tools,
+    products: &[(&Image, Product)],
+) -> String {
+    let github = |name: &str| {
+        let value = environment.github.iter().find(|(found, _)| *found == name);
+        value.and_then(|(_, value)| value.as_deref())
+    };
     let images: Vec<Json> = products
         .iter()
         .map(|(image, product)| {
@@ -442,6 +454,7 @@ fn manifest(git: &GitState, tools: &Tools, products: &[(&Image, Product)]) -> St
         "format": FORMAT,
         "commit": git.commit,
         "clean": git.clean,
+        "run": { "id": github("GITHUB_RUN_ID"), "attempt": github("GITHUB_RUN_ATTEMPT") },
         "rustc": tools.rustc,
         "for_boards": false,
         "why_not": NOT_FOR_BOARDS,
@@ -458,39 +471,25 @@ fn file(image: &Image, extension: &str, bytes: &[u8]) -> Json {
     })
 }
 
-/// The files with the licenses of what an image holds: the packages, and the
-/// parts of Rust's own library that every program has.
-fn licenses(root: &Path, sysroot: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    let mut packages = String::from(
-        "The packages from crates.io whose code an image of kyto's firmware can hold,\n\
-         with the license that kyto takes each one under. An image also holds parts of\n\
-         Rust's own library, whose licenses are in rust-library.html and rust-*.txt, and\n\
-         the code of kyto, which is under the MIT License.\n",
+/// The licenses of what an image can hold of other people's code: the parts of
+/// Rust's own library that every program links, and the packages.
+fn licenses(root: &Path) -> Result<String, String> {
+    let mut text = String::from(
+        "What an image of kyto's firmware can hold of other people's code: parts of Rust's\n\
+         own library, and packages from crates.io. Each one stands here with the license\n\
+         that kyto takes it under. The code of kyto itself is under the MIT License.\n",
     );
-    for package in crates::licensed(root)? {
-        packages.push_str(&format!(
+    for part in crates::licensed(root)? {
+        text.push_str(&format!(
             "\n{}\n{} {}: {}\n\n{}\n",
             "=".repeat(72),
-            package.name,
-            package.version,
-            package.license,
-            package.text.trim_end()
+            part.name,
+            part.version,
+            part.license,
+            part.text.trim_end()
         ));
     }
-    let mut files = vec![("licenses.txt", packages.into_bytes())];
-    let documents = sysroot.join("share/doc/rust");
-    for (name, from) in [
-        ("rust-library.html", "COPYRIGHT-library.html"),
-        ("rust-MIT.txt", "licenses/MIT.txt"),
-        ("rust-Apache-2.0.txt", "licenses/Apache-2.0.txt"),
-        ("rust-LLVM-exception.txt", "licenses/LLVM-exception.txt"),
-        ("rust-Unicode-3.0.txt", "licenses/Unicode-3.0.txt"),
-    ] {
-        let bytes = fs::read(documents.join(from))
-            .map_err(|error| format!("the toolchain has no file {from}: {error}"))?;
-        files.push((name, bytes));
-    }
-    Ok(files)
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -666,10 +665,15 @@ mod tests {
             image: Vec::new(),
             uf2: b"abc".to_vec(),
         };
-        let text = manifest(&git, &tools, &[(&IMAGES[0], product)]);
+        let environment = Environment::from_sources(
+            |name| (name == "GITHUB_RUN_ID").then(|| "42".to_string()),
+            None,
+        );
+        let text = manifest(&git, &environment, &tools, &[(&IMAGES[0], product)]);
         assert!(text.ends_with("}\n"));
         let manifest: Json = serde_json::from_str(&text).unwrap();
         assert_eq!(manifest["commit"], "0123");
+        assert_eq!(manifest["run"], json!({ "id": "42", "attempt": null }));
         assert_eq!(manifest["for_boards"], false);
         let image = &manifest["images"][0];
         assert_eq!(image["name"], "injector");

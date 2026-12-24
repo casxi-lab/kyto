@@ -13,6 +13,10 @@
 //!    first 4 KiB hold the header that the boot ROM of the chip looks for, and
 //!    no other header follows, so that the image is what the boot ROM starts.
 //! 4. Taken apart again, the UF2 file gives the flat image.
+//! 5. The flat image holds no trace of code that writes the one-time programmable
+//!    memory of the RP2350 ([`crate::traces`]). Two programs that do write it,
+//!    [`SAMPLES`], are built like the image, and both this rule and the words of
+//!    the crates step refuse each of them; else the step fails.
 //!
 //! The files of a run stay in [`RESULTS`], with a manifest of their digests and
 //! the texts of the licenses. The step shows that a build can be repeated on
@@ -33,6 +37,7 @@ use crate::crates;
 use crate::elf::Elf;
 use crate::receipt::{Environment, GitState, Tools};
 use crate::repo::{Entry, Tree};
+use crate::traces;
 use crate::uf2;
 
 /// The directory of the workspace.
@@ -43,6 +48,11 @@ pub const RESULTS: &str = "artifacts/firmware";
 
 /// The directory of the copy and of the target directories.
 const WORK: &str = "xtask/target/firmware";
+
+/// Programs that write the one-time programmable memory, one for each way that
+/// rule 5 knows. Each is built in place of the first image's `main.rs`, in the
+/// copy of the workspace, and stays there.
+const SAMPLES: [&str; 2] = ["xtask/otp-samples/registers.rs", "xtask/otp-samples/rom.rs"];
 
 /// The version of the format of the manifest.
 const FORMAT: u32 = 1;
@@ -147,18 +157,22 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let copy = work
         .join("a-copy-in-a-directory-with-a-longer-name")
         .join(WORKSPACE);
-    copy_workspace(&Tree::load(root)?, &copy)?;
+    let tree = Tree::load(root)?;
+    copy_workspace(&tree, &copy)?;
     let mut products = Vec::new();
     for image in &IMAGES {
         let product = |source: &Path, target: &str| {
-            let elf = build(image, source, &work.join(target), &machine)?;
-            Product::of(elf, image.chip)
+            let target = work.join(target);
+            // What an earlier run left could hide a difference.
+            remove(&target)?;
+            Product::of(build(image, source, &target, &machine)?, image.chip)
         };
         let named = |problem: String| format!("{}: {problem}", image.name);
         let first = product(&root.join(WORKSPACE), "first").map_err(named)?;
         let second = product(&copy, "second").map_err(named)?;
         same(&first, &second).map_err(named)?;
         machine.no_paths(&first, &copy).map_err(named)?;
+        no_traces(&first, image.chip).map_err(named)?;
         for (kind, bytes) in first.files() {
             facts.push((format!("{} {kind} sha256", image.name), digest(bytes)));
         }
@@ -167,6 +181,18 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
             first.image.len().to_string(),
         ));
         products.push((image, first));
+    }
+    for sample in SAMPLES {
+        let text = tree
+            .text(sample)
+            .ok_or_else(|| format!("{sample}: is not a tracked text file"))?;
+        let image = &IMAGES[0];
+        let program = copy.join(image.name).join("src/main.rs");
+        fs::write(&program, text)
+            .map_err(|error| format!("cannot write {}: {error}", program.display()))?;
+        let elf = build(image, &copy, &work.join("second"), &machine)?;
+        refused(text, &Product::of(elf, image.chip)?, image.chip)
+            .map_err(|problem| format!("{sample}: {problem}"))?;
     }
     fs::create_dir_all(&results).map_err(|error| format!("cannot create {RESULTS}: {error}"))?;
     let write = |name: &str, bytes: &[u8]| {
@@ -348,16 +374,38 @@ fn changes_builds(name: &str) -> bool {
     NAMES.contains(&name) || STARTS.iter().any(|start| name.starts_with(start))
 }
 
-/// Builds `image` from the workspace at `source` in the new directory `target`
-/// and gives the linked program.
+/// Rule 5 for an image.
+fn no_traces(product: &Product, chip: &Chip) -> Result<(), String> {
+    let traces = traces::find(&product.image, chip.flash.start);
+    if traces.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "seems to write the one-time programmable memory:\n{}",
+            traces.join("\n")
+        ))
+    }
+}
+
+/// Rule 5 for a sample with the source `text`: both checks refuse it.
+fn refused(text: &str, product: &Product, chip: &Chip) -> Result<(), String> {
+    if crates::one_time_words(text).is_empty() {
+        return Err("the check of the sources does not refuse this program".to_string());
+    }
+    if no_traces(product, chip).is_ok() {
+        return Err("the check of the images does not refuse this program".to_string());
+    }
+    Ok(())
+}
+
+/// Builds `image` from the workspace at `source` in the directory `target` and
+/// gives the linked program.
 fn build(
     image: &Image,
     source: &Path,
     target: &Path,
     machine: &Machine,
 ) -> Result<Vec<u8>, String> {
-    // What an earlier run left could hide a difference.
-    remove(target)?;
     let mut command = Command::new(cargo());
     for (name, _) in std::env::vars_os() {
         if name.to_str().is_some_and(changes_builds) {
@@ -509,6 +557,38 @@ mod tests {
 
     fn problem(elf: Vec<u8>) -> String {
         Product::of(elf, &RP2350).expect_err("the program is wrong")
+    }
+
+    #[test]
+    fn a_program_that_writes_the_one_time_memory_is_refused_twice() {
+        let writes = Product::of(program(0, &RP2350.header, 0), &RP2350).unwrap();
+        assert_eq!(no_traces(&writes, &RP2350), Ok(()));
+        let mut image = writes.image.clone();
+        // The address of the first register, as a word of the program.
+        image.extend(0x4012_0000_u32.to_le_bytes());
+        let traces = Product {
+            image,
+            ..writes.clone()
+        };
+        let problem = no_traces(&traces, &RP2350).unwrap_err();
+        assert!(problem.contains("registers"), "{problem}");
+        let text = "embassy_rp::pac::OTP.sbpi_wdata(0).write_value(0);";
+        assert_eq!(refused(text, &traces, &RP2350), Ok(()));
+        for (text, product, expected) in
+            [("", &traces, "the sources"), (text, &writes, "the images")]
+        {
+            let problem = refused(text, product, &RP2350).unwrap_err();
+            assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    #[test]
+    fn each_sample_names_what_the_sources_must_not_name() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for sample in SAMPLES {
+            let text = fs::read_to_string(root.join(sample)).unwrap();
+            assert!(!crates::one_time_words(&text).is_empty(), "{sample}");
+        }
     }
 
     #[test]

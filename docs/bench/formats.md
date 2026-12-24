@@ -2283,9 +2283,9 @@ counts from that line. The line is the first one of the marker
   with a response;
 - on any other, that starts after the last byte received before the step
   before it sent its bytes or its first report or, for an `expect_region`
-  step, before the report of its key was sent, or before it began to wait when
-  it has no key. So a line that the board prints before the word that it took
-  the key reaches the host counts.
+  step, before it began to wait, or before the report of its key was sent when
+  all the steps from that key to it are `inject` steps. So a line that the
+  board prints before the word that it took the key reaches the host counts.
 
 A step is done at a time that the receipt holds: a `send` step at the time of
 its response line, an `inject` step when its last report was taken, and an
@@ -2575,12 +2575,12 @@ and its step has no match in it.
 #### Steps in a receipt
 
 `steps` of `observations` lists each step with a `send`, an `inject` or an
-`await_region` event and, as in version 1, a `send` step that could start
-though its bytes were not sent: the step before it was done, and its trigger
-line was read. For the checks, a step that is not listed did not start. In
-version 2, `trigger_line` is `null` for a step without `after`, and
-`send_event` and `response_line` are `null` for any kind but `send`. The new
-keys are:
+`await_region` event and, as in version 1, a `send` step whose bytes were not
+sent though the step before it was done and its trigger line was read, whether
+or not its `wait_ms` had passed. For the checks, a step that is not listed did
+not start. In version 2, `trigger_line` is `null` for a step without `after`,
+and `send_event` and `response_line` are `null` for any kind but `send`. The
+new keys are:
 
 - `inject_events`, the indexes of its `inject` events, or `[]`;
 - `trace`, `{ line, value }`, the line that its `trace` took and the value in
@@ -2611,11 +2611,11 @@ the other names from the instance configuration:
 `min_ns` can be negative. When `max_ns` is, the picture left the board before
 the board took the key, and the step fails. `latency` is `null` without
 `match`, `before`, a key that was taken or the four latency keys. Without the
-four latency keys, the step fails when `match.at_ns` is less than `taken -
-taken_error_ns`, since no frame arrives before it left the board. The width of
-this range is one frame, or more where frames are missing, and the errors of
-the two devices. All times are of the one bench clock, so no clock is
-converted to another; `injector_ns` is kept as the injector gave it.
+four latency keys, the step fails when `match.at_ns` is less than
+`taken - taken_error_ns`, since no frame arrives before it left the board. The
+width of this range is one frame, or more where frames are missing, and the
+errors of the two devices. All times are of the one bench clock, so no clock
+is converted to another; `injector_ns` is kept as the injector gave it.
 
 #### Measurements in a receipt
 
@@ -2673,7 +2673,7 @@ role `input` and without a signal that the tool sets:
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
 | `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
 | `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went on over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited until its `timeout_ms` was over, no frame arrived in that time, and the signal was locked all through it |
+| `display.no_signal` | after `input.link` | `capture` | fault | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or the device stalled: the step waited for at least ten frame periods, and in the last ten, up to when its `timeout_ms` was over or the `end` event came, no frame arrived though the signal was locked all through them |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
 | `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports. It is a fault when a report has the `taken` `"unknown"`, or was not taken and has the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |

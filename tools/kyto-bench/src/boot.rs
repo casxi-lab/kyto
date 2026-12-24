@@ -511,8 +511,8 @@ impl<'a> Boot<'a> {
                 };
                 match &planned.action {
                     Action::Send(send) => {
-                        let console = &mut *bench.console;
-                        self.capture.send(console, step, send.send.as_bytes())?;
+                        let at = self.write(bench, send.send.as_bytes())?;
+                        self.capture.sent(step, send.send.as_bytes(), at);
                     }
                     Action::Inject(inject) => return self.inject(bench, step, inject),
                     Action::ExpectRegion(expect) => self.await_region(step, expect, now),
@@ -521,7 +521,7 @@ impl<'a> Boot<'a> {
             Turn::Ask(step) => {
                 let log = self.entry.system_log.as_ref();
                 let bytes = log.map_or(&[][..], |log| log.send.as_bytes());
-                let at = bench.console.send(bytes)?;
+                let at = self.write(bench, bytes)?;
                 let event = EventKind::LogRequest {
                     after_step: step,
                     bytes_base64: Base64(bytes.to_vec()),
@@ -532,6 +532,14 @@ impl<'a> Boot<'a> {
             Turn::Answer(_) => {}
         }
         Ok(Got::Bytes)
+    }
+
+    /// Sends `bytes` to the console and takes the frames that arrived until it
+    /// had them, so that what they show stands before the event of that time.
+    fn write(&mut self, bench: &mut Bench, bytes: &[u8]) -> Result<Nanos, DeviceError> {
+        let at = bench.console.send(bytes)?;
+        self.tend(bench, at);
+        Ok(at)
     }
 
     /// Starts to wait for the region of `step` at `now`: every frame that

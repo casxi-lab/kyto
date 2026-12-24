@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kyto_bench::cli;
-use kyto_bench::device::{Nanos, PixelFormat, PowerState};
+use kyto_bench::device::{Nanos, PixelFormat, PowerState, SignalSeen};
 use kyto_bench::env::{self, Bench, Env};
 use kyto_bench::sim::{
     Knobs, ON_CURRENT_MICRO, ON_MICRO, Picture, Responder, Script, ScriptProvider, SimCapture,
@@ -714,6 +714,39 @@ fn a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_f
         "{failed:?}"
     );
     assert_eq!(ran.status, cli::FAIL);
+}
+
+#[test]
+fn a_signal_that_is_lost_while_the_run_sends_is_recorded_when_it_was() {
+    let slow = |knobs: &mut Knobs| knobs.console.sends_take = ms(100);
+    let (whole, _, status) = boot("slow-sends", &plan(), &instance(), slow);
+    assert_eq!((failures(&whole), status), (Vec::new(), cli::PASS));
+    let place = |cold_boot: &ColdBootRecord, name: &str| {
+        let names = names(&cold_boot.events);
+        names.iter().position(|seen| seen == name).unwrap()
+    };
+    for name in ["Send", "LogRequest"] {
+        let sent = whole.events[place(&whole, name)].at_ns;
+        let gone = Nanos(sent - 70 * MS)..Nanos(sent - 40 * MS);
+        let (cold_boot, ..) = boot(&format!("lost-in-{name}"), &plan(), &instance(), |knobs| {
+            slow(knobs);
+            knobs.capture.no_signal = gone.clone();
+        });
+        let at = place(&cold_boot, name);
+        let [lost, locked, send] = &cold_boot.events[at - 2..=at] else {
+            panic!("three events");
+        };
+        let state = SignalSeen::Lost;
+        assert_eq!(lost.event, EventKind::DisplaySignal { state });
+        assert!(gone.contains(&Nanos(lost.at_ns)), "{lost:?}");
+        let state = SignalSeen::Locked;
+        assert_eq!(locked.event, EventKind::DisplaySignal { state });
+        assert!(
+            gone.end.0 <= locked.at_ns && locked.at_ns < sent,
+            "{locked:?}"
+        );
+        assert_eq!(send.at_ns, sent);
+    }
 }
 
 #[test]

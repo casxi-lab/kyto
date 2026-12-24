@@ -172,15 +172,9 @@ impl<'a> Capture<'a> {
         })
     }
 
-    /// Sends the bytes of `step` to `console`, as an event that the matcher
-    /// records.
-    pub fn send(
-        &mut self,
-        console: &mut dyn Console,
-        step: usize,
-        bytes: &[u8],
-    ) -> Result<(), DeviceError> {
-        let at = console.send(bytes)?;
+    /// Records that the console took the `bytes` of `step` at `at`, also for
+    /// the matcher.
+    pub fn sent(&mut self, step: usize, bytes: &[u8], at: Nanos) {
         let send = EventKind::Send {
             step,
             bytes_base64: Base64(bytes.to_vec()),
@@ -188,7 +182,6 @@ impl<'a> Capture<'a> {
         let received = self.received();
         let event = add(&mut self.events, at, received, send);
         self.matcher.sent(step, event, at.0);
-        Ok(())
     }
 
     /// Closes `console` if this capture opened it.
@@ -265,7 +258,8 @@ mod tests {
         SimRelay::new(&world).command(PowerState::On).unwrap();
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
         assert_eq!(progress(&capture).starts(0, MS), Some(MS));
-        assert_eq!(capture.send(&mut console, 0, b"?"), Ok(()));
+        let sent = console.send(b"?").unwrap();
+        capture.sent(0, b"?", sent);
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
         let outcome = progress(&capture).outcome(0, 2 * MS);
         assert!(

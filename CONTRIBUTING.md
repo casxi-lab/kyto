@@ -210,6 +210,7 @@ released.
 | --- | --- |
 | `electrical/<module>/` | The KiCad project of one electrical module and its bill of materials |
 | `electrical/lib/` | The symbol and footprint libraries that the modules share |
+| `electrical/trial-board/` | A board that only [tries the layout work](electrical/trial-board/README.md). It is not a module of the device and has no revision |
 | `mechanical/dimensions/` | The nominal dimensions that board designs and models share, with their sources |
 | `mechanical/shared/<part>/` | The model of a part that both forms use |
 | `mechanical/landscape/<part>/`, `mechanical/clamshell/<part>/` | The model of a part of one form |

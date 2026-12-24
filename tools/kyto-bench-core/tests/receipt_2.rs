@@ -933,6 +933,21 @@ fn a_frame_that_is_read_late_counts_by_when_it_arrived() {
     let mut late = script.clone();
     late.swap(start, start + 1);
     assert_eq!(receipt(&late), receipt(&script));
+    // One that arrived just when it started counts.
+    let looks = |script: &Script| {
+        let display = receipt(script).entries[0].cold_boots[0].display.clone();
+        display.unwrap().looks
+    };
+    script[start].0 = 2710;
+    script.swap(start, start + 1);
+    let look = &looks(&script)[0];
+    assert_eq!((look.step, look.first.at_ns), (1, 2710 * MS));
+    // A step whose key was never sent has no baseline, whenever a frame is read.
+    let mut unsent = edited(of_step(2), |_| None);
+    let awaits = |act: &Act| matches!(act, Act::Event(EventKind::AwaitRegion { step: 3 }));
+    let start = place(&unsent, &awaits);
+    unsent.insert(start + 1, (2744, Act::Frame(OLD)));
+    assert!(looks(&unsent).iter().all(|look| look.step == 1));
 }
 
 /// The script whose frames after the key are `frames`, each at its time, in
@@ -1701,7 +1716,11 @@ fn reading_checks_what_ties_the_new_keys_together() {
             boot(r).events[10].event = EventKind::DisplaySignal { state }
         }),
         // The tool sets a signal through a device, no instrument has the name
-        // of the role that a meter can name, and a kind is a name.
+        // of another or of the role that a meter can name, and a kind is a name.
+        ("/bench/devices".into(), |r| {
+            let again = r.bench.devices.last().unwrap().clone();
+            r.bench.devices.push(again)
+        }),
         ("/bench/devices".into(), |r| {
             let boot_control = DeviceRole::Role(Role::BootControl);
             r.bench.devices.retain(|device| device.role != boot_control)

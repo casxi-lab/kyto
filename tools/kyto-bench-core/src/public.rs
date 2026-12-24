@@ -1204,6 +1204,11 @@ mod tests {
             &|receipt| receipt["inputs"]["run_plan"]["text"] = PLAN_2.into(),
             "/receipt/inputs/run_plan/text",
         );
+        // Nothing else is asked of the plan: one that is no TOML is read.
+        let mut unread = public.clone();
+        unread.receipt["inputs"]["run_plan"]["text"] = "x".into();
+        let text = unread.render();
+        assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(unread));
         let failed = serde_json::json!({
             "at_ns": 0, "received": 0, "event": "device_error", "role": "input", "detail": "x",
         });

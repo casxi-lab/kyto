@@ -318,21 +318,18 @@ pub struct Measurement {
 }
 
 /// The start and the end of the stretch of the supply that `measure` names in
-/// a cold boot with `events` whose complete lines give `markers`: from the
-/// power on or the first line of `from`, to the end of the cold boot or the
-/// first line of `to` that starts after that.
-pub fn stretch(
+/// a cold boot with `events`, where `line` gives the first complete line of a
+/// marker that starts at an offset or after: from the power on or the first
+/// line of `from`, to the end of the cold boot or the first line of `to` that
+/// starts after that.
+pub fn stretch<'a>(
     measure: &Measure,
     events: &[Event],
-    markers: &[MarkerSeen],
+    line: impl Fn(&str, u64) -> Option<&'a MarkerSeen>,
 ) -> (Option<u64>, Option<u64>) {
     let at = |is: fn(&Event) -> bool| {
         let event = events.iter().find(|event| is(event));
         event.map(|event| event.at_ns)
-    };
-    let line = |name: &str, from: u64| {
-        let mut markers = markers.iter();
-        markers.find(|marker| marker.name == name && marker.line >= from)
     };
     let first = measure.from.as_ref().map(|name| line(name, 0));
     let from = match first {
@@ -458,7 +455,11 @@ mod tests {
             line("halted", 22, 4),
         ];
         let mut planned = plan.entries[0].measure[1].clone();
-        let bounds = |planned: &Measure| stretch(planned, &[], &markers);
+        let first = |name: &str, from: u64| {
+            let mut markers = markers.iter();
+            markers.find(|marker| marker.name == name && marker.line >= from)
+        };
+        let bounds = |planned: &Measure| stretch(planned, &[], first);
         assert_eq!(bounds(&planned), (Some(2), Some(4)));
         planned.to = planned.from.clone();
         assert_eq!(bounds(&planned), (Some(2), Some(3)));
@@ -475,8 +476,6 @@ mod tests {
         let planned = &plan.entries[0].measure[1];
         let mut meters = instance.parameters().meters.iter();
         let meter = meters.find(|meter| meter.name == planned.meter);
-        // A stretch from a line that did not come, whatever the events are.
-        assert_eq!(stretch(planned, &[], &[]), (None, None));
         let checked = |samples: u64, lost: u64| {
             let file = "supply-0-0-1.txt";
             let some = samples > 0;

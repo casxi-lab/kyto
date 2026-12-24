@@ -7,19 +7,26 @@ if [ "$#" -ne 1 ] || [ ! -r "$1" ]; then
   exit 1
 fi
 
-# Git counts only ASCII white space as blank, so read the message as bytes.
+# Read the message as bytes, in every locale.
 LC_ALL=C
 export LC_ALL
 
-# The message as Git keeps it when it strips comments: without the comment
-# lines, and without the scissors line that `git commit -v` writes above the
-# diff and everything below it.
-message=$(sed -e '/^# ------------------------ >8 ------------------------$/,$d' -e '/^#/d' "$1")
+# The message as Git is about to store it. Git strips the comment lines and
+# what `git commit -v` writes below its scissors line only when an editor
+# opened; when none did, as with `git commit -m`, a line that starts with `#`
+# is a line of the message, and Git gives the hook `:` as the editor. `git
+# stripspace` knows the comment character that Git is configured with. It also
+# removes the blank lines at the start and the white space at the end of lines.
+if [ "${GIT_EDITOR-}" = : ]; then
+  message=$(git stripspace <"$1")
+else
+  message=$(sed '/^[^ ]\{1,\} -\{24\} >8 -\{24\}$/,$d' "$1" | git stripspace --strip-comments)
+fi
 
-# The header is the first line that is not blank. Git reads the whole first
-# paragraph as the subject, so the line after the header must be blank.
-header=$(printf '%s\n' "$message" | sed -n '/^[[:space:]]*$/d; p; q')
-next=$(printf '%s\n' "$message" | sed -n '/^[[:space:]]*$/d; n; p; q')
+# Git reads the whole first paragraph as the subject, so the line after the
+# header must be blank.
+header=$(printf '%s\n' "$message" | sed -n 1p)
+next=$(printf '%s\n' "$message" | sed -n 2p)
 
 case "$header" in
   "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0 ;;
@@ -55,7 +62,7 @@ if [ "$length" -gt 72 ]; then
   exit 1
 fi
 
-if printf '%s\n' "$next" | grep -q '[^[:space:]]'; then
+if [ -n "$next" ]; then
   cat >&2 <<EOF
 commit-msg: the line after the header is not blank.
 

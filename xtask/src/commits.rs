@@ -11,9 +11,9 @@
 //!
 //! # Rules
 //!
-//! The step reads a message without its comments: the lines that start with
-//! `#`, and the scissors line that `git commit -v` writes above the diff with
-//! everything below it. The header is the first line that is not blank. A
+//! The step reads a message as Git stores it, so a line that starts with `#`
+//! is a line like any other: Git has already removed the comments that it
+//! writes for the editor. The header is the first line that is not blank. A
 //! header that starts with `Merge `, `Revert `, `fixup! ` or `squash! ` passes,
 //! whatever follows it. Any other header has the form
 //! `<type>[(<scope>)][!]: <description>`, where the type is one of [`TYPES`],
@@ -44,10 +44,6 @@ const EXEMPT: [&str; 4] = ["Merge ", "Revert ", "fixup! ", "squash! "];
 
 /// The longest accepted header, in characters.
 pub const MAX_HEADER: usize = 72;
-
-/// The line above the diff in the message that `git commit -v` gives the
-/// editor.
-const SCISSORS: &str = "# ------------------------ >8 ------------------------";
 
 /// The commits step, with the base taken from [`BASE_VARIABLE`]. The base,
 /// where it came from and the number of commits checked become facts.
@@ -181,19 +177,16 @@ fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
-/// Whether `line` is empty or white space only.
+/// Whether Git reads `line` as blank: it is empty or holds only spaces, tabs
+/// and carriage returns.
 fn is_blank(line: &str) -> bool {
-    line.chars().all(is_space)
+    line.chars().all(|c| matches!(c, ' ' | '\t' | '\r'))
 }
 
 /// The header of a commit message, its first line that is not blank, and the
-/// line after it, both read without the comments of the message.
+/// line after it.
 fn header(message: &str) -> Option<(&str, Option<&str>)> {
-    let mut lines = message
-        .split('\n')
-        .take_while(|line| *line != SCISSORS)
-        .filter(|line| !line.starts_with('#'))
-        .skip_while(|line| is_blank(line));
+    let mut lines = message.split('\n').skip_while(|line| is_blank(line));
     lines.next().map(|header| (header, lines.next()))
 }
 
@@ -294,18 +287,18 @@ mod tests {
     }
 
     #[test]
-    fn skips_comment_and_blank_lines_before_the_header() {
-        let message = "# Please enter the commit message\n\n \t\r\ndocs: describe it\n# trailing";
-        assert_eq!(header(message), Some(("docs: describe it", None)));
+    fn skips_blank_lines_before_the_header() {
+        let message = "\n \t\r\ndocs: describe it\n";
+        assert_eq!(header(message), Some(("docs: describe it", Some(""))));
         assert_eq!(problem(message), None);
-        assert_eq!(header("#only\n\n"), None);
-        assert_eq!(
-            problem("# only a comment\n"),
-            Some("the message has no header".to_string())
-        );
-        assert_eq!(problem(""), Some("the message has no header".to_string()));
-        // A line that starts with white space before `#` is not a comment.
-        assert!(problem(" # docs: x").is_some());
+        for message in ["", "\n \n"] {
+            assert_eq!(
+                problem(message),
+                Some("the message has no header".to_string())
+            );
+        }
+        // Git has stored the message, so `#` starts no comment in it.
+        assert!(problem("# Heading of the message\n\ndocs: x").is_some());
     }
 
     #[test]
@@ -352,23 +345,38 @@ mod tests {
         assert_eq!(problem(&format!("docs: x\n\n{}", "y".repeat(200))), None);
     }
 
-    /// Runs `.githooks/commit-msg` with `sh` in the C locale on `message` and
-    /// says whether it passes.
-    fn hook_passes(name: &str, message: &str) -> bool {
-        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let target = crate_dir.join("target");
+    /// The directory of the hooks of this repository.
+    fn hooks() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../.githooks")
+    }
+
+    /// Whether `.githooks/commit-msg` passes `message`, which `editor` says
+    /// that Git let the user edit. Checks that the locale makes no difference;
+    /// a locale that the machine lacks counts as `C`.
+    fn hook_passes(name: &str, message: &str, editor: bool) -> bool {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
         fs::create_dir_all(&target).unwrap();
         let file = target.join(format!("commits-test-hook-{name}-{}", std::process::id()));
         fs::write(&file, message).unwrap();
-        let status = Command::new("sh")
-            .arg(crate_dir.join("../.githooks/commit-msg"))
-            .arg(&file)
-            .env("LC_ALL", "C")
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
+        let passes = ["C", "C.UTF-8", "en_US.UTF-8"].map(|locale| {
+            Command::new("sh")
+                .arg(hooks().join("commit-msg"))
+                .arg(&file)
+                .env("LC_ALL", locale)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "core.commentChar")
+                .env("GIT_CONFIG_VALUE_0", "#")
+                .env("GIT_EDITOR", if editor { "editor" } else { ":" })
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        });
         fs::remove_file(&file).unwrap();
-        status.success()
+        assert!(passes.iter().all(|&pass| pass == passes[0]), "{name}");
+        passes[0]
     }
 
     #[test]
@@ -380,7 +388,7 @@ mod tests {
             for (length, passes) in [(MAX_HEADER, true), (MAX_HEADER + 1, false)] {
                 let message = format!("docs: {}\n", character.repeat(length - 6));
                 assert_eq!(problem(&message).is_none(), passes, "{name} {length}");
-                let hook = hook_passes(&format!("{name}-{length}"), &message);
+                let hook = hook_passes(&format!("{name}-{length}"), &message, false);
                 assert_eq!(hook, passes, "hook: {name} {length}");
             }
         }
@@ -388,35 +396,95 @@ mod tests {
 
     #[test]
     fn a_blank_line_follows_the_header_as_in_the_hook() {
-        let scissors = format!("docs: x\n\n{SCISSORS}\ndiff --git a/x b/x\n");
-        let cut = format!("docs: x\n{SCISSORS}\ndiff --git a/x b/x\n");
         for (name, message) in [
             ("no-body", "docs: x\n"),
             ("no-line-end", "docs: x"),
             ("body", "docs: x\n\nBody.\n"),
             ("white-space", "docs: x\n \t\nBody.\n"),
             ("carriage-returns", "docs: x\r\n\r\nBody.\r\n"),
-            ("comment", "docs: x\n# comment\n\nBody.\n"),
-            ("scissors", scissors.as_str()),
-            ("scissors-only", cut.as_str()),
+            ("hash-in-the-body", "docs: x\n\n#29 is the reason.\n"),
             ("merge", "Merge branch 'main' into topic\nConflicts: a\n"),
             ("revert", "Revert \"feat: x\"\nThis reverts a commit.\n"),
             ("fixup", "fixup! docs: x\nBody.\n"),
         ] {
             assert_eq!(problem(message), None, "{name}");
-            assert!(hook_passes(name, message), "hook: {name}");
+            assert!(hook_passes(name, message, false), "hook: {name}");
         }
         for (name, message) in [
             ("body-at-once", "docs: x\nBody.\n"),
             ("body-at-once-no-line-end", "docs: x\nBody."),
             ("carriage-return-at-once", "docs: x\r\nBody.\r\n"),
-            ("comment-between", "docs: x\n# comment\nBody.\n"),
-            ("indented-hash", "docs: x\n  # not a comment\n"),
+            ("hash-at-once", "docs: x\n#29 is the reason.\n"),
             ("no-break-space", "docs: x\n\u{a0}\nBody.\n"),
+            ("form-feed", "docs: x\n\u{c}\nBody.\n"),
         ] {
             let found = problem(message).unwrap_or_default();
             assert!(found.contains("is not blank"), "{name}: {found}");
-            assert!(!hook_passes(name, message), "hook: {name}");
+            assert!(!hook_passes(name, message, false), "hook: {name}");
+        }
+    }
+
+    #[test]
+    fn the_hook_reads_an_edited_message_without_its_comments() {
+        let scissors =
+            "# ------------------------ >8 ------------------------\ndiff --git a/x b/x\n";
+        for (name, message, passes) in [
+            ("comment", "docs: x\n# comment\n\nBody.\n".to_string(), true),
+            ("comment-first", "# comment\ndocs: x\n".to_string(), true),
+            ("scissors", format!("docs: x\n\n{scissors}"), true),
+            ("scissors-at-once", format!("docs: x\n{scissors}"), true),
+            (
+                "comment-between",
+                "docs: x\n# comment\nBody.\n".to_string(),
+                false,
+            ),
+            (
+                "indented-hash",
+                "docs: x\n  # not a comment\n".to_string(),
+                false,
+            ),
+            ("only-comments", "# comment\n".to_string(), false),
+        ] {
+            let edited = hook_passes(&format!("edited-{name}"), &message, true);
+            assert_eq!(edited, passes, "{name}");
+        }
+    }
+
+    #[test]
+    fn git_runs_the_hook_on_the_message_that_it_stores() {
+        let scratch = Scratch::new("hook");
+        // The editor writes the header on the first line, above what Git put
+        // there.
+        let editor = "f() { { echo 'docs: describe it'; cat \"$1\"; } >\"$1.new\" && mv \"$1.new\" \"$1\"; }; f";
+        for (args, stored) in [
+            (vec!["-m", "docs: describe it"], Some("docs: describe it")),
+            (vec!["-m", "docs: describe it\n#29 is the reason"], None),
+            (
+                vec!["-m", "docs: describe it\n\n#29 is the reason"],
+                Some("docs: describe it\n\n#29 is the reason"),
+            ),
+            (vec!["-m", "# Heading\n\ndocs: describe it"], None),
+            (vec![], Some("docs: describe it")),
+            (vec!["--verbose"], Some("docs: describe it")),
+        ] {
+            for character in ["#", ";"] {
+                let status = scratch
+                    .command(&["-c", &format!("core.commentChar={character}")])
+                    .arg("-c")
+                    .arg(format!("core.hooksPath={}", hooks().display()))
+                    .args(["commit", "--quiet", "--allow-empty", "--no-gpg-sign"])
+                    .args(&args)
+                    .env("GIT_EDITOR", editor)
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert_eq!(status.success(), stored.is_some(), "{character} {args:?}");
+                if let Some(stored) = stored {
+                    let message = scratch.git(&["log", "-1", "--format=%B"], None);
+                    assert_eq!(message, stored, "{character} {args:?}");
+                    assert_eq!(problem(&message), None, "{character} {args:?}");
+                }
+            }
         }
     }
 
@@ -471,15 +539,23 @@ mod tests {
             scratch
         }
 
-        fn git(&self, args: &[&str], input: Option<&str>) -> String {
-            let mut child = repo::git(&self.dir)
+        /// A Git command with the arguments `args`.
+        fn command(&self, args: &[&str]) -> Command {
+            let mut command = repo::git(&self.dir);
+            command
                 .args(args)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_AUTHOR_NAME", "Test")
                 .env("GIT_AUTHOR_EMAIL", "test@example.org")
                 .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.org")
+                .env("GIT_COMMITTER_EMAIL", "test@example.org");
+            command
+        }
+
+        fn git(&self, args: &[&str], input: Option<&str>) -> String {
+            let mut child = self
+                .command(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()

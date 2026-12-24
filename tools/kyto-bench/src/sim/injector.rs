@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use kyto_bench_core::steps::{KEYBOARD_PAGE, MAX_HELD};
 
 use crate::device::{
-    Answer, Clock, DeviceError, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState,
+    Answer, DeviceError, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState,
 };
 
 use super::world::{SimWorld, World};

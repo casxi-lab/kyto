@@ -4,7 +4,7 @@
 //! else.
 
 use kyto_bench_core::instance::Meter;
-use kyto_bench_core::plan::Entry;
+use kyto_bench_core::plan::{Entry, Measure};
 use kyto_bench_core::progress::Progress;
 use kyto_bench_core::receipt::Event;
 use kyto_bench_core::records::{Measurement, samples_file};
@@ -23,7 +23,7 @@ impl<'a> Measuring<'a> {
     /// The stretches of `entry` on a bench with `meters`, before the cold
     /// boot. The plan was checked: the bench has every meter that it names.
     pub fn new(entry: &'a Entry, meters: &'a [Meter]) -> Self {
-        let stretch = |planned| {
+        let stretch = |planned: &'a Measure| {
             let named = |meter: &&Meter| meter.name == planned.meter;
             Some(Stretch::new(planned, meters.iter().find(named)?))
         };

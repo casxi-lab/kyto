@@ -17,13 +17,15 @@ and checks public versions.
 The command of the tool, `kyto-bench`, has three subcommands. `run` reads a
 run plan and an instance configuration, checks the payload of every entry,
 runs the plan on the bench that the configuration describes, and writes the
-receipt of the run, `receipt.json`, and its public version,
-`receipt.public.json`, into a new directory. `power-off` and `publish`
-switch the supply of a bench off and publish the payload of one entry, as
-[commands without a run](#commands-without-a-run) describes. The tool drives
-devices of four real kinds, one for each role, and devices of the kind
-`simulated` for every role, which the [local settings](#local-settings)
-describe; a bench's devices are all simulated or all real. From the
+receipt of the run, `receipt.json`, its public version,
+`receipt.public.json`, and the [samples of each
+measurement](#measurements-in-a-receipt) into a new directory. `power-off` and
+`publish` switch the supply of a bench off and publish the payload of one
+entry, as [commands without a run](#commands-without-a-run) describes. The
+tool drives devices of four real kinds, one for each role of version 1, and
+devices of the kind `simulated` for every role, which the
+[local settings](#local-settings) describe; a bench's devices are all
+simulated or all real. From the
 repository root, this command runs the example run plan on the simulated
 devices of the example instance configuration,
 [`tools/examples/instance.toml`](../../tools/examples/instance.toml), whose
@@ -42,13 +44,14 @@ It prints its result and the path of the receipt,
 `PASS: tools/target/example-run/receipt.json`. `--payload-root` is the
 directory that holds the `payload_dir` of every entry, and `--out` a
 directory that does not exist yet, which the command creates, so another
-run needs another one. The exit status gives the result:
+run needs another one. Four more options make the run one
+[part of a longer one](#parts-of-a-series). The exit status gives the result:
 
 | Status | Result |
 | --- | --- |
 | 0 | The run is `"PASS"` |
 | 1 | The run is `"FAIL"` |
-| 2 | A usage or input error: the command line is not valid, the run plan or the instance configuration cannot be read, a document does not pass its checks, the bench cannot be opened or the output directory cannot be created; or the receipt cannot be written, and the error gives the result of the run. No receipt is left: a receipt that cannot be written whole is removed |
+| 2 | A usage or input error: the command line is not valid, the run plan, the instance configuration, a picture of the plan or the receipt of the part before cannot be read, a document does not pass its checks, the bench cannot be opened or the output directory cannot be created; or the receipt cannot be written, and the error gives the result of the run. No receipt is left: a receipt that cannot be written whole is removed, and so are the samples written before it |
 | 3 | The run is `"BENCH FAULT"` |
 | 4 | The run was [refused](#refused-runs) before any power command; the receipt says why |
 | 5 | The receipt was written, but not its public version: the [leak check](#the-leak-check) refused it, and the error names the rule and the field of each value found, or it cannot be written, and the error says why. The receipt gives the verdict or the refusal |
@@ -64,7 +67,9 @@ messages on standard error start with `kyto-bench: `.
 `kyto-bench power-off --instance <file>` opens the bench of an instance
 configuration, sends one power off, without a retry, and takes readings
 until they confirm it, as a run confirms a power off, or `off_timeout_ms`
-has passed. It writes no receipt and does not stop for an interrupt. It
+has passed. On a bench with an [injector](#instance-configurations-of-version-2)
+it tells the injector to disconnect its keyboard first, as a run does before
+every power off, and sends the power off whatever the injector says. It writes no receipt and does not stop for an interrupt. It
 takes no lock, so that it works while a run holds the bench; on a bench of
 real devices it first says when a run or a publication holds the
 [TFTP directory](#local-settings) of the bench, since that run's receipt
@@ -78,7 +83,7 @@ to confirm the supply off. Its exit status:
 | --- | --- |
 | 0 | Readings confirmed the power off; standard output gives the last reading |
 | 2 | A usage or input error: the command line is not valid, the instance configuration cannot be read or does not pass its checks, or the bench cannot be opened |
-| 3 | `BENCH FAULT`: readings did not confirm the power off, or a device failed: the power switch, so that the power off was not sent, or the meter, such as one that cannot be opened, after it was sent; standard error says which, and whether the power off was sent, with the last reading |
+| 3 | `BENCH FAULT`: readings did not confirm the power off, or a device failed: the power switch, so that the power off was not sent, or the meter, such as one that cannot be opened, after it was sent; standard error says which, and whether the power off was sent, with the last reading. Or the injector did not say within `link_timeout_ms` that it disconnected its keyboard, also when readings confirmed the power off |
 | 101 | An error of the tool itself |
 
 `kyto-bench publish --plan <file> --instance <file> --payload-root <dir>
@@ -122,11 +127,10 @@ format: `format`, a fixed name, and `format_version`, an integer. Receipts
 and their public versions are JSON; the other documents are TOML. The tool
 reads these two keys first, so a document of another format or version is
 refused with its format and version named. This version of the tool reads
-versions 1 and 2 of the TOML documents, and reads and writes version 1 of
-receipts and their public versions; it runs documents of version 1 only, and
-[version 2](#version-2) is a draft. A document is checked against exactly the
-version it declares. Until
-a bench keeps the first record of a run made with a version of a format, that
+versions 1 and 2 of every document and writes receipts and their public
+versions in version 2; the sections before [version 2](#version-2) describe
+version 1. A document is checked against exactly the version it declares.
+Until a bench keeps the first record of a run made with a version of a format, that
 version may still change; from then on, any change to the format gives it a
 new version.
 
@@ -681,8 +685,8 @@ required, and the list can be empty. `[devices]` holds no address, relay
 channel or local path. Reading a configuration checks only the form of
 `kind`. A run opens the device of each role with the driver of its kind, and
 a kind that the tool has no driver for is an input error. The tool has the
-kind `simulated` for every role, and for each role one kind of real device:
-`lcus-1`, `ina228-mcp2221`, `serial` and `tftp-directory`, which the
+kind `simulated` for every role, and for each of these four one kind of real
+device: `lcus-1`, `ina228-mcp2221`, `serial` and `tftp-directory`, which the
 [local settings](#local-settings) describe. A bench's devices are all
 simulated or all real, and a mix is an input error.
 
@@ -1912,15 +1916,21 @@ plan. Re-deriving gives:
 
 ## Version 2
 
-**This section is a draft: the tool reads all six formats of version 2 and
-writes its receipts and public versions, but it does not yet run a board
-description, an instance configuration or a run plan of version 2.** The
-section describes version 2 of the six formats,
-which adds what a bench needs to press keys, look at the board's display,
-choose how a board boots and measure its supply. Everything that this page
-says of version 1 holds for version 2 too, unless this section says
-otherwise. Version 2 takes no key of version 1 away and changes the meaning
-of none.
+This section describes version 2 of the six formats, which adds what a bench
+needs to press keys, look at the board's display, choose how a board boots and
+measure its supply. Everything that this page says of version 1 holds for
+version 2 too, unless this section says otherwise. Version 2 takes no key of
+version 1 away and changes the meaning of none.
+
+The tool runs documents of version 2 on simulated devices of every role. It
+has no driver yet for a real device of the roles `input`, `capture`,
+`boot_control` and `usb_loader`, for a real instrument, for measuring the
+supply with the real device of `power_confirmation`, or for finding a real
+device by its `bind`: an instance configuration of real devices with one of
+these is an input error. The simulated board of the command takes every key,
+shows a black display, takes a payload over USB at once and draws the same
+current whenever it is on; and a simulated device can have a `bind`, which
+finds nothing.
 
 ### Versions together
 
@@ -2489,6 +2499,13 @@ could find. No document holds these values: they come from the options of
 `run`, which reads the receipt of the part before and takes its digest, its
 `id` and its `count` from it. A part whose verdict is `"BENCH FAULT"` is a
 part like any other.
+
+| Option of `run` | What it does |
+| --- | --- |
+| `--series <id>` | Makes the run part 0 of the series `id` |
+| `--count <n>` | With `--series`: how many parts the whole is to have, 1 or more; `null` when left out |
+| `--after <receipt>` | Makes the run the part after the one whose receipt this file is. That receipt has a `series`, its run plan is the same file as that of this run, byte for byte, and it is not the last part of its `count` |
+| `--unrecorded <n>` | With either of the two: how many runs were started as this part and left no receipt; 0 when left out |
 
 #### Devices in a receipt
 

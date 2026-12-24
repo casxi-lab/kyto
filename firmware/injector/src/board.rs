@@ -44,8 +44,9 @@ pub fn start_watchdog(peripheral: Peri<'static, WATCHDOG>, timeout: Duration) ->
 /// Sets what a reset by the watchdog covers, and says whether both registers
 /// read back as written. The clock of the power manager must leave the
 /// reference clock before a reset that covers the clocks (section 12.15.2,
-/// AUXCTRL, bit 0). `embassy_rp::init` releases the reset of the block that
-/// holds that bit; after a fault before that it is released here.
+/// AUXCTRL, bit 0). The block that holds that bit starts in its reset (section
+/// 7.5.3, RESET, bit 20). `embassy_rp::init` releases it; after a fault before
+/// that it is released here.
 fn set_reset_scope() -> bool {
     pac::RESETS.reset().modify(|value| value.set_syscfg(false));
     cortex_m::asm::delay(SETTLE);

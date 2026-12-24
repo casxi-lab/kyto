@@ -1,10 +1,10 @@
 //! The repository as Git tracks it.
 //!
-//! What the checks read by themselves are tracked files, so a fresh clone and a
-//! working copy with build output or ignored files give the same result. Only
-//! Cargo reads the working copy: in the fmt, clippy and test steps, when the
-//! crates step asks it for the packages, and in the first of the two builds of
-//! the firmware step.
+//! What the checks read of the repository by themselves are tracked files, so a
+//! fresh clone and a working copy with build output or ignored files give the
+//! same result. Only Cargo reads the working copy: in the fmt, clippy and test
+//! steps, when the crates step asks it for the packages, and in the first of the
+//! two builds of the firmware step.
 
 use std::collections::BTreeMap;
 use std::fs;

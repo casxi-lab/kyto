@@ -34,9 +34,10 @@ fails:
 1. `fmt`, in the `xtask`, `tools` and `firmware` workspaces in this order;
 2. `crates`: the packages that Cargo resolves for the firmware are those of
    `firmware/allowed-crates.toml`, which also lists the parts of Rust's own
-   library; the texts of their licenses are there; and no file of the firmware
-   holds a word that leads to the one-time programmable memory of the RP2350, as
-   [Firmware](#firmware) describes;
+   library; the texts of their licenses are there; and no text file of the
+   firmware that the compiler could read as code holds a word that leads to the
+   one-time programmable memory of the RP2350, as [Firmware](#firmware)
+   describes;
 3. `clippy` with warnings as errors in the three workspaces and once more on
    each image for its chip, because on the host its program is empty; then
    `test` in the three workspaces;
@@ -359,9 +360,10 @@ not the images. The manifest of the images says so too, in `for_boards` and
   may lift that, for the modules of its board support that it names, with the
   reason beside it, and every place has a `SAFETY` comment. Code that writes
   registers names the section of the datasheet, or the line of the library,
-  that it relies on. An image holds no code that decides an order, a time limit
-  or a refusal: such code goes into a package without unsafe code that is
-  tested on the host.
+  that it relies on. An image holds the start of the chip, its watchdog and the
+  access to its peripherals. What the device does with them, in which order,
+  within which time and what it refuses, is decided in a package without unsafe
+  code that is tested on the host.
 - **Packages.** They come only from crates.io, in exact versions.
   [`firmware/allowed-crates.toml`](firmware/allowed-crates.toml) lists every
   package that Cargo resolves, with its version, its features, the license
@@ -385,12 +387,13 @@ not the images. The manifest of the images says so too, in `for_boards` and
 - **One-time programmable memory.** The firmware, the checks and the bench tool
   never write that of the RP2350, and no image turns on secure boot. The
   libraries hold functions and registers that could, so the `crates` step
-  refuses a file of the firmware that holds one of their names. The names
-  were taken from the sources of the pinned versions; a change of version
-  takes them again. The `firmware` step refuses an image whose header for the
-  boot ROM says more than the kind of the program, since a version in it can
-  make the boot ROM write this memory. Both find a slip. They cannot show that
-  an image is unable to write it.
+  refuses a file of the firmware that holds one of their names, except in its
+  documents, license texts, lock file and package list. The names were taken
+  from the sources of the pinned versions; a change of version takes them again.
+  The `firmware` step refuses an image whose header for the boot ROM says more
+  than the kind of the program, since a version in it can make the boot ROM
+  write this memory. Both find a slip. They cannot show that an image is unable
+  to write it.
 - **Two equal builds.** The `firmware` step builds every image in the working
   copy and in a copy of the tracked files in another directory. The ELF files,
   the UF2 files and the flat images, from the start of the flash to the end that
@@ -430,9 +433,11 @@ These rules apply from the first image that may be written to a board.
 
   Then check that `manifest.json` has `for_boards` and `clean` as `true` and the
   `commit` and `run` that were asked for, that its `image.sha256` is the one in
-  the authorization, and that the digest printed is its `uf2.sha256`. The log
-  and the receipt of the same run show both digests too. Where there is no
-  `shasum`, `sha256sum` prints the same.
+  the authorization, and that the digest printed is its `uf2.sha256`. The
+  receipt of the same run, in the artifact `check-receipt-<commit>-<attempt>`,
+  holds both digests too. The log does not: the digest that it shows is that of
+  the archive that was uploaded. Where there is no `shasum`, `sha256sum` prints
+  the same.
 - **The record of a writing** holds the number of the run, the commit, the name
   of the file and both digests.
 - **A copy of every image that was written.** GitHub deletes the files of a run
@@ -801,11 +806,12 @@ kyto uses two licenses, chosen by path. Every file under `tools/`, `xtask/`,
 `firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
 `rust-toolchain.toml`, is released under the [MIT License](LICENSE-MIT); the
 bench tool is under `tools/`. The license texts of other projects in
-`firmware/licenses/` are theirs. Every other file, including the design files, models, bills of
-materials, manufacturing outputs, exports, print models, the bench hardware
-under `bench/`, the measurement, mockup and fit-test records, the README and
-the other documentation, is released under the CERN Open Hardware Licence
-Version 2 – Permissive ([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
+`firmware/licenses/` are theirs. Every other file, including the design files,
+models, bills of materials, manufacturing outputs, exports, print models, the
+bench hardware under `bench/`, the measurement, mockup and fit-test records,
+the README and the other documentation, is released under the CERN Open
+Hardware Licence Version 2 – Permissive
+([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
 
 The copyright holders are the casξ Authors, listed in [AUTHORS](AUTHORS).
 Contributions are accepted under the license of the path they are made in.

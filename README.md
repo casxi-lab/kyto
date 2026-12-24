@@ -140,9 +140,9 @@ known revision of the tool wrote it on real devices. The firmware in
 `firmware/` has one image, for the key injector of the bench, which so far only
 starts its chip and must not be written to a board yet. Apart from the bench
 tool, the board descriptions, the formats of run plans and receipts, the bench
-self-test and this image, none of the items above exists today. Until a power circuit exists, the
-development boards, a whole Raspberry Pi 5 board and a Compute Module 5 in its
-official IO board, run from a stable external supply.
+self-test and this image, none of the items above exists today. Until a power
+circuit exists, the development boards, a whole Raspberry Pi 5 board and a
+Compute Module 5 in its official IO board, run from a stable external supply.
 
 The repository checks run from the repository root:
 
@@ -224,9 +224,10 @@ kyto uses two licenses, chosen by path. Every file under `tools/`, `xtask/`,
 `firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
 `rust-toolchain.toml`, is released under the [MIT License](LICENSE-MIT); the
 bench tool is under `tools/`. The license texts of other projects in
-`firmware/licenses/` are theirs. Every other file, including the design files, models, bills of
-materials, manufacturing outputs, exports, print models, the bench hardware
-under `bench/`, the measurement, mockup and fit-test records, the README and
-the other documentation, is released under the CERN Open Hardware Licence
-Version 2 – Permissive ([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
+`firmware/licenses/` are theirs. Every other file, including the design files,
+models, bills of materials, manufacturing outputs, exports, print models, the
+bench hardware under `bench/`, the measurement, mockup and fit-test records,
+the README and the other documentation, is released under the CERN Open
+Hardware Licence Version 2 – Permissive
+([LICENSE-CERN-OHL-P-2.0](LICENSE-CERN-OHL-P-2.0)).
 Copyright (c) 2026 The casξ Authors; see [AUTHORS](AUTHORS).

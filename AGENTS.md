@@ -113,10 +113,10 @@
   `xtask/`, `firmware/`, `.githooks/`, `.github/` and `.cargo/`, and
   `rust-toolchain.toml`, is released under the MIT License; the bench tool is
   under `tools/`. The license texts of other projects in `firmware/licenses/`
-  are theirs. Every other file, including the design files, models, bills of materials,
-  manufacturing outputs, exports, print models, the bench hardware under
-  `bench/`, the measurement, mockup and fit-test records, the README and the
-  other documentation, is released under the CERN Open Hardware Licence
+  are theirs. Every other file, including the design files, models, bills of
+  materials, manufacturing outputs, exports, print models, the bench hardware
+  under `bench/`, the measurement, mockup and fit-test records, the README and
+  the other documentation, is released under the CERN Open Hardware Licence
   Version 2 – Permissive. Put a new file where its license applies, in the
   directory that the layout in `CONTRIBUTING.md` gives it.
 - Commit a model from another maker only after its license is checked; list it

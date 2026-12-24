@@ -1218,8 +1218,15 @@ mod tests {
 
     #[test]
     fn the_library_of_rust_has_the_texts_of_its_licenses() {
+        // The texts of the repository, with the toolchain that the list names.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let tree = Tree::load(root).unwrap();
+        let repository = Tree::load(root).unwrap();
+        let mut files: Vec<(&str, &str)> = repository
+            .texts()
+            .filter(|(path, _)| path.starts_with("firmware/licenses/"))
+            .collect();
+        files.push((TOOLCHAIN, "[toolchain]\nchannel = \"1.99.0\"\n"));
+        let tree = Tree::from_files(&files);
         let texts = |from: &str, to: &str| {
             assert!(LISTED.contains(from), "{from}");
             let list = parse_list(&LISTED.replacen(from, to, 1)).unwrap();

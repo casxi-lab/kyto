@@ -158,9 +158,9 @@ boot is not powered.
 ## Work bounds
 
 - A plan has 1 to 100 entries, each of 1 to 100 cold boots; every list of an
-  entry has at most 100 items, and a plan at most 1000 line patterns, both
-  checked before any pattern is compiled; a compiled pattern is at most
-  64 KiB.
+  entry has at most 100 items, but in version 2 up to 1000 steps, and a plan
+  at most 1000 line patterns, all checked before any pattern is compiled; a
+  compiled pattern is at most 64 KiB.
 - A cold boot captures at most the `max_capture_bytes` of its entry, at most
   16777216 bytes, in at most 65536 chunks; reaching either limit ends the
   cold boot and fails `console.byte_limit`.
@@ -244,14 +244,15 @@ boot is not powered.
     `console.byte_limit` fails exactly when the record ends the cold boot at a
     limit of the capture; and an index of any offsets and times describes the
     bytes exactly when it keeps the rules of an index;
-  - `fuzz_run_plans`, 4000 cases (`PLAN_CASES`): changed run plans are read or
-    refused with a `PlanError`, never with a panic; a plan that is read keeps
-    its text byte for byte and the limits of a plan, its reference and those
-    of its entries included, and checking it against the board description
-    does not panic; a plan whose only change sets a `cold_boots`,
-    `boot_timeout_ms`, `max_capture_bytes`, `timeout_ms`, `send` or
-    `reference` at or just past a limit of a run plan is read exactly when the
-    limit allows the value;
+  - `fuzz_run_plans`, 4000 cases (`PLAN_CASES`): run plans, one with every
+    key of version 2 among them, changed also by lines that only version 2
+    has, are read or refused with a `PlanError`, never with a panic; a plan
+    that is read keeps its text byte for byte and the limits of a plan, its
+    reference and those of its entries included, and checking it against the
+    board description and a bench of either version does not panic; a plan whose
+    only change sets a `cold_boots`, `boot_timeout_ms`, `max_capture_bytes`,
+    `timeout_ms`, `period_ms`, `send` or `reference` at or just past a limit
+    of a run plan is read exactly when the limit allows the value;
   - `fuzz_receipts`, 100 cases (`RECEIPT_CASES`): runs of the example run
     plan, with one cold boot of each entry, on simulated devices whose board
     writes changed example console output; in one case of five, each entry has

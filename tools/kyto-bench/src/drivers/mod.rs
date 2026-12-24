@@ -26,7 +26,8 @@ use kyto_bench_os::tty::catch_interrupts;
 use crate::device::{Clock, DeviceError, MeterConfirm, Quantity, Role};
 use crate::env::{Bench, Interrupt};
 
-/// The kind of the real device of each role, in the order of [`Role::ALL`].
+/// The kind of the real device of each role, in the order of
+/// [`Role::REQUIRED`].
 pub const KINDS: [&str; 4] = ["lcus-1", ina228::KIND, "serial", tftp::KIND];
 
 const MIXED: &str = "a bench's devices are all simulated or all real";
@@ -40,8 +41,9 @@ const NO_METER_SETTINGS: &str =
 /// the two are mixed.
 pub fn real(instance: &Instance) -> Result<bool, String> {
     let mut real = 0;
-    for (role, driver) in Role::ALL.into_iter().zip(KINDS) {
-        let kind = &instance.devices().device(role).kind;
+    for (role, driver) in Role::REQUIRED.into_iter().zip(KINDS) {
+        let device = instance.devices().device(role);
+        let kind = device.map_or("", |device| device.kind.as_str());
         if kind != driver && kind != SIMULATED {
             let no = format!("this build has no {role} device of the kind {kind}");
             return Err(no);
@@ -393,7 +395,7 @@ mod tests {
             // key names alone.
             let devices = instance.devices();
             assert_eq!(
-                Role::ALL.map(|role| devices.device(role).kind.as_str()),
+                Role::REQUIRED.map(|role| devices.device(role).unwrap().kind.as_str()),
                 KINDS
             );
             assert!(!devices.any_simulated());
@@ -438,7 +440,7 @@ mod tests {
         // template shows as a comment.
         let kinds = |table: &toml::Table| {
             let devices = table["devices"].as_table().unwrap();
-            Role::ALL.map(|role| devices[role.name()]["kind"].clone())
+            Role::REQUIRED.map(|role| devices[role.name()]["kind"].clone())
         };
         assert_eq!(kinds(&tables[0]), kinds(&tables[1]));
         let loopback = toml::Value::Table(toml::from_str(

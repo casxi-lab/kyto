@@ -1,26 +1,28 @@
 //! Run plans: the payloads a run boots and what each cold boot must show
 //! (`docs/bench/formats.md`, run plans). A plan is read strictly by
 //! [`RunPlan::parse`]; [`RunPlan::check`] checks its references to the board
-//! description and to the pinned sets of the instance configuration.
+//! description and to the pinned sets of the instance configuration, and
+//! [`RunPlan::check_bench`] what else a plan needs of a bench.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 
-use crate::board::Board;
+use crate::board::{Board, Level, NETWORK};
+use crate::capability;
 use crate::digest::Sha256;
-use crate::document::{Header, NOT_A_NAME, bounded, check, is_line_text, is_name};
-use crate::instance::{Pin, PinnedFile};
+use crate::document::{
+    Header, NOT_A_NAME, Version, bounded, check, first_new, is_line_text, is_name,
+};
+use crate::instance::{CaptureParameters, Instance, MAX_SIDE, Pin, PinnedFile, SetBy};
 use crate::names::{self, PayloadName};
 use crate::pattern::LinePattern;
+use crate::steps::{self, Step};
 use crate::write::WriteEnables;
 
 /// The `format` of a run plan.
 pub const FORMAT: &str = "kyto-bench run plan";
-
-/// The `format_version` of a run plan that this tool reads.
-pub const FORMAT_VERSION: i64 = 1;
 
 /// The prefix of the names by which an entry refers to the markers of the
 /// board description, as in `board.network_boot`.
@@ -32,22 +34,68 @@ pub const DEFAULT_CAPTURE_BYTES: u64 = 4 << 20;
 /// The largest capture limit of a cold boot, in bytes.
 pub const MAX_CAPTURE_BYTES: u64 = 16 << 20;
 
-/// The most line patterns of a plan, `line` and `expect` of every entry.
+/// The most line patterns of a plan: `line`, `expect` and `trace` of every
+/// entry.
 pub const MAX_PATTERNS: usize = 1000;
 
+/// The most pixels of a picture.
+pub const MAX_PICTURE_PIXELS: u64 = 262_144;
+
+/// The most bytes of the pictures of a plan, three for each pixel.
+pub const MAX_PICTURE_BYTES: u64 = 16 << 20;
+
+/// The keys that only version 2 has.
+const NEW: [&str; 10] = [
+    "pictures",
+    "entries.boot_method",
+    "entries.board_state",
+    "entries.regions",
+    "entries.after_failed_step",
+    "entries.system_log",
+    "entries.measure",
+    "entries.steps.wait_ms",
+    "entries.steps.inject",
+    "entries.steps.expect_region",
+];
+
+pub(crate) const MAX_MS: u64 = 3_600_000;
+pub(crate) const MAX_SEND: usize = 4096;
 const MAX_ITEMS: usize = 100;
-const MAX_MS: u64 = 3_600_000;
+/// The most steps of an entry of version 2.
+const MAX_STEPS: usize = 1000;
 const MAX_REFERENCE: usize = 1024;
-const MAX_SEND: usize = 4096;
 
 /// A run plan. It keeps its text, which receipts record verbatim.
 #[derive(Clone, Debug)]
 pub struct RunPlan {
     text: String,
+    version: Version,
     /// The id of the board description.
     pub board: String,
     pub reference: Option<String>,
+    /// The pictures that regions are compared with.
+    pub pictures: Vec<Picture>,
     pub entries: Vec<Entry>,
+}
+
+/// A picture that regions are compared with: a file of `width` by `height`
+/// pixels, row by row from the top left, a byte each of red, green and blue.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picture {
+    pub name: String,
+    /// The file, below the payload root.
+    pub file: PayloadName,
+    pub sha256: Sha256,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Picture {
+    /// How many pixels it has.
+    pub fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
 }
 
 /// One entry of a run plan: a payload, booted `cold_boots` times, and what
@@ -83,6 +131,7 @@ pub struct Entry {
     #[serde(default)]
     pub before_first_send: Vec<String>,
     /// `None` when the entry has no steps; see [`Entry::steps`].
+    #[serde(default, deserialize_with = "steps::numbered")]
     pub steps: Option<Vec<Step>>,
     /// `false` when the entry has no steps.
     pub sends: Option<bool>,
@@ -92,6 +141,70 @@ pub struct Entry {
     pub segments: Vec<Segment>,
     #[serde(default)]
     pub writes: WriteEnables,
+    /// The way in which the board boots, one of its description.
+    #[serde(default = "network")]
+    pub boot_method: String,
+    /// The levels of signals that the entry needs; see [`Entry::level`].
+    #[serde(default)]
+    pub board_state: BTreeMap<String, Level>,
+    #[serde(default)]
+    pub regions: Vec<Region>,
+    #[serde(default)]
+    pub after_failed_step: AfterFailedStep,
+    pub system_log: Option<SystemLog>,
+    #[serde(default)]
+    pub measure: Vec<Measure>,
+}
+
+/// A part of the display, in pixels of the captured frame from its top left
+/// corner.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub name: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What follows a step that failed; the cold boot does not pass either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AfterFailedStep {
+    /// The end of the cold boot.
+    #[default]
+    End,
+    /// The next step.
+    Continue,
+}
+
+/// How the system under test prints the record that it keeps of itself: the
+/// text that asks for it, and the markers of its first and last lines.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemLog {
+    pub send: String,
+    pub from: String,
+    pub to: String,
+    pub timeout_ms: u64,
+    /// After how many steps that press a key the run asks for it.
+    #[serde(default = "every_presses")]
+    pub every_presses: u32,
+}
+
+/// A stretch of the supply to measure with the meter `meter` of the
+/// instance configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measure {
+    pub meter: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub period_ms: u64,
+    /// How many samples may be missing.
+    #[serde(default)]
+    pub max_lost: u32,
 }
 
 /// A line of the payload that the entry names.
@@ -162,17 +275,6 @@ pub struct Forbid {
     pub to: Option<String>,
 }
 
-/// Bytes sent after a marker, and the line that must answer them within
-/// `timeout_ms`.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Step {
-    pub after: String,
-    pub send: String,
-    pub expect: LinePattern,
-    pub timeout_ms: u64,
-}
-
 /// A value of the payload recorded in each cold boot: the group `value` of
 /// `line`.
 #[derive(Clone, Debug, Deserialize)]
@@ -197,7 +299,7 @@ pub struct Segment {
 pub enum PlanError {
     /// The text is not TOML or does not have the form of the format.
     Syntax(String),
-    /// The document is not a run plan of this version.
+    /// The document is not a run plan of a version that the tool reads.
     Format(Header),
     /// A value breaks a rule of the format; `at` names the value.
     Invalid { at: String, reason: String },
@@ -216,6 +318,14 @@ fn default_capture_bytes() -> u64 {
     DEFAULT_CAPTURE_BYTES
 }
 
+fn network() -> String {
+    NETWORK.into()
+}
+
+fn every_presses() -> u32 {
+    20
+}
+
 /// Whether `text` can be a reference: at most 1024 bytes, without control
 /// characters, as lines of text have none.
 fn is_reference(text: &str) -> bool {
@@ -225,6 +335,7 @@ fn is_reference(text: &str) -> bool {
 const REFERENCE: &str = "a reference is at most 1024 bytes without control characters";
 const ENTRIES: &str = "a plan has 1 to 100 entries";
 const TIMEOUT: &str = "the timeout is 1 ms to 1 h";
+const SIDE: &str = "a side is 1 to 65535 pixels";
 
 impl RunPlan {
     /// Reads and checks a run plan on its own.
@@ -232,17 +343,32 @@ impl RunPlan {
         let syntax = |error: toml::de::Error| PlanError::Syntax(error.to_string());
         let mut table: toml::Table = toml::from_str(text).map_err(syntax)?;
         let header = Header::take(&mut table).map_err(syntax)?;
-        if !header.is(FORMAT, FORMAT_VERSION) {
+        let Some(version) = header.version(FORMAT) else {
             return Err(PlanError::Format(header));
+        };
+        if version == Version::V1
+            && let Some(new) = first_new(&table, &NEW)
+        {
+            return Err(PlanError::Syntax(format!("version 1 has no {new}")));
         }
-        check_sizes(&table)?;
+        check_sizes(&table, version)?;
         let raw: RawPlan = table.try_into().map_err(syntax)?;
         let entries = &raw.entries;
+        for entry in entries.iter().filter(|_| version == Version::V1) {
+            if let Some(step) = entry.steps().iter().position(|step| step.after.is_none()) {
+                let message = format!(
+                    "entries.{}, step {step}: a step of version 1 has after",
+                    entry.name
+                );
+                return Err(PlanError::Syntax(message));
+            }
+        }
         check! {
             "board" => is_name(&raw.board), NOT_A_NAME;
             "reference" => raw.reference.as_deref().is_none_or(is_reference), REFERENCE;
             "entries" => (1..=MAX_ITEMS).contains(&entries.len()), ENTRIES;
         }
+        check_pictures(&raw.pictures)?;
         let mut seen = BTreeSet::new();
         for entry in entries {
             let at = format!("entries.{}", entry.name);
@@ -250,16 +376,21 @@ impl RunPlan {
                 &at => is_name(&entry.name), NOT_A_NAME;
                 &at => seen.insert(&entry.name), "the name is used twice";
             }
-            entry.check(&at)?;
+            entry.check(&at, &raw.pictures)?;
         }
-        let (text, board, reference) = (text.to_string(), raw.board, raw.reference);
-        let entries = raw.entries;
         Ok(Self {
-            text,
-            board,
-            reference,
-            entries,
+            text: text.to_string(),
+            version,
+            board: raw.board,
+            reference: raw.reference,
+            pictures: raw.pictures,
+            entries: raw.entries,
         })
+    }
+
+    /// The version of the format that the plan is of.
+    pub fn version(&self) -> Version {
+        self.version
     }
 
     /// The text the plan was read from.
@@ -270,7 +401,9 @@ impl RunPlan {
     /// Checks the plan against the board description it names and the
     /// pinned sets of the instance configuration: the plan is for the board,
     /// every `board.<name>` marker and every firmware version line and group
-    /// exists in the description, and every `payload_pin` names a set.
+    /// exists in the description, every `payload_pin` names a set, and every
+    /// entry boots in a way that the board has and needs levels of its
+    /// signals that do not contradict that way.
     pub fn check(&self, board: &Board, pins: &[Pin]) -> Result<(), PlanError> {
         if self.board != board.id {
             let (plan, board) = (self.board.clone(), board.id.clone());
@@ -298,6 +431,59 @@ impl RunPlan {
             check! {
                 at("payload_pin") => entry.files(pins).is_some(),
                     "the instance configuration pins no set of this name";
+                at("boot_method") => board.boot_method(&entry.boot_method).is_some(),
+                    format!("the board has no boot method {}", entry.boot_method);
+            }
+            for (name, level) in &entry.board_state {
+                check! {
+                    at("board_state") => board.signal(name).is_some(),
+                        format!("the board has no signal {name}");
+                    at("board_state") => entry.level(board, name) == Some(*level),
+                        format!("the boot method needs the other level of {name}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the plan, which passes [`RunPlan::check`], against the bench of
+    /// `instance`, whose configuration is one for `board`: the bench has every
+    /// [capability](crate::capability) that an entry needs, every signal has a level
+    /// that the entry can run with, every region lies in the captured frame,
+    /// and the bench has every meter.
+    pub fn check_bench(&self, board: &Board, instance: &Instance) -> Result<(), PlanError> {
+        let parameters = instance.parameters();
+        let held = capability::of_bench(board, instance);
+        for entry in &self.entries {
+            let at = |key: &str| format!("entries.{}.{key}", entry.name);
+            for needed in capability::of_entry(entry, board) {
+                check! {
+                    format!("entries.{}", entry.name) => held.contains(&needed),
+                        format!("the bench cannot do what the entry needs: {needed}");
+                }
+            }
+            for state in &parameters.board_state {
+                let needed = entry.level(board, &state.signal);
+                let kept = match state.set_by {
+                    SetBy::Hand => needed.is_none() || needed == state.stated,
+                    SetBy::Tool => needed.is_some(),
+                };
+                check! {
+                    at("board_state") => kept, match state.set_by {
+                        SetBy::Hand => format!("the bench ties {} to the other level", state.signal),
+                        SetBy::Tool => format!("the tool sets {}; say to which level", state.signal),
+                    };
+                }
+            }
+            for measure in &entry.measure {
+                let known = parameters
+                    .meters
+                    .iter()
+                    .any(|meter| meter.name == measure.meter);
+                check! { at("measure") => known, format!("the bench has no meter {}", measure.meter); }
+            }
+            if let Some(capture) = &parameters.capture {
+                entry.check_capture(capture)?;
             }
         }
         Ok(())
@@ -322,6 +508,32 @@ impl Entry {
         self.steps.as_deref().unwrap_or_default()
     }
 
+    /// The level that the entry needs of the signal `name` of `board`: that
+    /// of its boot method, else its own, else the one that every run needs.
+    pub fn level(&self, board: &Board, name: &str) -> Option<Level> {
+        let method = board.boot_method(&self.boot_method);
+        let own = || self.board_state.get(name).copied();
+        let required = || board.signal(name)?.required;
+        let by_method = method.and_then(|method| method.signals.get(name).copied());
+        by_method.or_else(own).or_else(required)
+    }
+
+    /// Checks the regions against the frames of the bench.
+    fn check_capture(&self, capture: &CaptureParameters) -> Result<(), PlanError> {
+        let at = |key: &str| format!("entries.{}.{key}", self.name);
+        let within =
+            |start: u32, size: u32, of: u32| start.checked_add(size).is_some_and(|end| end <= of);
+        for region in &self.regions {
+            let inside = within(region.x, region.width, capture.width)
+                && within(region.y, region.height, capture.height);
+            check! {
+                at("regions") => inside,
+                    format!("{} does not lie wholly in the captured frame", region.name);
+            }
+        }
+        Ok(())
+    }
+
     /// Every marker the entry refers to, with the key that refers to it.
     fn marker_refs(&self) -> Vec<(&'static str, &String)> {
         let mut refs = Vec::new();
@@ -338,17 +550,24 @@ impl Entry {
         refs.extend(bounds.map(|marker| ("forbid", marker)));
         let sends = self.before_first_send.iter();
         refs.extend(sends.map(|marker| ("before_first_send", marker)));
-        refs.extend(self.steps().iter().map(|step| ("steps", &step.after)));
+        let after = self.steps().iter().filter_map(|step| step.after.as_ref());
+        refs.extend(after.map(|marker| ("steps", marker)));
         let ends = self
             .segments
             .iter()
             .flat_map(|segment| [&segment.from, &segment.to]);
         refs.extend(ends.map(|marker| ("segments", marker)));
+        let log = self.system_log.iter().flat_map(|log| [&log.from, &log.to]);
+        refs.extend(log.map(|marker| ("system_log", marker)));
+        let stretches = self.measure.iter();
+        let ends = stretches.flat_map(|stretch| stretch.from.iter().chain(&stretch.to));
+        refs.extend(ends.map(|marker| ("measure", marker)));
         refs
     }
 
-    /// Checks the rules that the entry keeps on its own.
-    fn check(&self, entry: &str) -> Result<(), PlanError> {
+    /// Checks the rules that the entry keeps on its own, with the `pictures`
+    /// of its plan.
+    fn check(&self, entry: &str, pictures: &[Picture]) -> Result<(), PlanError> {
         let at = |key: &str| format!("{entry}.{key}");
         let ms = |ms: u64| (1..=MAX_MS).contains(&ms);
         let mut expected = self.firmware.values().flat_map(BTreeMap::values);
@@ -401,11 +620,42 @@ impl Entry {
                     "an order lists at least two distinct markers";
             }
         }
-        for step in self.steps() {
+        let side = |pixels: u32| (1..=MAX_SIDE).contains(&pixels);
+        let mut regions = BTreeSet::new();
+        for region in &self.regions {
+            let at = at(&format!("regions.{}", region.name));
             check! {
-                at("steps") => (1..=MAX_SEND).contains(&step.send.len()), "a step sends 1 to 4096 bytes";
-                at("steps") => ms(step.timeout_ms), TIMEOUT;
+                &at => is_name(&region.name) && regions.insert(&region.name),
+                    "the names of regions are distinct names";
+                &at => side(region.width) && side(region.height), SIDE;
             }
+        }
+        let looks = self
+            .steps()
+            .iter()
+            .any(|step| step.expect_region().is_some());
+        check! { at("regions") => looks || self.regions.is_empty(), "only an entry with expect_region steps has them"; }
+        steps::check(self.steps(), &self.regions, pictures)
+            .map_err(|broken| invalid(at("steps"), broken))?;
+        if let Some(log) = &self.system_log {
+            let injects = self.steps().iter().any(|step| step.inject().is_some());
+            check! {
+                at("system_log") => injects, "only an entry with inject steps has it";
+                at("system_log") => (1..=MAX_SEND).contains(&log.send.len()), "it sends 1 to 4096 bytes";
+                at("system_log") => ms(log.timeout_ms), TIMEOUT;
+                at("system_log") => (1..=1000).contains(&log.every_presses), "every 1 to 1000 presses";
+            }
+        }
+        for (index, stretch) in self.measure.iter().enumerate() {
+            let at = at(&format!("measure.{index}"));
+            check! {
+                &at => is_name(&stretch.meter), NOT_A_NAME;
+                &at => (10..=60_000).contains(&stretch.period_ms), "the period is 10 ms to 1 min";
+            }
+        }
+        check! {
+            at("boot_method") => is_name(&self.boot_method), NOT_A_NAME;
+            at("board_state") => self.board_state.keys().all(|name| is_name(name)), NOT_A_NAME;
         }
         let mut fields = BTreeSet::new();
         for value in &self.values {
@@ -426,43 +676,67 @@ impl Entry {
     }
 }
 
-/// Checks the bounds of the lists of a plan, and of its line patterns,
-/// before any pattern is compiled: at most 100 entries, 100 items in every
-/// list and table of an entry, and [`MAX_PATTERNS`] patterns.
-fn check_sizes(table: &toml::Table) -> Result<(), PlanError> {
-    let entries = table.get("entries").and_then(toml::Value::as_array);
-    check! { "entries" => entries.is_none_or(|entries| entries.len() <= MAX_ITEMS), ENTRIES; }
-    let mut patterns = 0;
-    for entry in entries
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_table)
-    {
-        let name = entry.get("name").and_then(toml::Value::as_str);
-        let list = |key| {
-            entry
-                .get(key)
-                .and_then(toml::Value::as_array)
-                .map_or(0, Vec::len)
-        };
-        patterns += ["markers", "forbid", "steps", "values"]
-            .map(list)
-            .iter()
-            .sum::<usize>();
+/// Checks the pictures of a plan: their names, and that they are not too
+/// large for a receipt.
+fn check_pictures(pictures: &[Picture]) -> Result<(), PlanError> {
+    let mut names = BTreeSet::new();
+    for picture in pictures {
+        let at = format!("pictures.{}", picture.name);
+        let side = |pixels: u32| (1..=MAX_SIDE).contains(&pixels);
         check! {
-            format!("entries.{}", name.unwrap_or_default()) => entry.values().all(bounded),
-                "a list has at most 100 items";
+            &at => is_name(&picture.name) && names.insert(&picture.name),
+                "the names of pictures are distinct names";
+            &at => side(picture.width) && side(picture.height), SIDE;
+            &at => picture.pixels() <= MAX_PICTURE_PIXELS, "a picture has at most 262144 pixels";
+        }
+    }
+    let bytes: u64 = pictures.iter().map(|picture| 3 * picture.pixels()).sum();
+    check! { "pictures" => bytes <= MAX_PICTURE_BYTES, "the pictures have at most 16 MiB"; }
+    Ok(())
+}
+
+/// Checks the bounds of the lists of a plan, and of its line patterns,
+/// before any pattern is compiled: at most 100 entries and pictures, 100
+/// items in every list and table of an entry, except for the 1000 steps of
+/// version 2, and [`MAX_PATTERNS`] patterns.
+fn check_sizes(table: &toml::Table, version: Version) -> Result<(), PlanError> {
+    let entries = items(table, "entries");
+    check! {
+        "entries" => entries.len() <= MAX_ITEMS, ENTRIES;
+        "pictures" => items(table, "pictures").len() <= MAX_ITEMS, "a plan has at most 100 pictures";
+    }
+    let mut patterns = 0;
+    for entry in entries.iter().filter_map(toml::Value::as_table) {
+        let steps = items(entry, "steps");
+        let lines = ["markers", "forbid", "values"].map(|key| items(entry, key).len());
+        let has = |key: &str| steps.iter().filter(|step| step.get(key).is_some()).count();
+        patterns += lines.iter().sum::<usize>() + has("expect") + has("trace");
+        let mut lists = entry
+            .iter()
+            .filter(|(key, _)| version == Version::V1 || *key != "steps");
+        let at = entry.get("name").and_then(toml::Value::as_str);
+        let at = format!("entries.{}", at.unwrap_or_default());
+        check! {
+            &at => lists.all(|(_, value)| bounded(value)), "a list has at most 100 items";
+            &at => steps.len() <= MAX_STEPS, "an entry has at most 1000 steps";
+            &at => steps.iter().all(bounded), "a list of a step has at most 100 items";
         }
     }
     check! { "entries" => patterns <= MAX_PATTERNS, "a plan has at most 1000 line patterns"; }
     Ok(())
 }
 
+/// The items of the list `key` of `table`, none when it has no such list.
+fn items<'a>(table: &'a toml::Table, key: &str) -> &'a [toml::Value] {
+    let list = table.get(key).and_then(toml::Value::as_array);
+    list.map(Vec::as_slice).unwrap_or_default()
+}
+
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Syntax(message) => write!(f, "cannot read the run plan: {message}"),
-            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1"),
+            Self::Format(found) => write!(f, "{found} is not \"{FORMAT}\" version 1 or 2"),
             Self::Invalid { at, reason } => write!(f, "the run plan at {at}: {reason}"),
             Self::Board { plan, board } => write!(f, "the run plan is for {plan}, not {board}"),
         }
@@ -476,7 +750,31 @@ impl std::error::Error for PlanError {}
 struct RawPlan {
     board: String,
     reference: Option<String>,
+    #[serde(default)]
+    pictures: Vec<Picture>,
+    #[serde(deserialize_with = "named")]
     entries: Vec<Entry>,
+}
+
+/// Reads the entries of a plan; the error names the entry that it is in.
+fn named<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::Error> {
+    let tables = Vec::<toml::Table>::deserialize(deserializer)?;
+    let entry = |(index, table): (usize, toml::Table)| {
+        let name = table.get("name").and_then(toml::Value::as_str);
+        let at = name.map_or(format!("entries[{index}]"), |name| {
+            format!("entries.{name}")
+        });
+        let broken = |error| D::Error::custom(format!("{at}: {}", steps::message(error)));
+        table.try_into().map_err(broken)
+    };
+    tables.into_iter().enumerate().map(entry).collect()
+}
+
+/// The version of the format that `text` says it is of, whether or not it
+/// keeps its rules; `None` for anything but a run plan of version 1 or 2.
+pub(crate) fn version_of(text: &str) -> Option<Version> {
+    let mut table = toml::from_str(text).ok()?;
+    Header::take(&mut table).ok()?.version(FORMAT)
 }
 
 #[cfg(test)]
@@ -549,7 +847,7 @@ mod tests {
         assert_eq!((firmware_only.cold_boots, echo.cold_boots), (3, 1));
         assert_eq!(firmware_only.sends, Some(false));
         assert!(firmware_only.steps().is_empty() && echo.sends.is_none());
-        assert_eq!(echo.steps()[0].send, "?\r");
+        assert_eq!(echo.steps()[0].send().unwrap().send, "?\r");
         assert_eq!(echo.max_capture_bytes, DEFAULT_CAPTURE_BYTES);
         assert_eq!(echo.writes, WriteEnables::default());
         assert_eq!(firmware_only.firmware["bootloader"]["date"], "2026/09/25");
@@ -639,9 +937,9 @@ mod tests {
         let timeout =
             RunPlan::parse(&edited("end = { marker = \"ready\" }", "end = \"timeout\"")).unwrap();
         assert_eq!(timeout.entries[1].end, End::Timeout(Timeout::Timeout));
-        let other = edited("format_version = 1", "format_version = 2");
+        let other = edited("format_version = 1", "format_version = 3");
         assert!(
-            matches!(RunPlan::parse(&other), Err(PlanError::Format(header)) if header.format_version == 2)
+            matches!(RunPlan::parse(&other), Err(PlanError::Format(header)) if header.format_version == 3)
         );
     }
 

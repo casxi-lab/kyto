@@ -365,9 +365,11 @@ mod tests {
                 .env("LC_ALL", locale)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_COUNT", "2")
                 .env("GIT_CONFIG_KEY_0", "core.commentChar")
                 .env("GIT_CONFIG_VALUE_0", "#")
+                .env("GIT_CONFIG_KEY_1", "commit.cleanup")
+                .env("GIT_CONFIG_VALUE_1", "default")
                 .env("GIT_EDITOR", if editor { "editor" } else { ":" })
                 .stderr(Stdio::null())
                 .status()
@@ -451,38 +453,62 @@ mod tests {
     }
 
     #[test]
-    fn git_runs_the_hook_on_the_message_that_it_stores() {
+    fn the_hook_judges_the_message_that_git_stores() {
         let scratch = Scratch::new("hook");
-        // The editor writes the header on the first line, above what Git put
-        // there.
-        let editor = "f() { { echo 'docs: describe it'; cat \"$1\"; } >\"$1.new\" && mv \"$1.new\" \"$1\"; }; f";
-        for (args, stored) in [
-            (vec!["-m", "docs: describe it"], Some("docs: describe it")),
-            (vec!["-m", "docs: describe it\n#29 is the reason"], None),
-            (
-                vec!["-m", "docs: describe it\n\n#29 is the reason"],
-                Some("docs: describe it\n\n#29 is the reason"),
-            ),
-            (vec!["-m", "# Heading\n\ndocs: describe it"], None),
-            (vec![], Some("docs: describe it")),
-            (vec!["--verbose"], Some("docs: describe it")),
-        ] {
-            for character in ["#", ";"] {
-                let status = scratch
-                    .command(&["-c", &format!("core.commentChar={character}")])
-                    .arg("-c")
-                    .arg(format!("core.hooksPath={}", hooks().display()))
-                    .args(["commit", "--quiet", "--allow-empty", "--no-gpg-sign"])
-                    .args(&args)
-                    .env("GIT_EDITOR", editor)
-                    .stderr(Stdio::null())
-                    .status()
-                    .unwrap();
-                assert_eq!(status.success(), stored.is_some(), "{character} {args:?}");
-                if let Some(stored) = stored {
-                    let message = scratch.git(&["log", "-1", "--format=%B"], None);
-                    assert_eq!(message, stored, "{character} {args:?}");
-                    assert_eq!(problem(&message), None, "{character} {args:?}");
+        // An editor that writes `lines` above what Git put into the file.
+        let above = |lines: &str| {
+            format!(
+                "f() {{ {{ printf '{lines}'; cat \"$1\"; }} >\"$1.new\" && mv \"$1.new\" \"$1\"; }}; f"
+            )
+        };
+        // The last value is the verdict when no setting changes what Git does.
+        let ways = [
+            (vec!["-m", "docs: x\n\n#29 is why"], "false".into(), true),
+            (vec!["-m", "docs: x\n#29 is why"], "false".into(), false),
+            (vec!["-m", "# Heading\n\ndocs: x"], "false".into(), false),
+            (vec!["-em", "docs: x\n#29 is why"], "true".into(), true),
+            (vec!["-em", "docs: x\nBody."], "true".into(), false),
+            (vec![], above("docs: x\n"), true),
+            (vec![], above("docs: x\n#29 is why\n"), true),
+            (vec!["--verbose"], above("docs: x"), true),
+            (vec!["--verbose"], above("docs: x\nBody.\n"), false),
+        ];
+        // Every commit changes a file, so that `--verbose` has a change to show.
+        let file = scratch.dir.join("file.txt");
+        fs::write(&file, "0\n").unwrap();
+        scratch.git(&["add", "file.txt"], None);
+        let mut commits = 0;
+        let mut commit = |settings: &[String], args: &[&str], editor: &str| {
+            commits += 1;
+            fs::write(&file, format!("{commits}\n")).unwrap();
+            let mut command = scratch.command(&[]);
+            for setting in settings {
+                command.args(["-c", setting]);
+            }
+            command
+                .args(["commit", "--all", "--quiet", "--no-gpg-sign"])
+                .args(args)
+                .env("GIT_EDITOR", editor)
+                .stderr(Stdio::null());
+            command.status().unwrap().success()
+        };
+        for character in ["#", ";", "auto"] {
+            for cleanup in ["default", "strip", "whitespace", "verbatim", "scissors"] {
+                for (args, editor, usual) in &ways {
+                    let case = format!("{character} {cleanup} {args:?} {editor}");
+                    let mut settings = vec![
+                        format!("core.commentChar={character}"),
+                        format!("commit.cleanup={cleanup}"),
+                        "core.hooksPath=/dev/null".to_string(),
+                    ];
+                    assert!(commit(&settings, args, editor), "{case}");
+                    let stored = scratch.git(&["log", "-1", "--format=%B"], None);
+                    settings[2] = format!("core.hooksPath={}", hooks().display());
+                    let passes = commit(&settings, args, editor);
+                    assert_eq!(passes, problem(&stored).is_none(), "{case}: {stored}");
+                    if (character, cleanup) == ("#", "default") {
+                        assert_eq!(passes, *usual, "{case}: {stored}");
+                    }
                 }
             }
         }

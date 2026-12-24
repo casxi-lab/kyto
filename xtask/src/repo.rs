@@ -18,18 +18,28 @@ pub fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The variables by which a Git process names a repository of its own to the
-/// programs that it runs.
-const REPOSITORY_VARIABLES: [&str; 6] = [
-    "GIT_DIR",
-    "GIT_COMMON_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
+/// The variables by which a Git process tells the programs that it runs about
+/// its own repository and the configuration it was given: those that
+/// `git rev-parse --local-env-vars` lists.
+const REPOSITORY_VARIABLES: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
 ];
 
-/// A Git command on the repository that holds `dir`. Git sets
+/// A Git command on the repository that holds `dir`. Git sets some of the
 /// [`REPOSITORY_VARIABLES`] for its hooks and for the commands of a rebase;
 /// a Git command that inherited them would read and write that repository
 /// instead of the one that holds `dir`, so they are removed. Every Git command

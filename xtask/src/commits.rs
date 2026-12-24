@@ -676,6 +676,8 @@ mod tests {
             .env("GIT_DIR", &git_dir)
             .env("GIT_WORK_TREE", &other.dir)
             .env("GIT_INDEX_FILE", git_dir.join("index"))
+            // This setting would make `git init` fail.
+            .env("GIT_CONFIG_PARAMETERS", "'core.bare'='neither'")
             .output()
             .unwrap();
         assert_eq!(state(), before, "the other repository changed");

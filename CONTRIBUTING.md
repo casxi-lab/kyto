@@ -619,10 +619,11 @@ characters, for example `docs(scope): describe the fit tests`, and a blank
 line between the header and the body, since Git reads the whole first
 paragraph as the subject. Characters are counted, not bytes. The accepted
 types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
-`build`, `ci`, `chore` and `revert`. Headers that start with `Merge `,
-`Revert `, `fixup! ` or `squash! ` are accepted as they are. The `commits`
-step of the check applies the same rules to the commits of a branch. Do not
-bypass the hook or change global Git configuration.
+`build`, `ci`, `chore` and `revert`. Headers that Git writes itself, which
+start with `Merge `, `Revert `, `Reapply `, `fixup! `, `squash! ` or `amend! `,
+are accepted as they are. The `commits` step of the check applies the same
+rules to the commits of a branch. Do not bypass the hook or change global Git
+configuration.
 
 ## Documentation
 

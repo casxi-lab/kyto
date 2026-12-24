@@ -200,7 +200,9 @@ service.
 The electronic design tool is KiCad 10.0.9. The mechanical design tool is
 build123d 0.13.0, a Python library that builds parametric solid models in
 code on Open CASCADE. No design file or model of the device exists yet; the
-directory layout and the rules below apply from the first one.
+directory layout and the rules below apply from the first one, as do the rules
+in [Revisions](docs/revisions.md) on how a revision is named, marked and
+released.
 
 | Directory | What it holds |
 | --- | --- |

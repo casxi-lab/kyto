@@ -10,15 +10,18 @@ Four names are kept apart:
 
 - **Revision.** The state of one module's design: a board, the enclosure, a
   keycap set, a bench adapter. It is a letter, `rev A`, `rev B` and so on.
-- **BOM variant.** The same design fitted with a different part. It is a
-  number after the letter, `rev A.1`.
+- **Variant.** The same design with a difference that changes no connection
+  and no fit, most often another part in the bill of materials. It is a number
+  after the letter, `rev A.1`.
 - **Device configuration.** The set of revisions that makes one whole device.
   It is a number in each form's own series, `landscape configuration 2`.
 - **Unit.** One physical board or device. Its records name the unit, because
   two units of one revision can differ after repairs.
 
 The repository's own history is not a revision: a commit says which files were
-used, and a revision says which design they are.
+used, and a revision says which design they are. The *bench hardware revision*
+in a receipt of the bench tool is not one either: it is a digest of the bench's
+[list of devices](bench/formats.md#devices).
 
 ## Revisions of modules
 
@@ -26,17 +29,27 @@ used, and a revision says which design they are.
 
 Both carrier boards contain the same circuits that power, boot and debug the
 compute module. These circuits, the core, have a revision of their own. The
-rest of a carrier board, the form board, has its own letter. The two letters
-move independently, and both are always written:
+rest of a carrier board, the form board, has its own letter. Both letters are
+always written:
 
 > landscape board rev B (core rev A)
 
-A change of the core also changes the copper of every board that contains it,
-so each of those boards gets a new letter when it takes the new core. A change
-of the form board alone leaves the core's letter as it is.
+- **The core gets a new letter.** This changes the copper of every board that
+  contains it, so both form boards take the new core in the same change and
+  each gets a new letter too. The starter carrier takes it only when it is
+  made again.
+- **Only the form board changes.** The core keeps its letter.
+- **A part of the core is replaced and the copper stays.** The core has no
+  variants of its own: every board that contains it gets the next variant
+  number, and the core keeps its letter.
 
-A core revision is a *candidate* until it is frozen for both forms. The word
-is part of its status, not of its name: `core rev A, candidate`.
+Until it is frozen for both forms, a core revision is a *candidate* and is
+written `core rev A, candidate`. The core is never made on its own, so the
+letter and variant of the board that contains it say exactly what was made. A
+candidate can therefore still change under the same letter, while each board
+made from it follows the rules below; once the core is frozen, a change of it
+gives the next letter. A result measured on one board stands for the candidate
+on another board only where the circuits are the same.
 
 ### What each module is called
 
@@ -46,20 +59,27 @@ is part of its status, not of its name: `core rev A, candidate`.
 | Form board | landscape board rev B (core rev B) | `landscape-board-rev-b`, `clamshell-board-rev-a` |
 | Starter carrier, a board with the core only | starter carrier rev A (core rev A) | `starter-carrier-rev-a`, not made by default |
 | Another module or the enclosure | landscape keyboard rev A | `landscape-keyboard-rev-a`, `landscape-enclosure-rev-a` |
-| BOM variant | landscape board rev A.1 | `landscape-board-rev-a.1` |
+| Variant | landscape board rev A.1 | `landscape-board-rev-a.1` |
 | Acquisition box | acquisition box rev A | `acquisition-box-rev-a` |
 | Bench hardware | matrix injector rev B | `bench-matrix-injector-rev-b`, not made by default |
 | Bench tool | the full commit SHA | none |
 
 ### When the name changes
 
+A name is used up when something is made from it. Until the first order, 3D
+print or tag of a revision or a variant, its files can change under the same
+name. After that, each change gives a new one:
+
 | Change | New name |
 | --- | --- |
 | A connection, a net, a connector or its pin order | next letter |
 | Copper, drilling, the layer stack, the board outline or a mounting hole | next letter |
 | A dimension of a model that touches another part, or a mating height | next letter |
-| A fitted part changes and the bare board does not | next number after the letter |
-| A part listed in the bill of materials as an approved alternative is fitted | none; the unit's record names the part that was fitted |
+| A fitted part changes, or an approved alternative is added to the bill of materials | next number after the letter |
+| Solder mask, paste, legend or surface finish | next number after the letter |
+| A shape or dimension of a model that touches no other part | next number after the letter |
+| Files generated again with another version of a tool, when they differ after the normalization that [Contributing](../CONTRIBUTING.md#design-files) describes | next number after the letter |
+| An approved alternative that is already in the bill of materials is fitted | none; the unit's record names the part that was fitted |
 | A wire, a cut or a replaced part on one unit | none; the unit's record describes the rework |
 | Print settings of an unchanged model | none; the print record states them |
 | Text of the documentation | none |
@@ -74,13 +94,14 @@ Three rules follow:
   contents before.
 - **Rework is not a revision.** A result measured on a reworked unit is
   recorded with the rework and does not stand for the unmodified revision. A
-  fix that is meant to last goes into the next letter.
+  fix that is meant to last goes into the next letter or variant.
 
-The name has one source: the revision field of the design source, which is the
-title block of a KiCad project and a constant in the program of a model. A
-board that contains the core has a second field for the core's letter. The
-bill of materials, the manufacturing outputs, the exports and the legend on
-the board take the name from these fields; it is never typed in twice.
+The name has one source, the design source of the module: fields in the title
+block of a KiCad project, or constants in the program of a model. The letter,
+the variant number and, on a board that contains the core, the core's letter
+each have a field. The bill of materials, the manufacturing outputs and the
+exports take the whole name from these fields, and the legend takes the
+letters; the name is never typed in twice.
 
 ## Device configurations
 
@@ -88,23 +109,27 @@ Each form numbers its configurations from 1. An entry lists:
 
 - the form board, with its core;
 - the compute module's order number and the version of its boot EEPROM;
-- the enclosure and the keyboard;
+- the enclosure, the keyboard, the keycaps and every other module of the
+  device;
 - the model numbers of the screen, the battery, the charger and the fuel
   gauge;
-- the BOM variants that the entry covers;
+- the variants that the entry covers;
 - the revisions of the acquisition box that the configuration works with.
 
 The number goes up when any item of the entry changes, with two exceptions: a
-new BOM variant that keeps every rating and every part named above is added to
-the entry, and so is a further revision of the acquisition box.
+new variant that keeps every rating and every part named above is added to the
+entry, and so is a further revision of the acquisition box.
 
-A new core therefore raises the number of both forms, even when nothing else
-in one of them has changed.
+A new letter of the core therefore raises the number of both forms, even when
+nothing else in one of them has changed.
 
 Each form keeps two configurations in use, the current one and the one before
-it, so there are at most four. Registering a third configuration of a form
-retires its oldest one in the same change. Development boards, including the
-starter carrier, and the acquisition box are not configurations.
+it, so there are at most four. A configuration is in use once a device built
+to it is registered on a bench; a number that exists only on paper takes no
+place. Registering a third configuration of a form retires its oldest one in
+the same change. Development boards, including the starter carrier, and the
+acquisition box are not configurations. The list of configurations will be
+added with the first whole device.
 
 ## Marks on the board
 
@@ -122,37 +147,49 @@ rev B   core rev B
 var [  ]   unit [  ]
 ```
 
-The letters are printed from the revision fields. The boxes are filled in by
-hand after assembly: the number of the BOM variant, `0` for the first set of
-parts, and the unit number, counted from 1 for each revision. A model has the
-module's name and letter engraved where the assembled device hides them.
+The boxes are filled in by hand after assembly: the number of the variant, `0`
+for the first set of parts and files, and the unit number, counted from 1 for
+each letter, whatever the variant. A model has the module's name and letter
+engraved where the assembled device hides them.
 
 ### Readable by software
 
-Software reads four values: the module, the board's letter with its variant,
-the core's letter, and the unit number. Letters are coded as numbers, with
-`A` as 1, and the unmodified bill of materials is variant 0.
+Software reads four values:
+
+1. the module's name;
+2. its revision, a 16-bit number with the letter in the high byte, `A` being
+   1, and the variant in the low byte: rev A is `0x0100` and rev B.1 is
+   `0x0201`;
+3. the core's letter as a number, or 0 on a board without the core;
+4. the unit number.
+
+Where they are kept depends on the board:
 
 - **A board stacked on the 40-pin header** has the ID EEPROM of the Raspberry
   Pi HAT+ specification. The product string is the module's name, for example
-  `kyto screen adapter`. The 16-bit product version holds the letter in its
-  high byte and the variant in its low byte: rev A is `0x0100` and rev B.1 is
-  `0x0201`. The product UUID identifies the unit.
-- **A carrier board** makes the same four values readable by the compute
-  module. The part that holds them and its address are fixed in the design
-  input of the core.
+  `kyto screen adapter`, and the product version is the revision. The core's
+  letter and the unit number are in a manufacturer custom data atom. The
+  product UUID, which the specification requires, is different on every unit.
+- **A carrier board** makes the values readable by the compute module. The
+  part that holds them and its address will be fixed with the requirements of
+  the core.
 - **A board with its own microcontroller** reports the values over its data
   connection. They come from the board, such as strap resistors or a stored
   record, and not from a constant in the firmware, because the same firmware
   can run on several revisions.
+- **Any other board** has a small memory with the values on the connector to
+  the board that it plugs into. When no board could read it, as on a test
+  board of bare contacts, a label with a QR code of the values is attached
+  after assembly, and the record of a measurement states what was scanned.
 
-The signals that these values are read from have test points, so that a board
+The signals that the values are read from have test points, so that a board
 that does not start can still be identified.
 
 ## Maturity
 
 Each revision and each configuration has one of these words. They are the
-same in the documentation, in the release list and in the tag's message.
+same in the documentation, in the release list and in the tag's message. The
+word *candidate* of a core is written beside them, not instead of them.
 
 | Word | Meaning | Meant to be built by others |
 | --- | --- | --- |
@@ -160,7 +197,7 @@ same in the documentation, in the release list and in the tag's message.
 | `first device` | Part of the first whole device of a form | no |
 | `design verification` | Corrected after the first device and tested for wear and reliability | no |
 | `freeze candidate` | Complete; only errors found in tests on the real parts still change it | no |
-| `release` | Checked against its records, with nothing new in the design | yes |
+| `release` | The freeze candidate, checked against its records, with no change to the design | yes |
 
 A public revision before `release` says in its first paragraph that building a
 device from it is not recommended.
@@ -183,15 +220,17 @@ when a later revision corrects it, the entry says so.
 
 ## Releases
 
+A *public revision* is one that is published with a tag and a release list. It
+can have any maturity; the word `release` is only the last of them.
+
 ### Tags
 
-A tag names one public revision or one device configuration, as in the table
-above; configurations are `landscape-c2` and `clamshell-c1`. Tags are annotated
-and are put only on a commit of `main` whose hosted checks passed. A tag is
-never moved or deleted: a different commit gets a new revision and a new tag.
-Making a tag, a release or a registration needs authorization each time. There
-are no tags yet, and a revision without a tag is named by its revision and the
-full commit SHA.
+A tag names one public revision or one device configuration, as in the
+[table of modules](#what-each-module-is-called); configurations are
+`landscape-c2` and `clamshell-c1`. Tags are annotated and are put only on a
+commit of `main` whose hosted checks passed. A tag is never moved or deleted:
+a different commit gets a new revision and a new tag. There are no tags yet; a
+revision without a tag is named by its name and the full commit SHA.
 
 The message of a tag states five things:
 
@@ -203,8 +242,10 @@ The message of a tag states five things:
 
 ### Release list
 
-A release has one list, a TOML file named after the tag. It contains every
-file of the release and nothing that is not in the release.
+Each tag has one list, a TOML file with the tag's name. It names every other
+file of the public revision and nothing else. The list is committed together
+with the generated files that the repository keeps, and the tag is put on that
+commit, which comes after `source_commit`.
 
 | Field | Content |
 | --- | --- |
@@ -212,32 +253,34 @@ file of the release and nothing that is not in the release.
 | `source_commit` | The full SHA of the commit that everything was generated from |
 | `modules` | Each module with its revision, and the core's |
 | `configuration` | The device configuration, or `none` |
-| `maturity` | One of the words above |
+| `maturity` | One of the [words above](#maturity) |
 | `build_recommended` | `true` only for `release` |
 | `verified`, `not_verified` | What was tested, with the record, and what was not |
 | `errata` | The numbers of the open errata of each module |
-| `[[tool]]` | Each tool that generated a file, with its exact version and the digest it is pinned by |
-| `[[file]]` | One entry for each file, with the seven fields below |
+| `[[tool]]` | Each tool that generated a file, with its exact version and the digest of the build that was used |
+| `[[file]]` | One entry for each file, with the fields below |
 
 | Field of a file | Content |
 | --- | --- |
 | `path` | Path in the repository, or the file name of a file attached to the release |
-| `sha256` | SHA-256 of the file |
+| `sha256` | SHA-256 of the file as published |
 | `size` | Size in bytes |
 | `type` | `source` or `generated` |
-| `stored` | `repository` or `release` |
+| `stored` | `repository`, or `release` for a file attached to the release |
 | `license` | SPDX identifier |
 | `tool` | For a generated file, the name of its `[[tool]]` entry |
+| `compared_by` | Only for a file that does not come out the same after normalization: how it is compared |
 
-A release without its editable sources, or with a generated file whose tool is
-not in the list, is not complete. Anyone can check it by generating the files
-again from `source_commit` with the listed tools and comparing the digests; a
-kind of file that cannot come out byte for byte identical says how it is
-compared instead, in the field `compared_by`.
+A list without the editable sources, or with a generated file whose tool is
+not in it, is not complete. Anyone can check a public revision by generating
+the files again from `source_commit` with the listed tools and comparing them
+with the published ones, after normalizing in both the date and version fields
+that [Contributing](../CONTRIBUTING.md#design-files) names.
 
 ## Examples
 
-The examples follow one invented state. Both forms start from core rev A.
+The examples follow one invented state. Both forms start from core rev A,
+which is frozen.
 
 | | Core | Landscape board | Clamshell board | Landscape configuration | Clamshell configuration |
 | --- | --- | --- | --- | --- | --- |
@@ -265,8 +308,10 @@ The examples follow one invented state. Both forms start from core rev A.
 
 ### A release list filled in
 
-This is the list of an invented revision, with every field in use. The
-digests are those of short placeholder texts.
+This is the list of an invented revision, with every field in use. It is
+shortened to a few files; a real list also has the project file, the other
+layers, the drill and placement files and the sources of the core. The digests
+are those of short placeholder texts.
 
 ```toml
 name = "landscape board rev C.1 (core rev B)"

@@ -137,12 +137,13 @@ cargo test --release --locked --manifest-path tools/Cargo.toml --test fuzz -- --
 ### Checking design files
 
 `cargo xtask design` runs the design tools on every KiCad project of the
-repository. It needs Docker, Python 3.12 and a network connection to get the
-tools. CI runs it as the job `design files` of `.github/workflows/check.yml`
-on a hosted `ubuntu-24.04` (x86_64) runner, because KiCad's container image is
-for x86_64 only, and uploads the reports, the exports and a receipt in the
-format above as the artifact `design-files-<commit>-<attempt>`. The job is a
-required check. Its steps run in order and stop at the first one that fails:
+repository and tries the export of a model. It needs Docker, Python 3.12 and a
+network connection to get the tools. CI runs it as the job `design files` of
+`.github/workflows/check.yml` on a hosted `ubuntu-24.04` (x86_64) runner,
+because KiCad's container image is for x86_64 only, and uploads the reports,
+the exports and a receipt in the format above as the artifact
+`design-files-<commit>-<attempt>`. The job is a required check. Its steps run
+in order and stop at the first one that fails:
 
 1. `tools`: gets the container image of KiCad by its digest, installs the
    Python packages of

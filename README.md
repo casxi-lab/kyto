@@ -151,11 +151,11 @@ cargo xtask check
 
 The checks are a Rust program in `xtask/`, which checks the bench tool in
 `tools/` too. `cargo xtask design` runs the checks that need KiCad and
-build123d, on every KiCad project of the repository; the only one so far is a
-small board that belongs to these checks. rustup installs the toolchain pinned
-in `rust-toolchain.toml` on first use. [Contributing](CONTRIBUTING.md)
-describes the steps of the check, how to wire a bench and run the bench tool
-on it and on its example, how files will be organized and the commit rules.
+build123d, on every KiCad project of the repository and on the export of a
+model. rustup installs the toolchain pinned in `rust-toolchain.toml` on first
+use. [Contributing](CONTRIBUTING.md) describes the steps of the check, how to
+wire a bench and run the bench tool on it and on its example, how files will be
+organized and the commit rules.
 
 ## How the files will be organized
 

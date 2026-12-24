@@ -1,5 +1,5 @@
 //! `cargo xtask design`: the checks that run the design tools on every KiCad
-//! project of the repository.
+//! project of the repository, and that try the export of a model.
 //!
 //! The tools are those that `xtask/design-tools.toml` registers: KiCad runs in
 //! its container image, named by its digest and without a network, and the
@@ -871,10 +871,12 @@ fn check_board_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
 
 /// The step `part-models`: two exports of the check block as STEP and STL are
 /// the same byte for byte, and two of a block of random size are not. The
-/// first export stays among the results.
+/// first export stays among the results, and with it the second one when they
+/// differ.
 fn check_part_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
     let session = Session::open(root)?;
     let copy = session.copy("part-models")?;
+    let expected = ["block.step", "block.stl"];
     let model = |name: &str, options: &[&str]| -> Result<Files, String> {
         copy.make_dir(name)?;
         println!("$ python {BLOCK} {name} {}", options.join(" "));
@@ -886,19 +888,27 @@ fn check_part_models(root: &Path, facts: &mut Facts) -> Result<(), String> {
                 .args(options)
                 .current_dir(&copy.dir),
         )?;
-        read_files(&copy, name)
+        let files = read_files(&copy, name)?;
+        if files.keys().eq(expected) {
+            Ok(files)
+        } else {
+            let names: Vec<&String> = files.keys().collect();
+            Err(format!("{BLOCK} wrote {names:?} and not {expected:?}"))
+        }
     };
 
     let first = model("block-1", &[])?;
     let second = model("block-2", &[])?;
+    let dir = crate::repo::parent(BLOCK);
     for (name, content) in &first {
-        session.keep(crate::repo::parent(BLOCK), name, content)?;
-    }
-    let expected = ["block.step", "block.stl"];
-    if !first.keys().eq(expected) {
-        return Err(format!("{BLOCK} did not write {}", expected.join(" and ")));
+        session.keep(dir, name, content)?;
     }
     let mut problems = exports::differences(&first, &second)?;
+    if !problems.is_empty() {
+        for (name, content) in &second {
+            session.keep(dir, &format!("block-2/{name}"), content)?;
+        }
+    }
 
     let random = ["--random-size"];
     let found = exports::differences(&model("random-1", &random)?, &model("random-2", &random)?)?;

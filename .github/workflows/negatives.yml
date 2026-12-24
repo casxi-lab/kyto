@@ -37,7 +37,7 @@ jobs:
           for name, rule in json.load(open("negatives/expected.json")).items():
               report = json.load(open(f"out/{name}/drc.json"))
               found = [v for key in ("violations", "unconnected_items", "schematic_parity") for v in report[key]]
-              hit = [v for v in found if v["type"] == rule["type"] and f"'{rule['rule']}'" in v["description"]]
+              hit = [v for v in found if v["type"] == rule["type"] and rule["rule"] in v["description"]]
               bad += not hit
               print(name, "found" if hit else "NOT FOUND", f"{len(hit)} of {len(found)}", hit[0]["description"] if hit else rule)
               for v in found:

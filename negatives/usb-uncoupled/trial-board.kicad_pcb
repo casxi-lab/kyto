@@ -3701,11 +3701,11 @@
 		(descr "Capacitor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: IPC-SM-782 page 76, https://www.pcb-3d.com/wordpress/wp-content/uploads/ipc-sm-782a_amendment_1_and_2.pdf)")
 		(tags "capacitor")
 		(property "Reference" "C10"
-			(at 1.78 0 90)
+			(at 1.765 -0.1 90)
 			(unlocked yes)
 			(layer "F.SilkS")
 			(uuid "f88b65fa-f7c1-5a58-8350-a68219de9b04")
-			(effects (font (size 0.8 0.8) (thickness 0.12)))
+			(effects (font (size 0.8 0.7) (thickness 0.12)))
 		)
 		(property "Value" "100 nF"
 			(at 0 1.16 0)
@@ -3800,11 +3800,11 @@
 		(descr "Capacitor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: IPC-SM-782 page 76, https://www.pcb-3d.com/wordpress/wp-content/uploads/ipc-sm-782a_amendment_1_and_2.pdf)")
 		(tags "capacitor")
 		(property "Reference" "C11"
-			(at 1.78 0 90)
+			(at 1.765 -0.1 90)
 			(unlocked yes)
 			(layer "F.SilkS")
 			(uuid "54c632c3-4ab1-500d-9f0c-816d37419670")
-			(effects (font (size 0.8 0.8) (thickness 0.12)))
+			(effects (font (size 0.8 0.7) (thickness 0.12)))
 		)
 		(property "Value" "100 nF"
 			(at 0 1.16 0)
@@ -4988,8 +4988,8 @@
 	(segment (start 126.95 140.15) (end 126.6 140.15) (width 0.13) (layer "F.Cu") (net "GND") (uuid "f7fe88ea-b07d-501c-a374-9aad25475ea5"))
 	(segment (start 126.95 139.75) (end 126.95 140.1) (width 0.13) (layer "F.Cu") (net "GND") (uuid "ac5f62e8-c491-5b37-854b-13e39e772d79"))
 	(segment (start 122.05 141.7) (end 121.7 141.7) (width 0.13) (layer "F.Cu") (net "GND") (uuid "add98dc4-6e7c-542d-97a7-1e5ee61ddcda"))
-	(segment (start 120.9 141.3) (end 121.3 141.7) (width 0.13) (layer "F.Cu") (net "GND") (uuid "2d3fe9dc-80c0-57b6-9f74-f16ff0fe4579"))
-	(segment (start 121.3 141.7) (end 122.05 141.7) (width 0.13) (layer "F.Cu") (net "GND") (uuid "8afec440-4350-5857-bae9-b99d4f7b23a5"))
+	(segment (start 120.9 141.3) (end 120.9 141.7) (width 0.13) (layer "F.Cu") (net "GND") (uuid "2d3fe9dc-80c0-57b6-9f74-f16ff0fe4579"))
+	(segment (start 120.9 141.7) (end 122.05 141.7) (width 0.13) (layer "F.Cu") (net "GND") (uuid "8afec440-4350-5857-bae9-b99d4f7b23a5"))
 	(segment (start 123.45 141.8) (end 123.1 141.8) (width 0.2) (layer "F.Cu") (net "+3V3") (uuid "c5c98293-5924-5b07-9b9b-a39d43e8630a"))
 	(segment (start 123.25 143.3) (end 123.25 142.2) (width 0.2) (layer "F.Cu") (net "+3V3") (uuid "795260d0-d516-5876-b473-6b7a7131eb97"))
 	(segment (start 123.25 142.2) (end 123.1 142.05) (width 0.2) (layer "F.Cu") (net "+3V3") (uuid "fbc7fb67-cf3d-51c4-a81b-8a0bfc99471a"))

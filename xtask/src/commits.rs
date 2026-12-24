@@ -14,14 +14,14 @@
 //! The step reads a message as Git stores it, so a line that starts with `#`
 //! is a line like any other: Git has already removed the comments that it
 //! writes for the editor. The header is the first line that is not blank. A
-//! header that starts with `Merge `, `Revert `, `fixup! ` or `squash! ` passes,
-//! whatever follows it. Any other header has the form
-//! `<type>[(<scope>)][!]: <description>`, where the type is one of [`TYPES`],
-//! the scope is one or more of `a`-`z`, `0`-`9`, `.`, `_`, `/` and `-`, and the
-//! description starts with a character that is not white space. The header
-//! is at most [`MAX_HEADER`] characters long, and the line after it, if there
-//! is one, is blank, because Git reads the whole first paragraph as the
-//! subject. A message that is not UTF-8 fails.
+//! header that starts as Git writes one, with `Merge `, `Revert `, `Reapply `,
+//! `fixup! `, `squash! ` or `amend! `, passes, whatever follows it. Any other
+//! header has the form `<type>[(<scope>)][!]: <description>`, where the type
+//! is one of [`TYPES`], the scope is one or more of `a`-`z`, `0`-`9`, `.`, `_`,
+//! `/` and `-`, and the description starts with a character that is not white
+//! space. The header is at most [`MAX_HEADER`] characters long, and the line
+//! after it, if there is one, is blank, because Git reads the whole first
+//! paragraph as the subject. A message that is not UTF-8 fails.
 
 use std::path::Path;
 
@@ -40,7 +40,9 @@ pub const TYPES: [&str; 11] = [
 ];
 
 /// The header prefixes that pass without further checks.
-const EXEMPT: [&str; 4] = ["Merge ", "Revert ", "fixup! ", "squash! "];
+const EXEMPT: [&str; 6] = [
+    "Merge ", "Revert ", "Reapply ", "fixup! ", "squash! ", "amend! ",
+];
 
 /// The longest accepted header, in characters.
 pub const MAX_HEADER: usize = 72;
@@ -277,6 +279,8 @@ mod tests {
             "Merge pull request #2 from someone/branch",
             "Merge branch 'main' into topic",
             "Revert \"feat: add a view\"",
+            "Reapply \"feat: add a view\"",
+            "amend! docs: describe the graph view\n\ndocs: describe it",
             "fixup! docs: describe the graph view",
             "squash! anything at all, even longer than the limit of seventy-two characters",
         ] {
@@ -407,7 +411,9 @@ mod tests {
             ("hash-in-the-body", "docs: x\n\n#29 is the reason.\n"),
             ("merge", "Merge branch 'main' into topic\nConflicts: a\n"),
             ("revert", "Revert \"feat: x\"\nThis reverts a commit.\n"),
+            ("reapply", "Reapply \"feat: x\"\nThis reverts a commit.\n"),
             ("fixup", "fixup! docs: x\nBody.\n"),
+            ("amend", "amend! docs: x\n\ndocs: y\n"),
         ] {
             assert_eq!(problem(message), None, "{name}");
             assert!(hook_passes(name, message, false), "hook: {name}");

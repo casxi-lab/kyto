@@ -3,10 +3,13 @@
 
 mod check;
 mod commits;
+mod design;
 mod design_tools;
 mod docs;
+mod exports;
 mod fields;
 mod files;
+mod kicad;
 mod receipt;
 mod repo;
 mod sexpr;
@@ -28,6 +31,10 @@ const COMMANDS: &[Command] = &[
         about: "Run the format, Clippy, test, documentation, file, design tool version, commit message and workflow checks; with --receipt <path>, also write a JSON receipt of the run",
     },
     Command {
+        name: "design",
+        about: "Run KiCad and build123d on the design files, in the versions of xtask/design-tools.toml: rule checks, their negative cases and repeated exports; needs Docker; with --receipt <path>, also write a JSON receipt of the run",
+    },
+    Command {
         name: "help",
         about: "List the commands",
     },
@@ -40,6 +47,15 @@ fn print_help() {
     }
 }
 
+/// Runs the steps of the command `name`.
+fn run(name: &str, receipt: Option<&str>) -> ExitCode {
+    let steps = match name {
+        "design" => design::steps(),
+        _ => check::steps(),
+    };
+    check::run(name, &steps, repo::root(), receipt.map(PathBuf::from))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -48,8 +64,10 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["check"] => check::run(repo::root(), None),
-        ["check", "--receipt", path] => check::run(repo::root(), Some(PathBuf::from(path))),
+        ["check"] => run("check", None),
+        ["check", "--receipt", path] => run("check", Some(path)),
+        ["design"] => run("design", None),
+        ["design", "--receipt", path] => run("design", Some(path)),
         [] | ["help"] => {
             print_help();
             ExitCode::SUCCESS

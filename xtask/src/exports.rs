@@ -256,7 +256,8 @@ mod tests {
 
     #[test]
     fn another_count_volume_or_box_is_another_shape() {
-        let changes: [(&str, fn(&mut Geometry)); 4] = [
+        type Change = fn(&mut Geometry);
+        let changes: [(&str, Change); 4] = [
             ("solids", |other| other.solids = 2),
             ("volume", |other| other.volume += 0.01),
             ("bounding box", |other| other.max[2] += 0.001),

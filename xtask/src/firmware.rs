@@ -9,7 +9,7 @@
 //! 2. No file holds the path of a directory of the machine: of the repository,
 //!    of the copy, of Cargo, of the toolchain or of the user.
 //! 3. The flat image runs from the start of the flash to the symbol [`END`] of
-//!    the linker script, with zeros between the segments ([`crate::elf`]). Its
+//!    the linker script, with zeros where no segment lies ([`crate::elf`]). Its
 //!    first 4 KiB hold the header that the boot ROM of the chip looks for, and
 //!    no other header follows, so that the image is what the boot ROM starts.
 //! 4. Taken apart again, the UF2 file gives the flat image.
@@ -49,6 +49,11 @@ const FORMAT: u32 = 1;
 
 /// The symbol at the end of an image.
 const END: &str = "__flash_binary_end";
+
+/// What the end of an image is a multiple of: the linker script of
+/// `cortex-m-rt` rounds the flash up to it, for a section after the
+/// initialized data that is empty here (`.gnu.sgstubs`).
+const END_ALIGN: u32 = 32;
 
 /// Why no image may be written to a board yet, for the manifest.
 const NOT_FOR_BOARDS: &str =
@@ -185,7 +190,7 @@ impl Product {
     /// The files of the program `elf` for `chip`, checked by rules 3 and 4.
     fn of(elf: Vec<u8>, chip: &Chip) -> Result<Product, String> {
         let program = Elf::parse(&elf)?;
-        let image = program.flat(chip.flash.clone(), program.symbol(END)?, 4)?;
+        let image = program.flat(chip.flash.clone(), program.symbol(END)?, END_ALIGN)?;
         check_header(&image, &chip.header)?;
         let uf2 = uf2::write(&image, chip.flash.start, chip.family);
         let (address, mut bytes) = uf2::read(&uf2, chip.family)?;
@@ -491,11 +496,8 @@ mod tests {
         let mut bytes = vec![0x11; 16 + after];
         bytes.extend(header.iter().flat_map(|word| word.to_le_bytes()));
         bytes.extend(vec![0x22; end]);
-        let length = bytes.len() as u32;
-        write_elf(
-            &[(RP2350.flash.start, &bytes[..])],
-            &[(END, RP2350.flash.start + length)],
-        )
+        let end = RP2350.flash.start + (bytes.len() as u32).next_multiple_of(END_ALIGN);
+        write_elf(&[(RP2350.flash.start, &bytes[..])], &[(END, end)])
     }
 
     fn problem(elf: Vec<u8>) -> String {
@@ -505,7 +507,9 @@ mod tests {
     #[test]
     fn a_program_gives_its_image_and_its_uf2_file() {
         let product = Product::of(program(0, &RP2350.header, 300), &RP2350).unwrap();
-        assert_eq!(product.image.len(), 16 + 20 + 300);
+        // 16 + 20 + 300 bytes, and zeros up to a multiple of 32.
+        assert_eq!(product.image.len(), 352);
+        assert_eq!(product.image[336..], [0; 16]);
         assert_eq!(product.uf2.len(), 2 * 512);
         assert_eq!(product.uf2[32..288], product.image[..256]);
     }

@@ -85,7 +85,7 @@ impl Elf {
     }
 
     /// The flat image: the bytes of `flash` from its start to `end`, with
-    /// zeros between the segments. Every segment lies in `flash`, none
+    /// zeros where no segment lies. Every segment lies in `flash`, none
     /// overlaps another, the first starts where the flash does, and `end` is
     /// the end of the last one, rounded up to `align`.
     pub fn flat(&self, flash: Range<u32>, end: u32, align: u32) -> Result<Vec<u8>, String> {

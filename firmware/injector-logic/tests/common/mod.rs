@@ -25,6 +25,7 @@ pub fn start(starts: u32, reset: Reset) -> Start {
         },
         starts,
         reset,
+        pull_up: false,
     }
 }
 

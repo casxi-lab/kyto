@@ -31,3 +31,6 @@ pub use packet::{Answer, Command, Identity, KeyReport, Packet, Reply, State};
 
 /// The version of the link that this package speaks.
 pub const VERSION: u8 = 1;
+
+/// How often the host sends a `beat` while a session is open.
+pub const BEAT_US: u64 = 250_000;

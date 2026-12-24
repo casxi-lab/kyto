@@ -74,9 +74,9 @@ earlier one.
 
 **The pull-up goes off in time, whatever the board does.** It goes off at the
 latest 250 ms after the lapse or the first `detach`, and at once when no key can
-be held, when the board has not configured the keyboard, when the release is
-disturbed or when the injector finds a fault in itself. The answer says whether
-the board took the report without keys.
+be held and no report waits, when the board has not configured the keyboard, when
+the release is disturbed or when the injector finds a fault in itself. The answer
+says whether the board took the report without keys.
 
 ### INJ-R06
 
@@ -89,19 +89,19 @@ sign of life.
 
 **Every report gets one word: taken, not taken, or that this cannot be told.**
 Taken is said only of a report that the board took. That the board did not take
-it is said only when its time was over, the bus ran and the report still
-waited; after a bus reset, a new configuration, a halt, a bus that stands
+it is said only when its time was over, the bus ran all the time and the report
+still waited; after a bus reset, a new configuration, a halt, a bus that stood
 still, a fault or an acknowledgment that did not arrive, the injector says that
 it cannot tell. A board that may have a report without its acknowledgment drops
 the next one as a repetition, so the injector cannot tell of that one either.
-The word on one report is never given for another. A report that waits when the keyboard begins to be
-disconnected gets none.
+The word on one report is never given for another. A report that waits when a
+`detach` or a lapse begins to disconnect the keyboard gets none.
 
 ### INJ-R08
 
 **One report at a time.** A report goes to the USB controller only when the one
-before it was taken, taken back or lost, the board has configured the keyboard
-since the pull-up went on, and the report is valid.
+before it was taken, taken back or lost, the keyboard is configured, and the
+report is valid. A bus reset ends a configuration.
 
 ### INJ-R09
 
@@ -119,10 +119,18 @@ that an answer to `detach` does not hide a lapse or a fault.
 
 **A pull-up that does not read back as set is a fault.** When it does not go on,
 `attach` is refused. When it does not go off, the chip is restarted and nothing
-says that the keyboard is disconnected. After any fault, `attach` is refused
-until the next start.
+says that the keyboard is disconnected, not even after the start: `started` says
+what the pull-up reads back as then. After any fault, `attach` is refused until
+the next start.
 
 ### INJ-R12
 
 **The pull-up stays off for 500 ms** before it can go on again, also after a
 start.
+
+### INJ-R13
+
+**`detach` needs nothing and is always answered.** It needs no session, is
+carried out in every state and reads the pull-up back before its answer. A bench
+that is about to switch the board off relies on this. One that is sent again
+because its answer did not arrive still says whether the keys were released.

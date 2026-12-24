@@ -4,9 +4,12 @@
 mod common;
 
 use common::{A, Bench, MS, SESSION, start};
-use injector_logic::{BusEvent, Injector, Input, LAPSE_US, OFF_US, Outcome, Output, RELEASE_US};
+use injector_logic::{
+    BusEvent, Injector, Input, LAPSE_US, OFF_US, Outcome, Output, RELEASE_US, Start, WATCHDOG_US,
+};
 use kyto_link::{
-    Cause, Command, CommandKind, Faults, Frames, KeyReport, Reason, Release, Reply, Reset, Usb, Why,
+    BEAT_US, Cause, Command, CommandKind, Faults, Frames, KeyReport, Reason, Release, Reply, Reset,
+    Usb, Why,
 };
 
 const OPEN: Command = Command::Open { session: SESSION };
@@ -159,6 +162,13 @@ fn attach_waits_until_the_pull_up_was_off_long_enough() {
     assert_eq!(attach(&mut bench), too_soon);
     bench.now = off + OFF_US;
     assert_eq!(attach(&mut bench), (Some(Output::Connect), vec![]));
+    // It may have been on for a moment before anybody looked.
+    assert_eq!(bench.command(3, Command::Detach), Some(Output::Disconnect));
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let too_late = refused(CommandKind::Attach, Reason::Releasing);
+    assert_eq!(bench.replies()[0], (2, too_late));
+    bench.now += OFF_US - 1;
+    assert_eq!(attach(&mut bench), too_soon);
 }
 
 // Attached twice.
@@ -257,6 +267,15 @@ fn a_command_that_comes_with_the_lapse_is_too_late() {
 }
 
 #[test]
+fn two_beats_can_go_missing_and_three_cannot() {
+    for (missing, output) in [(2, None), (3, Some(Output::Disconnect))] {
+        let mut bench = Bench::configured();
+        bench.now += (missing + 1) * BEAT_US;
+        assert_eq!(bench.command(3, BEAT), output, "{missing}");
+    }
+}
+
+#[test]
 fn a_session_without_a_keyboard_lapses_without_a_word() {
     let mut bench = Bench::new();
     assert_eq!(bench.command(1, OPEN), None);
@@ -293,8 +312,12 @@ fn a_report_that_is_not_taken_in_time_is_said_to_be_so() {
     };
     assert_eq!(bench.replies(), [(4, not_asked)]);
     assert!(!bench.state().waiting);
-    // The next report can go.
-    bench.keys(5, 100, KeyReport::NONE);
+    // The next report goes out in the same data packet, so its word is good.
+    let ticket = bench.keys(5, 100, KeyReport::NONE);
+    bench.replies();
+    bench.taken(ticket);
+    let taken_us = bench.now;
+    assert_eq!(bench.replies(), [(5, Reply::Taken { taken_us })]);
 }
 
 #[test]
@@ -374,11 +397,23 @@ fn a_disturbance_leaves_open_whether_the_report_was_taken() {
 
 #[test]
 fn a_bus_that_does_not_run_is_not_a_board_that_does_not_ask() {
-    for frames in [Frames::Stopped, Frames::Suspended] {
+    let frames = |frames| Input::Bus(BusEvent::Frames(frames));
+    for (before, after) in [
+        (None, vec![Frames::Stopped]),
+        (None, vec![Frames::Suspended]),
+        // Also when it runs again before the limit.
+        (None, vec![Frames::Suspended, Frames::Running]),
+        (Some(Frames::Stopped), vec![Frames::Running]),
+    ] {
         let mut bench = Bench::configured();
+        if let Some(before) = before {
+            assert_eq!(bench.give(frames(before)), None);
+        }
         let ticket = bench.keys(3, 100, A);
         bench.replies();
-        assert_eq!(bench.give(Input::Bus(BusEvent::Frames(frames))), None);
+        for &after in &after {
+            assert_eq!(bench.give(frames(after)), None);
+        }
         assert_eq!(bench.wait(100 * MS), Some(Output::TakeBack { ticket }));
         assert_eq!(bench.give(Input::Report(ticket, Outcome::Returned)), None);
         let stopped = Reply::NotTaken {
@@ -386,7 +421,7 @@ fn a_bus_that_does_not_run_is_not_a_board_that_does_not_ask() {
             usb: Usb::Configured,
         };
         assert_eq!(bench.replies(), [(3, stopped)]);
-        assert_eq!(bench.state().frames, frames);
+        assert_eq!(Some(&bench.state().frames), after.last());
     }
 }
 
@@ -550,6 +585,29 @@ fn a_report_that_waits_goes_before_the_release() {
 }
 
 #[test]
+fn a_report_without_keys_that_waits_is_waited_for_as_well() {
+    let mut bench = Bench::configured();
+    let empty = bench.keys(3, 100, KeyReport::NONE);
+    bench.replies();
+    let asked = bench.now;
+    assert_eq!(bench.command(4, Command::Detach), None);
+    let release = release_of(bench.taken(empty));
+    assert_eq!(bench.taken(release), Some(Output::Disconnect));
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let reply = detached(Cause::Asked, Release::Confirmed, asked);
+    assert_eq!(bench.replies(), [(4, reply)]);
+    // A fault does not wait, and nobody knows what became of the report.
+    let mut bench = Bench::configured();
+    bench.keys(3, 100, KeyReport::NONE);
+    bench.replies();
+    let fault = Input::Fault(Faults::CONTROLLER);
+    assert_eq!(bench.give(fault), Some(Output::Disconnect));
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let reply = detached(Cause::Fault, Release::NotConfirmed, bench.now);
+    assert_eq!(bench.replies()[1..], [(0, reply)]);
+}
+
+#[test]
 fn a_report_that_is_being_taken_back_does_not_stop_the_release() {
     let mut bench = Bench::configured();
     let ticket = bench.keys(3, 100, A);
@@ -636,6 +694,58 @@ fn of_two_detaches_the_last_one_is_answered_and_the_first_one_sets_the_limit() {
 }
 
 #[test]
+fn a_detach_again_says_what_became_of_the_keys() {
+    let mut bench = Bench::configured();
+    let detach = |bench: &mut Bench| {
+        assert_eq!(bench.command(9, Command::Detach), Some(Output::Disconnect));
+        assert_eq!(bench.give(Input::PullUp(false)), None);
+        bench.replies().pop().unwrap().1
+    };
+    let pressed = bench.keys(3, 100, A);
+    bench.taken(pressed);
+    assert_eq!(bench.give(Input::Bus(BusEvent::Reset)), None);
+    let not_confirmed = |now| detached(Cause::Asked, Release::NotConfirmed, now);
+    assert_eq!(detach(&mut bench), not_confirmed(bench.now));
+    // The first answer may not have arrived.
+    bench.now += OFF_US;
+    assert_eq!(detach(&mut bench), not_confirmed(bench.now));
+    // Another connection begins without keys.
+    assert_eq!(bench.command(4, OPEN), None);
+    assert_eq!(bench.command(5, ATTACH), Some(Output::Connect));
+    assert_eq!(bench.give(Input::PullUp(true)), None);
+    let none_held = detached(Cause::Asked, Release::NoneHeld, bench.now);
+    assert_eq!(detach(&mut bench), none_held);
+}
+
+#[test]
+fn a_pull_up_that_is_on_after_the_start_is_not_said_to_be_off() {
+    let start = Start {
+        pull_up: true,
+        ..start(2, Reset::Watchdog)
+    };
+    for on in [false, true] {
+        let mut injector = Injector::new(start);
+        let (_, started) = injector.next_answer().unwrap();
+        assert_eq!(started.reply, Reply::Started);
+        assert!(started.state.pull_up);
+        // It goes off before anything else.
+        let open = Input::Command(1, OPEN);
+        assert_eq!(injector.handle(0, open), Some(Output::Disconnect));
+        let (_, answer) = injector.next_answer().unwrap();
+        assert_eq!(answer.reply, refused(CommandKind::Open, Reason::Releasing));
+        assert!(answer.state.pull_up);
+        let output = on.then_some(Output::Restart);
+        assert_eq!(injector.handle(0, Input::PullUp(on)), output);
+        let end = (0, detached(Cause::Fault, Release::NoneHeld, 0));
+        let answer = injector.next_answer();
+        assert_eq!(
+            answer.map(|(sequence, answer)| (sequence, answer.reply)),
+            (!on).then_some(end)
+        );
+    }
+}
+
+#[test]
 fn a_pull_up_that_stays_on_restarts_the_chip() {
     let mut bench = Bench::configured();
     assert_eq!(bench.command(3, Command::Detach), Some(Output::Disconnect));
@@ -663,6 +773,7 @@ fn a_fault_turns_the_pull_up_off_at_once() {
     let mut bench = Bench::configured();
     bench.keys(3, 100, A);
     bench.replies();
+    assert_eq!(bench.give(Input::Fault(Faults::NONE)), None);
     let output = bench.give(Input::Fault(Faults::CONTROLLER));
     assert_eq!(output, Some(Output::Disconnect));
     assert_eq!(bench.give(Input::PullUp(false)), None);
@@ -823,6 +934,23 @@ fn a_host_that_does_not_read_loses_answers_but_no_event() {
 }
 
 #[test]
+fn the_count_of_what_is_dropped_stops_at_its_end() {
+    // Frames, and then commands without a place for their answers.
+    let mut bench = Bench::new();
+    for _ in 0..0xffff {
+        assert_eq!(bench.give(Input::BadFrame), None);
+    }
+    assert_eq!(bench.state().dropped, 0xffff);
+    assert_eq!(bench.give(Input::BadFrame), None);
+    assert_eq!(bench.state().dropped, 0xffff);
+    for _ in 0..10 {
+        assert_eq!(bench.command(1, Command::Status), None);
+    }
+    assert!(bench.replies().len() < 10);
+    assert_eq!(bench.state().dropped, 0xffff);
+}
+
+#[test]
 fn an_answer_to_detach_does_not_hide_a_lapse() {
     let mut bench = Bench::configured();
     let pressed = bench.keys(3, 100, A);
@@ -841,19 +969,18 @@ fn an_answer_to_detach_does_not_hide_a_lapse() {
         bench.replies(),
         [
             (0, detached(Cause::Lapse, Release::NotConfirmed, lapse)),
-            (5, detached(Cause::Asked, Release::NoneHeld, bench.now)),
+            (5, detached(Cause::Asked, Release::NotConfirmed, bench.now)),
         ]
     );
 }
 
 #[test]
 fn the_limits_keep_their_distances() {
-    // Three beats of the host can go missing, and the release ends before the
-    // watchdog of 500 ms would.
-    const BEAT_US: u64 = 250_000;
-    const WATCHDOG_US: u64 = 500_000;
-    const { assert!(3 * BEAT_US < LAPSE_US) };
-    const { assert!(RELEASE_US < WATCHDOG_US) };
+    // Those of the interface page. `src/` holds what has to be true of them.
+    assert_eq!(
+        (BEAT_US, LAPSE_US, RELEASE_US, OFF_US, WATCHDOG_US),
+        (250 * MS, 1_000 * MS, 250 * MS, 500 * MS, 500 * MS)
+    );
     let injector = Injector::new(start(1, Reset::PowerOn));
     assert_eq!(injector.state(9).now_us, 9);
 }

@@ -1,19 +1,25 @@
 //! The state of the injector and its changes.
 
 use kyto_link::{
-    Answer, Cause, Command, CommandKind, Faults, Frames, Identity, KeyReport, Reason, Release,
-    Reply, Reset, State, Usb, Why,
+    Answer, BEAT_US, Cause, Command, CommandKind, Faults, Frames, Identity, KeyReport, Reason,
+    Release, Reply, Reset, State, Usb, Why,
 };
 
 use crate::outbox::Outbox;
 
-/// A session lapses when the host gave no sign of life for this long. The host
-/// sends a `beat` every 250 ms, so three can go missing.
+/// A session lapses when the host gave no sign of life for this long. Two beats
+/// of the host can go missing: the third still comes in time.
 pub const LAPSE_US: u64 = 1_000_000;
+const _: () = assert!(3 * BEAT_US < LAPSE_US);
 
 /// How long the board may take, before the pull-up goes off, to take the
 /// report without keys.
 pub const RELEASE_US: u64 = 250_000;
+
+/// How long the main loop of the firmware may hang before the watchdog resets
+/// the chip. A release ends before that.
+pub const WATCHDOG_US: u64 = 500_000;
+const _: () = assert!(RELEASE_US < WATCHDOG_US);
 
 /// How long the pull-up stays off before it can go on again, also after a
 /// start, so that the board sees that the keyboard went away.
@@ -26,6 +32,8 @@ pub struct Start {
     /// How often it has started since power came on, this start included.
     pub starts: u32,
     pub reset: Reset,
+    /// What the register of the pull-up says after the firmware turned it off.
+    pub pull_up: bool,
 }
 
 /// What happened.
@@ -64,7 +72,8 @@ pub enum BusEvent {
 pub enum Outcome {
     /// The board took it, at this time.
     Taken { taken_us: u64 },
-    /// It still waited when it was taken back.
+    /// It still waited when it was taken back. The next one goes out in the same
+    /// data packet, DATA0 or DATA1.
     Returned,
     /// It still waited when it was taken back, but it had gone out, and no
     /// acknowledgment of it arrived.
@@ -107,6 +116,8 @@ pub struct Injector {
     /// Whether the board may have a report that was taken back. It would then
     /// take the next one for a repetition: it acknowledges it and drops it.
     may_repeat: bool,
+    /// What is known of the keys of the keyboard that was connected last.
+    release: Release,
     /// The ticket of the report that was submitted last.
     ticket: u32,
     /// Since when the pull-up is off.
@@ -170,22 +181,25 @@ struct Waiting {
     /// to take it. The last report of a session has none.
     asked: Option<Asked>,
     taking_back: bool,
+    /// Whether the bus did not run at some time since then.
+    bus_stopped: bool,
 }
 
 impl Injector {
-    /// The injector after a start at time zero: without a session, with the
-    /// pull-up off, and with the word that it started.
+    /// The injector after a start at time zero: without a session, and with the
+    /// word that it started.
     pub fn new(start: Start) -> Injector {
         let mut injector = Injector {
             start,
             phase: Phase::Idle,
-            pull_up: false,
+            pull_up: start.pull_up,
             usb: Usb::Detached,
             frames: Frames::Stopped,
             faults: Faults::NONE,
             report: None,
             may_hold: false,
             may_repeat: false,
+            release: Release::NoneHeld,
             ticket: 0,
             off_since: 0,
             dropped: 0,
@@ -257,6 +271,8 @@ impl Injector {
     /// What is due at `now`.
     fn limits(&mut self, now: u64) -> Option<Output> {
         match self.phase {
+            // The pull-up did not go off at the start.
+            Phase::Idle if self.pull_up => self.fault(now, Faults::PULL_UP),
             Phase::Ready(session) if lapsed(session, now) => {
                 self.phase = Phase::Idle;
                 None
@@ -410,8 +426,7 @@ impl Injector {
             attach: Some(Asked { sequence, at: now }),
         };
         self.usb = Usb::Attached;
-        self.frames = Frames::Stopped;
-        self.may_hold = false;
+        self.release = Release::NoneHeld;
         Ok(Output::Connect)
     }
 
@@ -447,6 +462,7 @@ impl Injector {
             report,
             asked,
             taking_back: false,
+            bus_stopped: self.frames != Frames::Running,
         });
         Output::Submit {
             ticket: self.ticket,
@@ -463,7 +479,7 @@ impl Injector {
         match &mut self.phase {
             // Turns the pull-up off once more, so that the answer says what its
             // register holds now.
-            Phase::Idle | Phase::Ready(_) => self.close(end, Release::NoneHeld),
+            Phase::Idle | Phase::Ready(_) => self.close(end, self.release),
             Phase::Attached { .. } => self.release(now, end),
             // The keyboard is being disconnected: only the answer changes. A
             // lapse and a fault keep the time at which they were seen.
@@ -517,7 +533,7 @@ impl Injector {
     }
 
     fn pull_up(&mut self, now: u64, on: bool) -> Option<Output> {
-        let was_on = core::mem::replace(&mut self.pull_up, on);
+        self.pull_up = on;
         match self.phase {
             Phase::Attached {
                 session,
@@ -540,12 +556,13 @@ impl Injector {
                 Some(Output::Restart)
             }
             Phase::Closing { end, release } => {
-                if was_on || self.usb != Usb::Detached {
+                if self.usb != Usb::Detached {
                     self.off_since = now;
                 }
                 self.usb = Usb::Detached;
                 self.frames = Frames::Stopped;
                 self.may_hold = false;
+                self.release = release;
                 self.phase = Phase::Idle;
                 let reply = Reply::Detached {
                     cause: end.cause,
@@ -567,6 +584,9 @@ impl Injector {
         let why = match event {
             BusEvent::Frames(frames) => {
                 self.frames = frames;
+                if let Some(waiting) = &mut self.report {
+                    waiting.bus_stopped |= frames != Frames::Running;
+                }
                 return None;
             }
             BusEvent::Reset => {
@@ -648,8 +668,8 @@ impl Injector {
                 }
             }
             Outcome::Unacknowledged => self.not_taken(now, Why::Unacknowledged),
-            _ if self.frames == Frames::Running => self.not_taken(now, Why::NotAsked),
-            _ => self.not_taken(now, Why::BusStopped),
+            _ if waiting.bus_stopped => self.not_taken(now, Why::BusStopped),
+            _ => self.not_taken(now, Why::NotAsked),
         }
         None
     }
@@ -679,7 +699,7 @@ impl Injector {
         let release = if self.may_hold || self.report.is_some() {
             Release::NotConfirmed
         } else {
-            Release::NoneHeld
+            self.release
         };
         self.not_taken(now, Why::ControllerFault);
         self.close(end, release)

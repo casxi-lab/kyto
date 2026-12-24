@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{A, MS, start};
 use injector_logic::{BusEvent, Injector, Input, LAPSE_US, Outcome, Output, RELEASE_US};
 use kyto_link::{
-    Answer, Cause, Command, Faults, Frames, KeyReport, MAX_FRAME, Reason, Release, Reply, Reset,
-    Usb, Why, decode, encode,
+    Answer, Cause, Command, CommandKind, Faults, Frames, KeyReport, MAX_FRAME, Reason, Release,
+    Reply, Reset, Usb, Why, decode, encode,
 };
 
 const SEED: u64 = 0x6b79_746f_2d69_6e6a;
@@ -47,17 +47,28 @@ impl Rng {
 /// The chip and the board, as the firmware would see them.
 struct Model {
     injector: Injector,
+    /// What the board and the line do with a report that is taken back.
+    chance: Rng,
     now: u64,
     /// Whether the pull-up is on, and whether it does what it is told.
     pull_up: bool,
     stuck: bool,
+    /// Whether the pull-up is to be on.
+    wanted: bool,
+    /// The time by which it has to go off after a `detach`.
+    off_by: Option<u64>,
+    /// Whether there was a fault.
+    faulted: bool,
+    /// The times of the commands that counted as signs of life.
+    signs: Vec<u64>,
     /// The report in the buffer of the USB controller.
     buffer: Option<(u32, KeyReport)>,
     /// The report that the board took last.
     held: KeyReport,
-    /// Whether the board has a report whose acknowledgment got lost: it drops
-    /// the next one that it gets.
-    ahead: bool,
+    /// The data packet, DATA0 or DATA1, of the next report, and the one that the
+    /// board waits for: it acknowledges another one and drops it.
+    device: bool,
+    board: bool,
     /// What the board held when the pull-up went off, by the time.
     ends: BTreeMap<u64, KeyReport>,
     /// The session that the injector opened last.
@@ -87,12 +98,18 @@ impl Model {
     fn new(rng: &mut Rng, seen: Seen) -> Model {
         let mut model = Model {
             injector: Injector::new(start(1, rng.of(Reset::ALL))),
+            chance: Rng(rng.next()),
             now: 0,
             pull_up: false,
             stuck: false,
+            wanted: false,
+            off_by: None,
+            faulted: false,
+            signs: Vec::new(),
             buffer: None,
             held: KeyReport::NONE,
-            ahead: false,
+            device: false,
+            board: false,
             ends: BTreeMap::new(),
             session: 0,
             open: BTreeMap::new(),
@@ -108,6 +125,14 @@ impl Model {
 
     /// Gives an input and carries out what comes back.
     fn give(&mut self, input: Input) {
+        match input {
+            Input::Fault(faults) => self.faulted |= !faults.is_none(),
+            Input::PullUp(on) => self.faulted |= on != self.wanted,
+            Input::Command(_, Command::Detach) if self.wanted && self.off_by.is_none() => {
+                self.off_by = Some(self.now + RELEASE_US);
+            }
+            _ => {}
+        }
         let mut next = Some(input);
         while let Some(input) = next.take() {
             let Some(output) = self.injector.handle(self.now, input) else {
@@ -129,8 +154,10 @@ impl Model {
                     assert_ne!(session, 0);
                     assert_eq!(session, self.session);
                     assert!(!self.pull_up);
+                    self.wanted = true;
                     self.pull_up = !self.stuck;
-                    self.ahead = false;
+                    self.faulted |= self.stuck;
+                    self.begin_again();
                     Some(Input::PullUp(self.pull_up))
                 }
                 Output::Submit { ticket, report } => {
@@ -139,27 +166,32 @@ impl Model {
                     self.buffer = Some((ticket, report));
                     if let Input::Command(sequence, Command::Keys { .. }) = input {
                         self.open.insert(sequence, ticket);
+                        self.signs.push(self.now);
                     } else {
                         assert_eq!(report, KeyReport::NONE);
                     }
                     None
                 }
                 Output::TakeBack { ticket } => {
-                    let buffer = self.buffer.take();
-                    assert_eq!(buffer.map(|(ticket, _)| ticket), Some(ticket));
+                    let buffer = self.buffer.take().expect("a report to take back");
+                    assert_eq!(buffer.0, ticket);
                     // Now and then the board took it at the last moment, or
                     // it or its acknowledgment got lost.
-                    Some(match ticket % 6 {
-                        0 | 3 => self.take(buffer.unwrap()),
+                    Some(match self.chance.below(4) {
+                        0 => self.take(buffer),
                         1 => {
-                            self.get(buffer.unwrap());
+                            if self.chance.one_in(2) {
+                                self.get(buffer);
+                            }
+                            self.device = self.chance.one_in(2);
                             Input::Report(ticket, Outcome::Unacknowledged)
                         }
-                        2 => Input::Report(ticket, Outcome::Unacknowledged),
                         _ => Input::Report(ticket, Outcome::Returned),
                     })
                 }
                 Output::Disconnect => {
+                    self.wanted = false;
+                    self.off_by = None;
                     self.pull_up = self.pull_up && self.stuck;
                     self.buffer = None;
                     // To the board the keyboard is gone, and its keys with it.
@@ -174,22 +206,28 @@ impl Model {
                 }
             };
         }
+        assert!(self.off_by.is_none_or(|by| self.now < by));
     }
 
-    /// The board gets a report, and drops it when it takes it for the one
-    /// before.
+    /// The next report is DATA0 again.
+    fn begin_again(&mut self) {
+        self.device = false;
+        self.board = false;
+    }
+
+    /// The board gets a report.
     fn get(&mut self, (ticket, report): (u32, KeyReport)) {
-        if !self.ahead {
+        if self.device == self.board {
             self.held = report;
             self.taken.push(ticket);
+            self.board = !self.board;
         }
-        self.ahead = true;
     }
 
     /// The board gets a report, and its acknowledgment arrives.
     fn take(&mut self, buffer: (u32, KeyReport)) -> Input {
         self.get(buffer);
-        self.ahead = false;
+        self.device = !self.device;
         Input::Report(buffer.0, Outcome::Taken { taken_us: self.now })
     }
 
@@ -235,7 +273,7 @@ impl Model {
                 // A bus reset and a new configuration empty the buffer.
                 if connected && !matches!(event, BusEvent::Frames(_)) {
                     self.buffer = None;
-                    self.ahead = false;
+                    self.begin_again();
                 }
                 Input::Bus(event)
             }
@@ -243,7 +281,7 @@ impl Model {
             10 if rng.one_in(64) && !self.pull_up => Input::PullUp(true),
             13 if rng.one_in(8) => match self.buffer.take() {
                 Some((ticket, _)) => {
-                    self.ahead = false;
+                    self.begin_again();
                     Input::Report(ticket, Outcome::Lost)
                 }
                 None => Input::PullUp(self.pull_up),
@@ -311,6 +349,7 @@ impl Model {
 
     /// Reads what the injector says, and checks it against the model.
     fn read(&mut self) {
+        let mut lapses = Vec::new();
         while let Some((sequence, answer)) = self.injector.next_answer() {
             let Answer { reply, state } = answer;
             let mut frame = [0; MAX_FRAME];
@@ -329,6 +368,10 @@ impl Model {
             }
             assert!(state.now_us <= self.now);
             match reply {
+                Reply::Done {
+                    command: CommandKind::Open | CommandKind::Attach | CommandKind::Beat,
+                    received_us,
+                } => self.signs.push(received_us),
                 Reply::Refused { reason, .. } => {
                     self.seen.reasons.insert(reason);
                 }
@@ -344,8 +387,17 @@ impl Model {
                         "the board took {ticket}"
                     );
                 }
-                Reply::Detached { cause, release, .. } => {
+                Reply::Detached {
+                    cause,
+                    release,
+                    since_us,
+                } => {
                     self.seen.ends.insert((cause, release));
+                    match cause {
+                        Cause::Asked => {}
+                        Cause::Lapse => lapses.push(since_us),
+                        Cause::Fault => assert!(self.faulted),
+                    }
                     if release != Release::NotConfirmed {
                         assert_eq!(self.ends[&state.now_us], KeyReport::NONE);
                     }
@@ -355,6 +407,11 @@ impl Model {
                 }
                 _ => {}
             }
+        }
+        // The host was silent for so long.
+        for lapse in lapses {
+            let mut signs = self.signs.iter();
+            assert!(!signs.any(|&sign| sign <= lapse && lapse < sign + LAPSE_US));
         }
     }
 

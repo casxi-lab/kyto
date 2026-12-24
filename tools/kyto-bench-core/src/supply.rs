@@ -287,7 +287,7 @@ mod tests {
         stretch.bound((Some(5 * MS), to));
         let last = EventKind::ConsoleClosed {};
         let (measurement, text) = stretch.finish(&[event(38 * MS, last)], "f".into());
-        let checked = measurement.check("", &planned, Some(meter), "f");
+        let checked = measurement.check("", &planned, Some(meter), (Some(5 * MS), to), "f");
         assert_eq!(checked, Ok(()), "{measurement:?}");
         (measurement, text)
     }
@@ -420,7 +420,10 @@ mod tests {
                 (None, 1, periods - 1)
             );
             assert_eq!(seen.failure.as_deref(), Some("the bridge is gone"));
-            assert_eq!(seen.check("", &planned, Some(&meter), "f"), Ok(()));
+            assert_eq!(
+                seen.check("", &planned, Some(&meter), (Some(5 * MS), None), "f"),
+                Ok(())
+            );
         }
     }
 }

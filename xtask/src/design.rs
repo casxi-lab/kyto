@@ -468,11 +468,9 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     let (design, text) = copy.design(project, true)?;
     session.keep(project, "drc.json", text.as_bytes())?;
     problems.extend(design.problems(version));
-    if design.exclusions() != design_exclusions.len() {
+    for exclusion in design.stale(&design_exclusions) {
         problems.push(format!(
-            "{settings}: {} of its {} exclusions match a violation",
-            design.exclusions(),
-            design_exclusions.len()
+            "{settings}: no violation matches the exclusion {exclusion}"
         ));
     }
 
@@ -483,7 +481,7 @@ fn rule_problems(copy: &Copy, project: &Project) -> Result<(Vec<String>, usize),
     }
 
     // Once more, with one more rule that every footprint breaks.
-    copy.write(&rules, format!("{rules_text}{}", kicad::CANARY).as_bytes())?;
+    copy.write(&rules, kicad::with_canary(&rules_text).as_bytes())?;
     let (saved, text) = copy.design(project, false)?;
     session.keep(project, "drc-saved.json", text.as_bytes())?;
     let (canaries, rest): (Vec<Violation>, Vec<Violation>) =
@@ -690,6 +688,7 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
         "--format",
         "excellon",
         "--excellon-min-header",
+        "--excellon-separate-th",
         "--output",
         &dir,
         &board,
@@ -733,7 +732,7 @@ fn export(copy: &Copy, project: &Project, name: &str) -> Result<Files, String> {
     let expected = [
         (".gbr", layers.len()),
         (".gbrjob", 1),
-        (".drl", 1),
+        (".drl", 2),
         ("-pos.csv", 1),
         ("-bom.csv", 1),
     ];

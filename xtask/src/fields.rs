@@ -11,7 +11,7 @@ pub struct Fields(BTreeMap<String, String>);
 
 impl Fields {
     /// The fields of `table`; every value must be a string that is not empty,
-    /// or a table of such values.
+    /// or a table of such values that is not empty either.
     pub fn of(table: &Table) -> Result<Fields, String> {
         let mut fields = Fields::default();
         fields.add("", table)?;
@@ -22,8 +22,14 @@ impl Fields {
         for (key, value) in table {
             let key = format!("{prefix}{key}");
             match value {
-                Value::Table(inner) => self.add(&format!("{key}."), inner)?,
+                Value::Table(inner) if !inner.is_empty() => {
+                    self.add(&format!("{key}."), inner)?;
+                }
                 Value::String(text) if !text.trim().is_empty() => {
+                    // A quoted key may hold a dot.
+                    if self.0.contains_key(&key) {
+                        return Err(format!("`{key}` is there twice"));
+                    }
                     self.0.insert(key, text.clone());
                 }
                 _ => return Err(format!("`{key}` is not a string that holds text")),
@@ -81,10 +87,20 @@ mod tests {
 
     #[test]
     fn rejects_values_that_hold_no_text() {
-        for text in ["a = 1\n", "a = \" \"\n", "a = [\"1\"]\n", "[b]\na = true\n"] {
+        for text in [
+            "a = 1\n",
+            "a = \" \"\n",
+            "a = [\"1\"]\n",
+            "[b]\na = true\n",
+            "[b]\n",
+        ] {
             let problem = fields(text).expect_err(text);
             assert!(problem.ends_with("is not a string that holds text"));
         }
+        assert_eq!(
+            fields("\"b.c\" = \"1\"\n[b]\nc = \"2\"\n").err(),
+            Some("`b.c` is there twice".to_string())
+        );
     }
 
     #[test]

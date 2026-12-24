@@ -26,6 +26,10 @@ pub const MAX_LOOK_BYTES: usize = 16 << 20;
 /// signal is locked stalled.
 const STALLED_PERIODS: u64 = 10;
 
+/// How many frame periods a wait has to last before it shows by itself that
+/// no frame came: a shorter one can pass between two frames.
+const SHOWN_PERIODS: u64 = 2;
+
 /// A frame: its number, and when it arrived on the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -356,7 +360,8 @@ impl<'a> Shown<'a> {
     /// Why no frame of the board came for a step that waited for one, the
     /// rule `display.no_signal`, or `None` when it passes. A signal that was
     /// never locked is a failure of the board only when it was `locked_before`,
-    /// in an earlier cold boot of the run.
+    /// in an earlier cold boot of the run, and the capture device said that
+    /// there is none or gave a picture of its own.
     pub fn no_signal(&self, locked_before: bool) -> Option<Unmet> {
         let steps = 0..self.entry.steps().len();
         let mut unmatched = steps
@@ -367,11 +372,14 @@ impl<'a> Shown<'a> {
             .peekable();
         unmatched.peek()?;
         if !was_locked(self.events) {
-            return Some(if locked_before {
-                Unmet::failed("the signal was never locked, but was in an earlier cold boot")
-            } else {
-                Unmet::faulted("the signal was never locked")
-            });
+            let lost = |(_, state)| state == SignalSeen::Lost;
+            return Some(
+                if locked_before && self.signals().last().is_some_and(lost) {
+                    Unmet::failed("the signal was never locked, but was in an earlier cold boot")
+                } else {
+                    Unmet::faulted("the signal was never locked")
+                },
+            );
         }
         let stalled = unmatched.any(|step| self.stalled(step));
         stalled.then(|| Unmet::faulted("no frame came though the signal was locked"))
@@ -383,10 +391,11 @@ impl<'a> Shown<'a> {
     }
 
     /// Whether the capture device stalled while `step`, which has no match,
-    /// waited: no frame arrived in the last ten frame periods of its wait, or
-    /// in all of one that a shorter timeout ended, though the signal was
-    /// locked. For a step that failed at once, which did not wait, the ten
-    /// periods before its key was sent count.
+    /// waited: no frame arrived in the ten frame periods before the end of its
+    /// wait, though the signal was locked. A step without a key looks at no
+    /// frame before its start, so of a shorter wait that its timeout ended all
+    /// counts, from two periods on. For a step that failed at once, which did
+    /// not wait, the ten periods before its key was sent count.
     fn stalled(&self, step: usize) -> bool {
         let (Some(started), Some((expect, pixels)), Some(capture)) = (
             self.started(step),
@@ -395,11 +404,12 @@ impl<'a> Shown<'a> {
         ) else {
             return false;
         };
-        let periods = capture.frame_period_ns.saturating_mul(STALLED_PERIODS);
+        let period = capture.frame_period_ns;
+        let periods = period.saturating_mul(STALLED_PERIODS);
         let (baseline, after) = self.looks(step);
         let matches = |look: &Look| expect.comparison.matches(&look.reading(), pixels);
-        let key_step = key_of(self.entry.steps(), step).filter(|_| baseline.is_none_or(matches));
-        if let Some(key_step) = key_step {
+        let key = key_of(self.entry.steps(), step);
+        if let Some(key_step) = key.filter(|_| baseline.is_none_or(matches)) {
             let sent = self.pressed(key_step).map(|(sent, _)| sent);
             let from = sent.and_then(|sent| Some((sent.checked_sub(periods)?, sent)));
             return from.is_some_and(|(from, sent)| {
@@ -410,13 +420,17 @@ impl<'a> Shown<'a> {
         let mut events = self.events.iter();
         let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
         let end = end.map_or(limit, |end| end.at_ns.min(limit));
-        let from = match end.saturating_sub(started) {
-            waited if waited >= periods => end - periods,
-            _ if end == limit => started,
-            _ => return false,
+        let waited = end.saturating_sub(started);
+        let from = if key.is_some() || waited >= periods {
+            end.checked_sub(periods)
+        } else {
+            let shown = end == limit && waited >= period.saturating_mul(SHOWN_PERIODS);
+            shown.then_some(started)
         };
-        let arrived = after.last().is_some_and(|look| look.last.at_ns >= from);
-        !arrived && self.locked(from, end)
+        let last = after.last().copied().or(baseline);
+        from.is_some_and(|from| {
+            last.is_none_or(|look| look.last.at_ns < from) && self.locked(from, end)
+        })
     }
 
     /// Whether the signal was locked all through the time `from` to `to`.

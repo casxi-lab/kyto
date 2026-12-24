@@ -558,7 +558,7 @@ fn an_identity_record_that_breaks_a_rule_is_refused() {
             (
                 "carrier.revision = { value = \"1\", read = \"visual\" }\n",
                 "",
-                "revision",
+                "carrier: missing field `revision`",
             ),
             (
                 "antenna = { value = \"module\"",
@@ -600,10 +600,15 @@ fn an_identity_record_that_breaks_a_rule_is_refused() {
 #[test]
 fn an_instance_configuration_that_breaks_a_rule_is_refused() {
     let radio = "[[board_state]]\nsignal = \"radio\"\nset_by = \"hand\"\nstated = \"high\"\n";
+    let ghost = [radio, &radio.replace("radio", "ghost")].concat();
+    let rail =
+        "[[devices.meters]]\nname = \"core-rail\"\nkind = \"simulated\"\nmodel = \"simulated\"\n";
+    let rails = [rail, rail].concat();
     refused(
         INSTANCE,
         &[
             (radio, "", "say who sets it"),
+            (radio, &ghost, "the board has no such signal"),
             (
                 "signal = \"radio\"",
                 "signal = \"write_protect\"",
@@ -634,6 +639,7 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
                 "device = \"other\"",
                 "no instrument other",
             ),
+            (rail, &rails, "distinct names other than power_confirmation"),
             (
                 "name = \"core\"\n",
                 "name = \"running\"\n",
@@ -854,6 +860,8 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
         "inject = \"hold\", page = 0x0C, usage = 0x223, hold_ms = 500, taken_within_ms = 100";
     let release = "{ inject = \"release\", usage = 0x1E, taken_within_ms = 100 }";
     let log = "timeout_ms = 2000, every_presses = 50";
+    let pictures = PLAN.find("[[pictures]]").unwrap()..PLAN.find("[[entries]]").unwrap();
+    let twice = [&PLAN[pictures], "[[entries]]\n"].concat();
     refused(
         PLAN,
         &[
@@ -876,6 +884,11 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
                 "file = \"field-one.rgb\"",
                 "file = \"../field-one.rgb\"",
                 "file",
+            ),
+            (
+                "[[entries]]\n",
+                &twice,
+                "the names of pictures are distinct names",
             ),
             (
                 "boot_method = \"usb\"",
@@ -1028,6 +1041,21 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
                 "hold alone has hold_ms",
             ),
             (
+                release,
+                "{ inject = \"release\", usage = 0x1E, taken_within_ms = 0 }",
+                "taken_within_ms is 1 ms to 1 h",
+            ),
+            (
+                release,
+                "{ inject = \"release\", usage = 0x1E, taken_within_ms = 3600001 }",
+                "taken_within_ms is 1 ms to 1 h",
+            ),
+            (
+                hold,
+                "inject = \"hold\", usage = 0x1E, hold_ms = 3600001, taken_within_ms = 100",
+                "hold_ms is 1 ms to 1 h",
+            ),
+            (
                 "trace = '^key seq=(?P<value>[0-9]+)$'",
                 "trace = '^key seq=[0-9]+$'",
                 "the group value",
@@ -1075,6 +1103,11 @@ fn a_run_plan_that_breaks_a_rule_is_refused() {
             (
                 "meter = \"running\", period_ms = 100",
                 "meter = \"running\", period_ms = 9",
+                "10 ms to 1 min",
+            ),
+            (
+                "meter = \"running\", period_ms = 100",
+                "meter = \"running\", period_ms = 60001",
                 "10 ms to 1 min",
             ),
             (

@@ -321,10 +321,15 @@ impl IdentityRecord {
                 continue;
             }
             let mut parts: toml::Table = take(&mut table, field.name())?;
+            let of = |error| match error {
+                IdentityError::Syntax(message) => syntax(format!("{}: {message}", field.name())),
+                other => other,
+            };
             for value in field.values() {
-                entries.push(entry(value, take(&mut parts, value.part_name())?)?);
+                let reading = take(&mut parts, value.part_name()).map_err(of)?;
+                entries.push(entry(value, reading)?);
             }
-            no_other_key(&parts)?;
+            no_other_key(&parts).map_err(of)?;
         }
         no_other_key(&table)?;
         Ok(Self {

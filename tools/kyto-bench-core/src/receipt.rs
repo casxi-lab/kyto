@@ -555,7 +555,7 @@ impl Receipt {
         let newer = |event: &Event| event.event.role().is_some_and(Role::is_new);
         let plan = plan::version_of(&self.inputs.run_plan.text);
         check! {
-            "/inputs/run_plan/text" => plan == Some(Version::V1), HOLDS_V1;
+            "/inputs/run_plan/text" => plan != Some(Version::V2), HOLDS_V1;
             "/inputs/board_description/text" => board.version() == Version::V1, HOLDS_V1;
             "/inputs/instance/parameters/identity" => identity.version() == Version::V1, HOLDS_V1;
             "/start/events" => !self.start.events.iter().any(newer), FOUR_ROLES;

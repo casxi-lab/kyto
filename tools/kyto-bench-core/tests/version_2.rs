@@ -630,11 +630,6 @@ fn an_instance_configuration_that_breaks_a_rule_is_refused() {
                 "a line of text",
             ),
             (
-                "[[devices.meters]]\nname = \"core-rail\"",
-                "[[devices.meters]]\nname = \"power_confirmation\"",
-                "other than power_confirmation",
-            ),
-            (
                 "[local.meters.core-rail]",
                 "[local.meters.other]",
                 "not the settings table of a device",
@@ -694,6 +689,16 @@ fn a_role_goes_with_its_parameters_and_its_settings() {
         let error = Instance::parse(&edited(&without, settings, "")).unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     }
+    // An instrument has a name of its own.
+    let named = edited(
+        INSTANCE,
+        "[[devices.meters]]\nname = \"core-rail\"",
+        "[[devices.meters]]\nname = \"power_confirmation\"",
+    );
+    let settings = "[local.meters.power_confirmation]";
+    let named = edited(&named, "[local.meters.core-rail]", settings);
+    let error = Instance::parse(&named).unwrap_err().to_string();
+    assert!(error.contains("other than power_confirmation"), "{error}");
 }
 
 #[test]

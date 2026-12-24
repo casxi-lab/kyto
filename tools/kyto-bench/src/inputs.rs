@@ -175,9 +175,12 @@ mod tests {
         let boards = [EMBEDDED[0], module.as_str()];
         let [plan_1, plan_2] = [&first, &second].map(|dir| dir.join("run-plan.toml"));
         let [instance_1, instance_2] = [&first, &second].map(|dir| dir.join("instance.toml"));
-        for (plan, instance) in [(&plan_2, &instance_1), (&plan_1, &instance_2)] {
+        for (plan, instance, newer) in [
+            (&plan_2, &instance_1, &plan_2),
+            (&plan_1, &instance_2, &instance_2),
+        ] {
             let error = Inputs::read(plan, instance, root, &boards).unwrap_err();
-            assert!(error.ends_with(NOT_RUN_YET), "{error}");
+            assert_eq!(error, at(newer, NOT_RUN_YET));
         }
         let error = read_instance(&instance_2, &boards).unwrap_err();
         assert!(error.ends_with(NOT_RUN_YET), "{error}");

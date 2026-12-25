@@ -345,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_at_the_range_or_too_many_lost_periods_leave_no_mean() {
+    fn a_stretch_that_is_not_whole_or_reaches_the_range_leaves_no_mean() {
         let meter = meter(Some(6_000_000), Some(3_000_000));
         let (five, one) = (5_000_000, 1_000_000);
         for (voltage, current) in [(6_000_000, one), (-6_000_000, one), (five, -3_000_000)] {
@@ -364,6 +364,17 @@ mod tests {
         assert_eq!((seen.samples, seen.lost, seen.voltage), (1, 1, None));
         let (seen, _) = finished(1, &meter, Some(25 * MS), &samples);
         assert!(seen.voltage.is_some() && seen.energy_micro.is_some());
+        // Neither does a stretch that did not end, nor one whose meter
+        // stopped, however few periods are lost.
+        let (seen, _) = finished(9, &meter, None, &samples);
+        assert_eq!((seen.samples, seen.lost, seen.voltage), (1, 2, None));
+        let half = Sample {
+            current_micro: None,
+            ..sample(15 * MS, five, one)
+        };
+        let (seen, _) = finished(9, &meter, Some(25 * MS), &[samples[0], half]);
+        assert_eq!((seen.samples, seen.lost, seen.voltage), (1, 1, None));
+        assert!(seen.failure.is_some());
         let (seen, text) = finished(9, &meter, Some(25 * MS), &[]);
         assert_eq!((seen.samples, seen.lost, seen.voltage), (0, 2, None));
         assert_eq!((seen.file, seen.file_sha256, text), (None, None, None));
@@ -397,9 +408,14 @@ mod tests {
         let end = EventKind::End {
             reason: EndReason::StepTimeout,
         };
-        let closed = event(65 * MS, EventKind::ConsoleClosed {});
-        let events = [event(35 * MS, end), event(45 * MS, off), closed];
-        for (events, periods) in [(&events[..], 3), (&events[1..], 4), (&events[2..], 6)] {
+        let events = [
+            event(35 * MS, end),
+            event(40 * MS, off.clone()),
+            event(45 * MS, off),
+            event(65 * MS, EventKind::ConsoleClosed {}),
+        ];
+        // The end, the last of two power offs, and the last event.
+        for (events, periods) in [(&events[..], 3), (&events[1..], 4), (&events[3..], 6)] {
             let planned = planned(0);
             let mut stretch = Stretch::new(&planned, &meter);
             // Nothing is due before the stretch starts, and it counts none.
@@ -410,6 +426,10 @@ mod tests {
             assert_eq!(stretch.due(), Some(5 * MS));
             stretch.take(sample(16 * MS, 0, 1));
             assert_eq!(stretch.due(), Some(25 * MS));
+            // Nor is anything due once it has ended.
+            stretch.bound((Some(5 * MS), Some(20 * MS)));
+            assert_eq!(stretch.due(), None);
+            stretch.bound((Some(5 * MS), None));
             stretch.fail(" the bridge\nis gone ");
             stretch.fail("again");
             stretch.take(sample(26 * MS, 0, 1));

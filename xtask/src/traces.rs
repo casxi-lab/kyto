@@ -6,8 +6,10 @@
 //! compiler puts such a constant into an instruction, `movw` for the lower and
 //! `movt` for the upper half of a register, or into a word that the program
 //! loads. So the image is searched for both, at every place where they can
-//! stand, without telling code from data. What looks like a trace may be
-//! something else; then the check has to learn to tell them apart.
+//! stand. A word is looked for everywhere but in code, as far as the program says
+//! where that is, because the second half of an instruction can look like one: so
+//! does that of `ldrb.w r4, [r0, #0x12]` like the registers. What looks like a
+//! trace may still be something else.
 //!
 //! The names in the symbols of the program are looked at too, where they are left.
 //!
@@ -15,6 +17,8 @@
 //! reaches the registers from another address, or holds its code in another form.
 //! The check finds a slip, and does not show that an image cannot write this
 //! memory.
+
+use std::ops::Range;
 
 /// The codes of the functions of the boot ROM that can write the memory
 /// (section 5.4.8 of the datasheet), each with its name. The last two write it
@@ -63,8 +67,9 @@ pub fn names<'a>(symbols: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         .collect()
 }
 
-/// The traces in `image`, which starts at the address `start`.
-pub fn find(image: &[u8], start: u32) -> Vec<String> {
+/// The traces in `image`, which starts at the address `start` and holds
+/// instructions at the addresses `code`.
+pub fn find(image: &[u8], start: u32, code: &[Range<u32>]) -> Vec<String> {
     let halves: Vec<u16> = image
         .chunks(2)
         .map(|bytes| u16::from_le_bytes([bytes[0], bytes.get(1).copied().unwrap_or(0)]))
@@ -73,16 +78,16 @@ pub fn find(image: &[u8], start: u32) -> Vec<String> {
     let movt = [first | 1 << 7, second];
     let mut traces = Vec::new();
     for (index, pair) in halves.windows(2).enumerate() {
-        let mut trace = |what: String| {
-            traces.push(format!("{:#010x}: {what}", start as usize + 2 * index));
-        };
+        let address = start + 2 * index as u32;
+        let is_word = index % 2 == 0 && !code.iter().any(|range| range.contains(&address));
+        let mut trace = |what: String| traces.push(format!("{address:#010x}: {what}"));
         for (code, name) in FUNCTIONS {
             let code = u16::from_le_bytes(*code);
-            if is(pair, movw(code)) || (index % 2 == 0 && pair == [code, 0]) {
+            if is(pair, movw(code)) || (is_word && pair == [code, 0]) {
                 trace(format!("the code of the boot ROM's `{name}`"));
             }
         }
-        if is(pair, movt) || (index % 2 == 0 && pair[1] == REGISTERS) {
+        if is(pair, movt) || (is_word && pair[1] == REGISTERS) {
             trace("an address of the registers of the one-time programmable memory".to_string());
         }
     }
@@ -99,7 +104,7 @@ mod tests {
     }
 
     fn found(halves: &[u16]) -> Vec<String> {
-        find(&image(halves), 0x1000_0000)
+        find(&image(halves), 0x1000_0000, &[])
     }
 
     #[test]
@@ -147,7 +152,46 @@ mod tests {
             );
         }
         // No word stands across two others.
-        assert_eq!(found(&[0xbf00, 0x414f, 0, 0xbf00]), [""; 0]);
+        for halves in [[0xbf00, 0x414f, 0, 0xbf00], [0xbf00, 0, 0x4012, 0xbf00]] {
+            assert_eq!(found(&halves), [""; 0], "{halves:x?}");
+        }
+    }
+
+    #[test]
+    fn what_looks_like_a_word_in_code_is_none() {
+        let halves = [
+            // ldrb.w r4, [r0, #0x12] and movw r0, #0x412.
+            [0xf890, 0x4012],
+            [0xf240, 0x4012],
+            // adcs r7, r1 and movs r0, r0.
+            [0x414f, 0x0000],
+            // The code of a function and the address of a register, each loaded
+            // by an instruction: movw r0, #0x414f and movt r0, #0x4012.
+            [0xf244, 0x104f],
+            [0xf2c4, 0x0012],
+        ]
+        .concat();
+        let start = 0x1000_0000;
+        let find = |code: &[Range<u32>]| {
+            let traces = find(&image(&halves), start, code);
+            let addresses = traces.iter().map(|trace| trace[..10].to_string());
+            addresses.collect::<Vec<_>>()
+        };
+        let instructions = ["0x1000000c", "0x10000010"];
+        assert_eq!(find(&[start..start + 20]), instructions);
+        // What the program does not say to be code is searched for words too.
+        assert_eq!(
+            find(&[start..start + 4, start + 8..start + 20]),
+            [&["0x10000004"][..], &instructions].concat()
+        );
+        assert_eq!(
+            find(&[]),
+            [
+                &["0x10000000", "0x10000004", "0x10000008"][..],
+                &instructions
+            ]
+            .concat()
+        );
     }
 
     #[test]
@@ -158,6 +202,7 @@ mod tests {
             "_RNvNtCs1234_10embassy_rp3otp14write_ecc_word",
             "otp_access",
             "_ZN10embassy_rp8rom_data12explicit_buy17h0123456789abcdefE",
+            "_ZN10embassy_rp8rom_data11chain_image17h0123456789abcdefE",
         ] {
             assert_eq!(names(["main", name]), [format!("the symbol `{name}`")]);
         }
@@ -167,8 +212,8 @@ mod tests {
 
     #[test]
     fn an_image_that_ends_in_the_middle_of_a_word_is_read_to_its_end() {
-        assert_eq!(find(&[0x4f, 0x41, 0], 0).len(), 1);
-        assert_eq!(find(&[0x4f], 0), [""; 0]);
-        assert_eq!(find(&[], 0), [""; 0]);
+        assert_eq!(find(&[0x4f, 0x41, 0], 0, &[]).len(), 1);
+        assert_eq!(find(&[0x4f], 0, &[]), [""; 0]);
+        assert_eq!(find(&[], 0, &[]), [""; 0]);
     }
 }

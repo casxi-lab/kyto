@@ -8,7 +8,7 @@
 use core::ops::Range;
 
 use embassy_rp::Peri;
-use embassy_rp::pac::{PADS_BANK0, UART0};
+use embassy_rp::pac::{PADS_BANK0, RESETS, UART0};
 use embassy_rp::peripherals::{self, PIN_0, PIN_1};
 use embassy_rp::uart::{Blocking, Config, Uart};
 use kyto_link::{Answer, Command, FrameError, MAX_FRAME, Receiver, encode};
@@ -28,6 +28,13 @@ impl Serial {
         out: Peri<'static, PIN_0>,
         into: Peri<'static, PIN_1>,
     ) -> Serial {
+        // What the library's `init` resets, and waits for, are the parts of the
+        // RP2040 (`src/reset.rs`, line 5). UART0 is not among those bits: after a
+        // reset of the processor alone it would keep the bytes from before, and
+        // nobody would have waited until it is out of its reset.
+        RESETS.reset().modify(|parts| parts.set_uart0(true));
+        RESETS.reset().modify(|parts| parts.set_uart0(false));
+        while !RESETS.reset_done().read().uart0() {}
         let line = Uart::new_blocking(uart, out, into, Config::default());
         // Without the adapter of the host nothing else holds the line at rest,
         // and the library turns the pad's hysteresis off (`src/uart/mod.rs`,

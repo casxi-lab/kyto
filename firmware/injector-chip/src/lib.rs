@@ -57,7 +57,8 @@ pub enum Register {
     Scratch0,
     Scratch1,
     /// USB: SOF_RD, SIE_STATUS, EP_ABORT, EP_ABORT_DONE, INTE, EP_TX_ERROR,
-    /// EP_RX_ERROR, LINESTATE_TUNING and DEV_SM_WATCHDOG (section 12.7.5).
+    /// EP_RX_ERROR, USBPHY_TRIM, LINESTATE_TUNING and DEV_SM_WATCHDOG (section
+    /// 12.7.5).
     FrameNumber,
     SerialStatus,
     Abort,
@@ -65,6 +66,7 @@ pub enum Register {
     InterruptEnable,
     TransmitErrors,
     ReceiveErrors,
+    PullDownTrim,
     LineStateTuning,
     StateWatchdog,
     /// USB: MAIN_CTRL, SIE_CTRL, USB_MUXING and USBPHY_DIRECT_OVERRIDE (section
@@ -109,6 +111,7 @@ impl Register {
             Register::AbortDone => 0x5011_0064,
             Register::Muxing => 0x5011_0074,
             Register::PhyOverride => 0x5011_0080,
+            Register::PullDownTrim => 0x5011_0084,
             Register::LineStateTuning => 0x5011_0088,
             Register::InterruptEnable => 0x5011_0090,
             Register::TransmitErrors => 0x5011_010c,

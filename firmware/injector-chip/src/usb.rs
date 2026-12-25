@@ -21,6 +21,11 @@ pub const KEYBOARD: u8 = 0x81;
 /// the library's `Driver::new` does (`src/usb.rs`, lines 115 to 121).
 const LINE_STATE_TUNING: u32 = 0xf8;
 
+/// The reset value of USBPHY_TRIM (section 12.7.5), which `Driver::new` clears
+/// as well: the trim of the pull-downs of D- and D+, which hold the lines while
+/// the pull-up is off.
+const PULL_DOWN_TRIM: u32 = 0x1f1f;
+
 /// Section 12.7.5, DEV_SM_WATCHDOG: it fires when the state machine of the
 /// controller stays in one state for longer than the limit. The limit is the
 /// largest one; at the 48 MHz of the controller it is 5 ms, and the longest
@@ -68,6 +73,7 @@ const RISES: u32 = 1000;
 /// on the state machine of the controller. To be called after each
 /// `Driver::new` and before the pull-up goes on.
 pub fn tune(registers: &impl Registers) {
+    registers.write(Register::PullDownTrim, PULL_DOWN_TRIM);
     registers.write(Register::LineStateTuning, LINE_STATE_TUNING);
     // The limit is set while the watchdog is off.
     registers.write(Register::StateWatchdog, STATE_FIRED | STATE_LIMIT);

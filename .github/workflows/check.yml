@@ -1,8 +1,10 @@
 # The checks on the exact candidate commit: the head of a pull request to main,
 # or the commit pushed to main. Both jobs are required checks. The commits step
 # checks the commits after CHECK_BASE: the base of the pull request, or the
-# commit before the push. Actions are pinned to full commit SHAs; the comment
-# names the release.
+# commit before the push. The firmware step writes CHECK_HEAD_REPOSITORY into its
+# manifest: the repository that the branch of the pull request is in, or nothing
+# after a push. Actions are pinned to full commit SHAs; the comment names the
+# release.
 name: check
 
 on:
@@ -31,6 +33,7 @@ jobs:
       - name: Run cargo xtask check
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CHECK_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: cargo xtask check --receipt artifacts/check-receipt.json
 
       - name: Upload the receipt

@@ -14,9 +14,10 @@
 //!    no other header follows, so that the image is what the boot ROM starts.
 //! 4. Taken apart again, the UF2 file gives the flat image.
 //! 5. The flat image and the symbols of the program hold no trace of code that
-//!    writes the one-time programmable memory of the RP2350 ([`crate::traces`]). Two programs that do write it,
-//!    [`SAMPLES`], are built like the image, and both this rule and the words of
-//!    the crates step refuse each of them; else the step fails.
+//!    writes the one-time programmable memory of the RP2350 ([`crate::traces`]).
+//!    Two programs that do write it, [`SAMPLES`], are built like the image. The
+//!    words of the crates step refuse the source of each, and its image holds the
+//!    trace of its way; else the step fails. Neither stays on the disk.
 //!
 //! The files of a run stay in [`RESULTS`], with a manifest of their digests and
 //! the texts of the licenses. The step shows that a build can be repeated on
@@ -35,7 +36,7 @@ use sha2::{Digest, Sha256};
 use crate::check::{Cmd, Facts, cargo};
 use crate::crates;
 use crate::elf::Elf;
-use crate::receipt::{Environment, GitState, Tools};
+use crate::receipt::{GitState, Tools};
 use crate::repo::{Entry, Tree};
 use crate::traces;
 use crate::uf2;
@@ -50,12 +51,22 @@ pub const RESULTS: &str = "artifacts/firmware";
 const WORK: &str = "xtask/target/firmware";
 
 /// Programs that write the one-time programmable memory, one for each way that
-/// rule 5 knows. Each is built in place of the first image's `main.rs`, in the
-/// copy of the workspace, and stays there.
-const SAMPLES: [&str; 2] = ["xtask/otp-samples/registers.rs", "xtask/otp-samples/rom.rs"];
+/// rule 5 knows, with a part of the trace that this way leaves in the image. Each
+/// is built in place of the first image's `main.rs`, in the copy of the workspace.
+const SAMPLES: [(&str, &str); 2] = [
+    ("xtask/otp-samples/registers.rs", "registers"),
+    ("xtask/otp-samples/rom.rs", "`otp_access`"),
+];
 
 /// The version of the format of the manifest.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+
+/// The repository whose images may be written to a board.
+const REPOSITORY: &str = "casxi-lab/kyto";
+
+/// The variable in which the workflow names the repository that the branch of a
+/// pull request is in.
+const HEAD_REPOSITORY: &str = "CHECK_HEAD_REPOSITORY";
 
 /// The symbol at the end of an image.
 const END: &str = "__flash_binary_end";
@@ -166,9 +177,7 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
         let named = |problem: String| format!("{}: {problem}", image.name);
         let first = product(&root.join(WORKSPACE), "first").map_err(named)?;
         let second = product(&copy, "second").map_err(named)?;
-        same(&first, &second).map_err(named)?;
-        machine.no_paths(&first, &copy).map_err(named)?;
-        no_traces(&first, image.chip).map_err(named)?;
+        let first = checked(first, &second, &machine, &copy, image.chip).map_err(named)?;
         for (kind, bytes) in first.files() {
             facts.push((format!("{} {kind} sha256", image.name), digest(bytes)));
         }
@@ -178,7 +187,7 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
         ));
         products.push((image, first));
     }
-    for sample in SAMPLES {
+    let refused = SAMPLES.iter().try_for_each(|(sample, trace)| {
         let text = tree
             .text(sample)
             .ok_or_else(|| format!("{sample}: is not a tracked text file"))?;
@@ -187,9 +196,13 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
         fs::write(&program, text)
             .map_err(|error| format!("cannot write {}: {error}", program.display()))?;
         let elf = build(image, &copy, &work.join("second"), &machine)?;
-        refused(text, &Product::of(elf, image.chip)?, image.chip)
-            .map_err(|problem| format!("{sample}: {problem}"))?;
-    }
+        refused(text, &Product::of(elf, image.chip)?, image.chip, trace)
+            .map_err(|problem| format!("{sample}: {problem}"))
+    });
+    // Nobody is to find a program that writes this memory, also when one failed.
+    remove(&work.join("second"))?;
+    remove(&copy)?;
+    refused?;
     fs::create_dir_all(&results).map_err(|error| format!("cannot create {RESULTS}: {error}"))?;
     let mut images = Vec::new();
     for (image, product) in products {
@@ -205,7 +218,7 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
     }
     let manifest = manifest(
         &GitState::read(root),
-        &Environment::read(),
+        &Origin::of(|name| std::env::var(name).ok()),
         &Tools::read(root),
         &images,
     );
@@ -259,6 +272,27 @@ fn check_header(image: &[u8], header: &[u32; 5]) -> Result<(), String> {
         _ => Err(format!(
             "has several headers for the boot ROM, at the bytes {starts:?}"
         )),
+    }
+}
+
+/// The first of two builds, when it keeps to the rules 1, 2 and 5.
+fn checked(
+    first: Product,
+    second: &Product,
+    machine: &Machine,
+    copy: &Path,
+    chip: &Chip,
+) -> Result<Product, String> {
+    same(&first, second)?;
+    machine.no_paths(&first, copy)?;
+    let traces = traces(&first, chip)?;
+    if traces.is_empty() {
+        Ok(first)
+    } else {
+        Err(format!(
+            "seems to write the one-time programmable memory:\n{}",
+            traces.join("\n")
+        ))
     }
 }
 
@@ -374,28 +408,28 @@ fn changes_builds(name: &str) -> bool {
     NAMES.contains(&name) || STARTS.iter().any(|start| name.starts_with(start))
 }
 
-/// Rule 5 for an image.
-fn no_traces(product: &Product, chip: &Chip) -> Result<(), String> {
-    let mut traces = traces::find(&product.image, chip.flash.start);
-    let symbols = Elf::parse(&product.elf)?.symbols;
-    traces.extend(traces::names(symbols.iter().map(|(name, _)| name.as_str())));
-    if traces.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "seems to write the one-time programmable memory:\n{}",
-            traces.join("\n")
-        ))
-    }
+/// The traces of rule 5, in the image and then among the symbols.
+fn traces(product: &Product, chip: &Chip) -> Result<Vec<String>, String> {
+    let program = Elf::parse(&product.elf)?;
+    let mut traces = traces::find(&product.image, chip.flash.start, &program.code());
+    let symbols = program.symbols.iter().map(|(name, _)| name.as_str());
+    traces.extend(traces::names(symbols));
+    Ok(traces)
 }
 
-/// Rule 5 for a sample with the source `text`: both checks refuse it.
-fn refused(text: &str, product: &Product, chip: &Chip) -> Result<(), String> {
+/// Rule 5 for a sample with the source `text`: the words refuse it, and its image
+/// holds `trace`. A name among its symbols is not enough, since the compiler may
+/// leave it out of the next program.
+fn refused(text: &str, product: &Product, chip: &Chip, trace: &str) -> Result<(), String> {
     if crates::one_time_words(text).is_empty() {
         return Err("the check of the sources does not refuse this program".to_string());
     }
-    if no_traces(product, chip).is_ok() {
-        return Err("the check of the images does not refuse this program".to_string());
+    let code = Elf::parse(&product.elf)?.code();
+    let traces = traces::find(&product.image, chip.flash.start, &code);
+    if !traces.iter().any(|found| found.contains(trace)) {
+        return Err(format!(
+            "the check of the images does not find {trace} in this program, only {traces:?}"
+        ));
     }
     Ok(())
 }
@@ -488,18 +522,61 @@ fn version(tree: &Tree, image: &Image) -> Result<String, String> {
         .ok_or_else(|| format!("{path}: gives the package no version of its own"))
 }
 
+/// The run of CI that built the images, and where it says that its commit comes
+/// from. `None` stands for a variable that is not set.
+#[derive(Debug, Clone, Default)]
+struct Origin {
+    run: Option<String>,
+    attempt: Option<String>,
+    event: Option<String>,
+    reference: Option<String>,
+    repository: Option<String>,
+    head_repository: Option<String>,
+}
+
+impl Origin {
+    fn of(variable: impl Fn(&str) -> Option<String>) -> Origin {
+        let set = |name: &str| variable(name).filter(|value| !value.is_empty());
+        Origin {
+            run: set("GITHUB_RUN_ID"),
+            attempt: set("GITHUB_RUN_ATTEMPT"),
+            event: set("GITHUB_EVENT_NAME"),
+            reference: set("GITHUB_REF"),
+            repository: set("GITHUB_REPOSITORY"),
+            head_repository: set(HEAD_REPOSITORY),
+        }
+    }
+
+    /// Why the images must not be written to a board, if so. The files of a run
+    /// say this, and a commit can change what they say: it finds a mix-up, and
+    /// keeps nobody from anything.
+    fn why_not(&self, git: &GitState) -> Option<&'static str> {
+        if self.run.is_none() {
+            return Some("no run of CI built these files");
+        }
+        if git.commit.is_none() || git.clean != Some(true) {
+            return Some("the working copy may differ from the commit");
+        }
+        let ours = |repository: &Option<String>| repository.as_deref() == Some(REPOSITORY);
+        let from_here = match self.event.as_deref() {
+            Some("push") => self.reference.as_deref() == Some("refs/heads/main"),
+            Some("pull_request") => ours(&self.head_repository),
+            _ => false,
+        };
+        (!ours(&self.repository) || !from_here).then_some(
+            "the commit is neither on main nor from a pull request within the repository",
+        )
+    }
+}
+
 /// The manifest of the images: which commit, run and toolchain gave them,
 /// whether they may be written to a board, and their sizes and digests.
 fn manifest(
     git: &GitState,
-    environment: &Environment,
+    origin: &Origin,
     tools: &Tools,
     products: &[(&Image, String, Product)],
 ) -> String {
-    let github = |name: &str| {
-        let value = environment.github.iter().find(|(found, _)| *found == name);
-        value.and_then(|(_, value)| value.as_deref())
-    };
     let images: Vec<Json> = products
         .iter()
         .map(|(image, version, product)| {
@@ -515,18 +592,19 @@ fn manifest(
             })
         })
         .collect();
-    let run = github("GITHUB_RUN_ID");
-    // Only images that CI built from a commit may be written to a board.
-    let why_not = match (run, git.clean) {
-        (None, _) => Some("no run of CI built these files"),
-        (_, Some(true)) => None,
-        _ => Some("the working copy may differ from the commit"),
-    };
+    let why_not = origin.why_not(git);
     let manifest = json!({
         "format": FORMAT,
         "commit": git.commit,
         "clean": git.clean,
-        "run": { "id": run, "attempt": github("GITHUB_RUN_ATTEMPT") },
+        "run": {
+            "id": origin.run,
+            "attempt": origin.attempt,
+            "event": origin.event,
+            "ref": origin.reference,
+            "repository": origin.repository,
+            "head_repository": origin.head_repository,
+        },
         "rustc": tools.rustc,
         "for_boards": why_not.is_none(),
         "why_not": why_not,
@@ -567,7 +645,7 @@ fn licenses(root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elf::tests::write as write_elf;
+    use crate::elf::tests::{write as write_elf, write_with_code};
 
     /// A program for the RP2350 with a vector table of 16 bytes, then `after`,
     /// then a header, and `end` bytes of code.
@@ -579,37 +657,41 @@ mod tests {
         write_elf(&[(RP2350.flash.start, &bytes[..])], &[(END, end)])
     }
 
+    /// `program` with the address of the first register as a word after it.
+    fn writes(program: &Product) -> Product {
+        let mut writes = program.clone();
+        writes.image.extend(0x4012_0000_u32.to_le_bytes());
+        writes
+    }
+
+    /// `program` with the name of a function that writes it among the symbols.
+    fn named(program: &Product) -> Product {
+        let symbols = [("otp_access", RP2350.flash.start)];
+        Product {
+            elf: write_elf(&[(RP2350.flash.start, &program.image[..])], &symbols),
+            ..program.clone()
+        }
+    }
+
     fn problem(elf: Vec<u8>) -> String {
         Product::of(elf, &RP2350).expect_err("the program is wrong")
     }
 
     #[test]
-    fn a_program_that_writes_the_one_time_memory_is_refused_twice() {
-        let writes = Product::of(program(0, &RP2350.header, 0), &RP2350).unwrap();
-        assert_eq!(no_traces(&writes, &RP2350), Ok(()));
-        let mut image = writes.image.clone();
-        // The address of the first register, as a word of the program.
-        image.extend(0x4012_0000_u32.to_le_bytes());
-        let traces = Product {
-            image,
-            ..writes.clone()
-        };
-        let problem = no_traces(&traces, &RP2350).unwrap_err();
-        assert!(problem.contains("registers"), "{problem}");
-        // The name of a function that writes it, among the symbols.
-        let symbols = [("otp_access", RP2350.flash.start)];
-        let named = Product {
-            elf: write_elf(&[(RP2350.flash.start, &writes.image[..])], &symbols),
-            ..writes.clone()
-        };
-        let problem = no_traces(&named, &RP2350).unwrap_err();
-        assert!(problem.contains("`otp_access`"), "{problem}");
+    fn a_sample_is_refused_by_the_words_and_by_the_trace_of_its_way() {
+        let program = Product::of(program(0, &RP2350.header, 0), &RP2350).unwrap();
+        let writes = writes(&program);
+        // The name alone, as a symbol, is not enough.
+        let named = named(&program);
         let text = "embassy_rp::pac::OTP.sbpi_wdata(0).write_value(0);";
-        assert_eq!(refused(text, &traces, &RP2350), Ok(()));
-        for (text, product, expected) in
-            [("", &traces, "the sources"), (text, &writes, "the images")]
-        {
-            let problem = refused(text, product, &RP2350).unwrap_err();
+        assert_eq!(refused(text, &writes, &RP2350, "registers"), Ok(()));
+        for (text, product, trace, expected) in [
+            ("", &writes, "registers", "the sources"),
+            (text, &program, "registers", "the images"),
+            (text, &writes, "`otp_access`", "the images"),
+            (text, &named, "`otp_access`", "the images"),
+        ] {
+            let problem = refused(text, product, &RP2350, trace).unwrap_err();
             assert!(problem.contains(expected), "{problem}");
         }
     }
@@ -617,7 +699,7 @@ mod tests {
     #[test]
     fn each_sample_names_what_the_sources_must_not_name() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        for sample in SAMPLES {
+        for (sample, _) in SAMPLES {
             let text = fs::read_to_string(root.join(sample)).unwrap();
             assert!(!crates::one_time_words(&text).is_empty(), "{sample}");
         }
@@ -685,6 +767,48 @@ mod tests {
             cargo_home: "/opt/cargo".into(),
             sysroot: "/opt/rust".into(),
             home: Some("/home/user".into()),
+        }
+    }
+
+    #[test]
+    fn a_build_that_breaks_a_rule_gives_no_images() {
+        let good = Product::of(program(0, &RP2350.header, 300), &RP2350).unwrap();
+        let checked = |first: &Product, second: &Product| {
+            let copy = Path::new("/elsewhere/firmware");
+            checked(first.clone(), second, &machine(), copy, &RP2350)
+        };
+        assert_eq!(checked(&good, &good), Ok(good.clone()));
+        let mut path = good.clone();
+        path.image
+            .extend(b"/work/kyto/firmware/injector/src/main.rs");
+        for (first, second, expected) in [
+            (&good, &path, "different image"),
+            (&path, &path, "names the directory /work/kyto"),
+            (&writes(&good), &writes(&good), "registers"),
+            (&named(&good), &named(&good), "the symbol `otp_access`"),
+        ] {
+            let problem = checked(first, second).unwrap_err();
+            assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    #[test]
+    fn what_looks_like_the_address_of_a_register_in_code_is_none() {
+        let good = Product::of(program(0, &RP2350.header, 300), &RP2350).unwrap();
+        let start = RP2350.flash.start;
+        let end = start + good.image.len() as u32;
+        // ldrb.w r4, [r0, #0x12] at the end of the image.
+        let mut image = good.image.clone();
+        image.extend([0x90, 0xf8, 0x12, 0x40]);
+        for (code, found) in [(end..end + 4, 0), (start..end, 1)] {
+            let segments = [(start, &image[..])];
+            let marks = [("$t", code.start), ("$d", code.end)];
+            let product = Product {
+                elf: write_with_code(&segments, &marks, start..end + 4),
+                image: image.clone(),
+                uf2: Vec::new(),
+            };
+            assert_eq!(traces(&product, &RP2350).unwrap().len(), found);
         }
     }
 
@@ -763,9 +887,19 @@ mod tests {
         }
     }
 
-    fn manifest_of(run: Option<&'static str>, clean: Option<bool>) -> Json {
+    /// The variables of a run on `main`.
+    const ON_MAIN: [(&str, &str); 5] = [
+        ("GITHUB_RUN_ID", "42"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("GITHUB_REPOSITORY", "casxi-lab/kyto"),
+    ];
+
+    /// The manifest of a run with the variables [`ON_MAIN`], but for `changes`.
+    fn manifest_of(changes: &[(&str, &str)], commit: Option<&str>, clean: Option<bool>) -> Json {
         let git = GitState {
-            commit: Some("0123".to_string()),
+            commit: commit.map(str::to_string),
             clean,
         };
         let tools = Tools {
@@ -776,21 +910,41 @@ mod tests {
             image: Vec::new(),
             uf2: b"abc".to_vec(),
         };
-        let environment = Environment::from_sources(
-            |name| run.filter(|_| name == "GITHUB_RUN_ID").map(str::to_string),
-            None,
-        );
+        let origin = Origin::of(|name| {
+            let mut variables = changes.iter().chain(&ON_MAIN);
+            let (_, value) = variables.find(|(variable, _)| *variable == name)?;
+            Some(value.to_string())
+        });
         let images = [(&IMAGES[0], "0.1.0".to_string(), product)];
-        let text = manifest(&git, &environment, &tools, &images);
+        let text = manifest(&git, &origin, &tools, &images);
         assert!(text.ends_with("}\n"));
         serde_json::from_str(&text).unwrap()
     }
 
+    /// What a pull request from `repository` changes.
+    fn pull_request(repository: &str) -> [(&str, &str); 3] {
+        [
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_REF", "refs/pull/7/merge"),
+            (HEAD_REPOSITORY, repository),
+        ]
+    }
+
     #[test]
-    fn the_manifest_names_the_digests() {
-        let manifest = manifest_of(Some("42"), Some(true));
+    fn the_manifest_names_the_run_and_the_digests() {
+        let manifest = manifest_of(&pull_request("casxi-lab/kyto"), Some("0123"), Some(true));
         assert_eq!(manifest["commit"], "0123");
-        assert_eq!(manifest["run"], json!({ "id": "42", "attempt": null }));
+        assert_eq!(
+            manifest["run"],
+            json!({
+                "id": "42",
+                "attempt": "2",
+                "event": "pull_request",
+                "ref": "refs/pull/7/merge",
+                "repository": "casxi-lab/kyto",
+                "head_repository": "casxi-lab/kyto",
+            })
+        );
         let image = &manifest["images"][0];
         assert_eq!(image["name"], "injector");
         assert_eq!(image["version"], "0.1.0");
@@ -811,19 +965,67 @@ mod tests {
     }
 
     #[test]
-    fn only_images_that_ci_built_from_a_commit_are_for_boards() {
-        let manifest = manifest_of(Some("42"), Some(true));
-        assert_eq!(manifest["for_boards"], true);
-        assert_eq!(manifest["why_not"], Json::Null);
-        for (run, clean, why_not) in [
-            (None, Some(true), "no run of CI"),
-            (Some("42"), Some(false), "may differ from the commit"),
-            (Some("42"), None, "may differ from the commit"),
-        ] {
-            let manifest = manifest_of(run, clean);
-            assert_eq!(manifest["for_boards"], false);
-            assert!(manifest["why_not"].as_str().unwrap().contains(why_not));
+    fn images_of_main_and_of_a_pull_request_within_the_repository_are_for_boards() {
+        for changes in [&[][..], &pull_request("casxi-lab/kyto")] {
+            let manifest = manifest_of(changes, Some("0123"), Some(true));
+            assert_eq!(manifest["for_boards"], true, "{changes:?}");
+            assert_eq!(manifest["why_not"], Json::Null);
         }
+    }
+
+    #[test]
+    fn other_images_are_not_for_boards() {
+        let fork = "somebody/kyto";
+        let another = "neither on main nor from a pull request";
+        let unsure = "may differ from the commit";
+        for (changes, commit, clean, why_not) in [
+            // An empty variable counts as one that is not set.
+            (
+                &[("GITHUB_RUN_ID", "")][..],
+                Some("0123"),
+                Some(true),
+                "no run of CI",
+            ),
+            (&[], Some("0123"), Some(false), unsure),
+            (&[], Some("0123"), None, unsure),
+            (&[], None, Some(true), unsure),
+            // A fork, whose pull request runs in this repository, and one whose
+            // repository was deleted.
+            (&pull_request(fork), Some("0123"), Some(true), another),
+            (&pull_request(""), Some("0123"), Some(true), another),
+            // The checks in the fork itself.
+            (
+                &[("GITHUB_REPOSITORY", fork)],
+                Some("0123"),
+                Some(true),
+                another,
+            ),
+            (
+                &[("GITHUB_REF", "refs/heads/other")],
+                Some("0123"),
+                Some(true),
+                another,
+            ),
+            (
+                &[("GITHUB_EVENT_NAME", "schedule")],
+                Some("0123"),
+                Some(true),
+                another,
+            ),
+        ] {
+            let manifest = manifest_of(changes, commit, clean);
+            assert_eq!(manifest["for_boards"], false, "{changes:?}");
+            let found = manifest["why_not"].as_str().unwrap();
+            assert!(found.contains(why_not), "{changes:?}: {found}");
+        }
+    }
+
+    #[test]
+    fn the_workflow_names_the_repository_of_a_pull_request() {
+        let workflow = include_str!("../../.github/workflows/check.yml");
+        let line = "CHECK_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}";
+        assert!(workflow.lines().any(|found| found.trim() == line));
+        assert!(line.starts_with(HEAD_REPOSITORY));
     }
 
     #[test]

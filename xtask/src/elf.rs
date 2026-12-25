@@ -1,8 +1,8 @@
 //! The program that the linker wrote for a chip: a small reader of 32-bit
 //! little-endian ELF files for Arm, and the flat image that they load.
 //!
-//! The reader takes what an image needs, the loadable segments and the
-//! symbols, and refuses a file that is cut off or of another kind.
+//! The reader takes what an image needs, the loadable segments, the symbols and
+//! where the code is, and refuses a file that is cut off or of another kind.
 
 use std::ops::Range;
 
@@ -11,6 +11,9 @@ const PT_LOAD: u32 = 1;
 
 /// The kind of section that holds the symbols.
 const SHT_SYMTAB: u32 = 2;
+
+/// The flag of a section that holds instructions.
+const SHF_EXECINSTR: u32 = 4;
 
 /// Bytes that lie at one address in flash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +30,8 @@ pub struct Elf {
     pub segments: Vec<Segment>,
     /// The symbols that have a name, with their values.
     pub symbols: Vec<(String, u32)>,
+    /// The sections that hold instructions, at the addresses where they run.
+    executable: Vec<Range<u32>>,
 }
 
 impl Elf {
@@ -52,7 +57,12 @@ impl Elf {
         let sections = table(file, word(file, 32)?, half(file, 46)?, half(file, 48)?)?;
         let content = |header: &[u8]| bytes(file, word(header, 16)?, word(header, 20)?);
         let mut symbols = Vec::new();
+        let mut executable = Vec::new();
         for header in &sections {
+            if word(header, 8)? & SHF_EXECINSTR != 0 {
+                let start = word(header, 12)?;
+                executable.push(start..start.saturating_add(word(header, 20)?));
+            }
             if word(header, 4)? != SHT_SYMTAB {
                 continue;
             }
@@ -71,7 +81,38 @@ impl Elf {
                 }
             }
         }
-        Ok(Elf { segments, symbols })
+        Ok(Elf {
+            segments,
+            symbols,
+            executable,
+        })
+    }
+
+    /// Where the program holds Thumb instructions. The compiler and the assembler
+    /// leave a symbol where such code begins, `$t`, and one where something else
+    /// does: `$d` for data, such as the constants between two functions, and `$a`
+    /// for other instructions, each perhaps with more after a dot ("ELF for the
+    /// Arm Architecture", mapping symbols). Without them nothing counts as code.
+    pub fn code(&self) -> Vec<Range<u32>> {
+        let mut marks: Vec<(u32, bool)> = Vec::new();
+        for (name, address) in &self.symbols {
+            let kind = name.split('.').next().unwrap_or(name);
+            if ["$t", "$d", "$a"].contains(&kind) {
+                marks.push((*address, kind != "$t"));
+            }
+        }
+        // Of several at one address the code comes first, and gets nothing.
+        marks.sort_unstable();
+        let mut code = Vec::new();
+        for (index, &(start, ends_code)) in marks.iter().enumerate() {
+            let mut sections = self.executable.iter();
+            let section = sections.find(|section| section.contains(&start));
+            if let (false, Some(section)) = (ends_code, section) {
+                let next = marks.get(index + 1).map_or(u32::MAX, |next| next.0);
+                code.push(start..next.min(section.end));
+            }
+        }
+        code
     }
 
     /// The value of the symbol `name`, which must be there once.
@@ -161,6 +202,15 @@ pub mod tests {
 
     /// An executable of `segments` whose symbol table holds `symbols`.
     pub fn write(segments: &[(u32, &[u8])], symbols: &[(&str, u32)]) -> Vec<u8> {
+        write_with_code(segments, symbols, 0..0)
+    }
+
+    /// One whose section at the addresses `code` holds instructions.
+    pub fn write_with_code(
+        segments: &[(u32, &[u8])],
+        symbols: &[(&str, u32)],
+        code: Range<u32>,
+    ) -> Vec<u8> {
         let mut names = vec![0];
         let mut entries = vec![0; 16];
         for (name, value) in symbols {
@@ -172,13 +222,13 @@ pub mod tests {
         }
         let programs = 52u32;
         let sections = programs + 32 * segments.len() as u32;
-        let mut data = sections + 40 * 3;
+        let mut data = sections + 40 * 4;
         let mut file = vec![0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         file.extend([2, 0, 40, 0]);
         for field in [1, 0, programs, sections, 0] {
             file.extend(u32::to_le_bytes(field));
         }
-        for field in [52, 32, segments.len() as u16, 40, 3, 0] {
+        for field in [52, 32, segments.len() as u16, 40, 4, 0] {
             file.extend(u16::to_le_bytes(field));
         }
         let mut tail: Vec<u8> = Vec::new();
@@ -203,6 +253,22 @@ pub mod tests {
             tail.extend(bytes);
             data += size;
         }
+        // Its bytes are those of a segment.
+        let flags = 2 | SHF_EXECINSTR;
+        for field in [
+            0,
+            1,
+            flags,
+            code.start,
+            0,
+            code.end - code.start,
+            0,
+            0,
+            4,
+            0,
+        ] {
+            file.extend(u32::to_le_bytes(field));
+        }
         file.extend(tail);
         file
     }
@@ -220,6 +286,40 @@ pub mod tests {
             elf.flat(FLASH, 0x1000_000c, 4),
             Ok(vec![1, 2, 3, 0, 0, 0, 0, 0, 5, 6, 0, 0])
         );
+    }
+
+    #[test]
+    fn code_reaches_from_its_mark_to_the_next_one_or_to_the_end_of_its_section() {
+        let code = |symbols: &[(&str, u32)]| {
+            let file = write_with_code(&[], symbols, 0x1000_0100..0x1000_0200);
+            Elf::parse(&file).unwrap().code()
+        };
+        // In any order, and with what the assembler puts after a dot.
+        let marks = [
+            ("$d.1", 0x1000_0110),
+            ("$t", 0x1000_0100),
+            ("$t.12", 0x1000_0118),
+            ("$a", 0x1000_0120),
+            ("main", 0x1000_0104),
+            ("$t", 0x1000_01f0),
+            // The constants after the code.
+            ("$d", 0x1000_0200),
+        ];
+        let expected = [
+            0x1000_0100..0x1000_0110,
+            0x1000_0118..0x1000_0120,
+            0x1000_01f0..0x1000_0200,
+        ];
+        assert_eq!(code(&marks), expected);
+        assert_eq!(code(&[("$t", 0x1000_01fc)]), [0x1000_01fc..0x1000_0200]);
+        // Outside a section with instructions, and none without a mark.
+        assert_eq!(code(&[("$t", 0x1000_0200)]), []);
+        assert_eq!(code(&[("$t", 0x1000_00fc), ("main", 0x1000_0100)]), []);
+        // Of two at one address, one is wrong or for nothing: it counts as data.
+        for marks in [["$d", "$t"], ["$t", "$d"]] {
+            let marks = marks.map(|mark| (mark, 0x1000_0100));
+            assert_eq!(code(&marks), [0x1000_0100..0x1000_0100]);
+        }
     }
 
     #[test]

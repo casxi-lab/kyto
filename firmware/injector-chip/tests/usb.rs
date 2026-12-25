@@ -14,8 +14,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use common::Chip;
 use embassy_usb_driver::{Bus as _, EndpointAddress, Event, Unsupported};
 use injector_chip::Register::{
-    Abort, AbortDone, FrameNumber, KeyboardBuffer, LineStateTuning, ReceiveErrors, SerialStatus,
-    StateWatchdog, TransmitErrors,
+    Abort, AbortDone, FrameNumber, KeyboardBuffer, LineStateTuning, PullDownTrim, ReceiveErrors,
+    SerialStatus, StateWatchdog, TransmitErrors,
 };
 use injector_chip::{
     Back, Bus, FrameWatch, Heard, KEYBOARD, Keyboard, Registers, controller_faults, tune,
@@ -43,12 +43,13 @@ const IN_1: u32 = 1 << 2;
 #[test]
 fn the_tuning_that_the_library_clears_is_put_back() {
     // What `Driver::new` of the library leaves.
-    let chip = Chip::new(&[(LineStateTuning, 0)]);
+    let chip = Chip::new(&[(PullDownTrim, 0), (LineStateTuning, 0)]);
     assert!(controller_faults(&chip).contains(Faults::LINE_STATE));
     tune(&chip);
     assert_eq!(
         chip.writes(),
         [
+            (PullDownTrim, 0x1f1f),
             (LineStateTuning, 0xf8),
             // The limit first, then the watchdog that uses it.
             (StateWatchdog, 0x13_ffff),

@@ -172,16 +172,20 @@ mod tests {
         ]
         .concat();
         let start = 0x1000_0000;
-        let find = |code: &[Range<u32>]| {
-            let traces = find(&image(&halves), start, code);
+        let find = |code: &[(u32, u32)]| {
+            let code: Vec<_> = code
+                .iter()
+                .map(|(from, to)| start + from..start + to)
+                .collect();
+            let traces = find(&image(&halves), start, &code);
             let addresses = traces.iter().map(|trace| trace[..10].to_string());
             addresses.collect::<Vec<_>>()
         };
         let instructions = ["0x1000000c", "0x10000010"];
-        assert_eq!(find(&[start..start + 20]), instructions);
+        assert_eq!(find(&[(0, 20)]), instructions);
         // What the program does not say to be code is searched for words too.
         assert_eq!(
-            find(&[start..start + 4, start + 8..start + 20]),
+            find(&[(0, 4), (8, 20)]),
             [&["0x10000004"][..], &instructions].concat()
         );
         assert_eq!(

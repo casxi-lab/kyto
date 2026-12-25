@@ -292,7 +292,9 @@ pub mod tests {
     fn code_reaches_from_its_mark_to_the_next_one_or_to_the_end_of_its_section() {
         let code = |symbols: &[(&str, u32)]| {
             let file = write_with_code(&[], symbols, 0x1000_0100..0x1000_0200);
-            Elf::parse(&file).unwrap().code()
+            let code = Elf::parse(&file).unwrap().code();
+            let ends = code.iter().map(|range| (range.start, range.end));
+            ends.collect::<Vec<_>>()
         };
         // In any order, and with what the assembler puts after a dot.
         let marks = [
@@ -306,19 +308,19 @@ pub mod tests {
             ("$d", 0x1000_0200),
         ];
         let expected = [
-            0x1000_0100..0x1000_0110,
-            0x1000_0118..0x1000_0120,
-            0x1000_01f0..0x1000_0200,
+            (0x1000_0100, 0x1000_0110),
+            (0x1000_0118, 0x1000_0120),
+            (0x1000_01f0, 0x1000_0200),
         ];
         assert_eq!(code(&marks), expected);
-        assert_eq!(code(&[("$t", 0x1000_01fc)]), [0x1000_01fc..0x1000_0200]);
+        assert_eq!(code(&[("$t", 0x1000_01fc)]), [(0x1000_01fc, 0x1000_0200)]);
         // Outside a section with instructions, and none without a mark.
         assert_eq!(code(&[("$t", 0x1000_0200)]), []);
         assert_eq!(code(&[("$t", 0x1000_00fc), ("main", 0x1000_0100)]), []);
         // Of two at one address, one is wrong or for nothing: it counts as data.
         for marks in [["$d", "$t"], ["$t", "$d"]] {
             let marks = marks.map(|mark| (mark, 0x1000_0100));
-            assert_eq!(code(&marks), [0x1000_0100..0x1000_0100]);
+            assert_eq!(code(&marks), [(0x1000_0100, 0x1000_0100)]);
         }
     }
 

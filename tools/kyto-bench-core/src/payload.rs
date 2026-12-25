@@ -6,32 +6,35 @@
 //! digests of the copy that the board is served are checked, and a mismatch
 //! is a fault.
 
-use crate::board::Board;
+use crate::board::{Board, DeliveryMethod};
 use crate::digest::Sha256;
 use crate::identity::{IdentityRecord, Value};
 use crate::instance::PinnedFile;
 use crate::names::PayloadName;
+use crate::plan::Entry;
 use crate::receipt::{Check, Outcome, PayloadFile, Refusal};
-use crate::write::{self, WriteEnables};
+use crate::write;
 
-/// Checks the payload of entry `entry` before anything is staged, in this
+/// Checks the payload of entry `entry`, which is `planned`, before anything is staged, in this
 /// order: for each file of `payload`, in increasing order of the bytes of
 /// its name, `payload.source_digest` against the digests of the source files
 /// in `sources`, `write.not_enabled` against the board's write triggers and
-/// `enables`, and `write.refused_property`, the refused property that
+/// what the entry enables, and `write.refused_property`, the refused property that
 /// `refused` finds in the file, if any ([`refused_property`]); then
-/// `payload.variant_missing` for the identity record ([`check_variants`]).
+/// `payload.variant_missing` for the identity record ([`check_variants`]),
+/// but not for a payload handed over USB, which can hold its device tree
+/// inside an image.
 /// The first that fails refuses the run.
 pub fn check_entry(
     entry: usize,
     board: &Board,
-    enables: &WriteEnables,
+    planned: &Entry,
     identity: &IdentityRecord,
     payload: &[PinnedFile],
     sources: &[(PayloadName, Sha256)],
     refused: &dyn Fn(&PayloadName) -> Option<String>,
 ) -> Result<(), Refusal> {
-    let (permitted, triggers) = (enables.classes(), board.triggers());
+    let (permitted, triggers) = (planned.writes.classes(), board.triggers());
     for file in by_name(payload) {
         let name = &file.name;
         let refusal = |rule, detail| Err(Refusal::new(rule, entry, name, detail));
@@ -44,6 +47,10 @@ pub fn check_entry(
         if let Some(detail) = refused(name) {
             return refusal("write.refused_property", detail);
         }
+    }
+    let method = board.boot_method(&planned.boot_method);
+    if method.is_some_and(|method| method.delivery == DeliveryMethod::Usb) {
+        return Ok(());
     }
     let names: Vec<PayloadName> = payload.iter().map(|file| file.name.clone()).collect();
     check_variants(entry, board, identity, &names)
@@ -160,6 +167,8 @@ fn mismatch(copy: &str, file: &PinnedFile, found: &[(PayloadName, Sha256)]) -> O
 mod tests {
     use super::*;
     use crate::board::RASPBERRY_PI_5;
+    use crate::plan::RunPlan;
+    use crate::write::WriteEnables;
 
     fn pi5() -> Board {
         Board::parse(RASPBERRY_PI_5).unwrap()
@@ -227,8 +236,13 @@ mod tests {
             let (_, bytes) = sources.iter().find(|(text, _)| *text == file.as_str())?;
             refused_property(&board, file, bytes)
         };
+        let plan = RunPlan::parse(include_str!("../../examples/run-plan.toml")).unwrap();
+        let planned = Entry {
+            writes: *enables,
+            ..plan.entries[0].clone()
+        };
         let identity = identity("unknown");
-        check_entry(entry, &board, enables, &identity, files, &found, &refused)
+        check_entry(entry, &board, &planned, &identity, files, &found, &refused)
     }
 
     const VARIANTS: [(&str, &[u8]); 2] = [

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 use crate::digest::Sha256;
 use crate::document::{is_name, named_enum};
@@ -96,6 +96,14 @@ impl InjectStep {
         match self.keys {
             Keys::Press(key) | Keys::Hold { key, .. } => Some(key),
             Keys::Release(_) | Keys::ReleaseAll => None,
+        }
+    }
+
+    /// How many reports the step sends: a hold presses and releases.
+    pub fn reports(&self) -> usize {
+        match self.keys {
+            Keys::Hold { .. } => 2,
+            _ => 1,
         }
     }
 }
@@ -262,7 +270,7 @@ impl RawInject {
 
 named_enum! {
     /// A way of comparing a region.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "lowercase")]
     pub enum Method {
         Exact = "exact",
@@ -445,6 +453,14 @@ impl Comparison {
             Comparison::Exact { .. } => Method::Exact,
             Comparison::Pattern { .. } => Method::Pattern,
             Comparison::Tolerance { .. } => Method::Tolerance,
+        }
+    }
+
+    /// The name of the picture that the region is compared with, if any.
+    pub fn picture(&self) -> Option<&str> {
+        match self {
+            Comparison::Tolerance { picture, .. } => Some(picture),
+            _ => None,
         }
     }
 

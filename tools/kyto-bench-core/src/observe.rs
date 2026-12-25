@@ -2,21 +2,27 @@
 //! identity values, TFTP transfers, boot files, named values, segments and
 //! steps of its console transcript (`docs/bench/formats.md`, how a cold boot
 //! is read). A run feeds a [`Matcher`] each chunk as it is received and asks
-//! it when to send and whether the cold boot has ended; [`observe`] feeds
-//! the same matcher the chunks and sends of a record, so a record gives the
-//! same observations as the run.
+//! its [`Progress`] which step comes next; [`observe`] feeds the same matcher
+//! the chunks and events of a record, so a record gives the same observations
+//! as the run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
 use crate::board::{Board, Method};
 use crate::digest::Sha256;
-use crate::instance::{PinnedFile, TftpParameters};
+use crate::display::{Display, RegionSeen, Shown};
+use crate::document::Version;
+use crate::instance::{Parameters, PinnedFile, TftpParameters};
 use crate::lines::{self, IndexError, Line, LineSplitter};
 use crate::names::{self, PayloadName};
-use crate::plan::{BOARD_MARKER, End, Entry};
+use crate::plan::{BOARD_MARKER, End, Entry, Picture};
+use crate::power::nanos;
+use crate::progress::{Progress, RegionOutcome, Span};
+use crate::receipt::{Event, EventKind};
+use crate::records::SystemLogSeen;
 
 /// What a cold boot shows, in the order of its lines, each line named by
 /// its offset.
@@ -32,6 +38,10 @@ pub struct Observations {
     pub values: Vec<Agreement>,
     pub segments: Vec<SegmentSeen>,
     pub steps: Vec<StepSeen>,
+    /// The copies of the record that the system under test keeps of itself,
+    /// in an entry that asks for it.
+    #[serde(default)]
+    pub system_logs: Option<Vec<SystemLogSeen>>,
 }
 
 /// A line of a marker: of the entry, or of the board as `board.<name>`.
@@ -119,15 +129,31 @@ pub struct SegmentSeen {
     pub sha256: Sha256,
 }
 
-/// A step: the line that armed it, the index of the event that sent it and
-/// the line that answered it.
+/// A step: the line that it started after, the index of the event that sent
+/// it and the line that answered it, the indexes of the events of its reports
+/// of keys and the line that traced them, and what its region showed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepSeen {
     pub step: usize,
-    pub trigger_line: u64,
+    pub trigger_line: Option<u64>,
     pub send_event: Option<usize>,
     pub response_line: Option<u64>,
+    #[serde(default)]
+    pub inject_events: Vec<usize>,
+    #[serde(default)]
+    pub trace: Option<TraceSeen>,
+    #[serde(default)]
+    pub region: Option<RegionSeen>,
+}
+
+/// The line in which the system under test says under which number it traced
+/// a key, and that number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceSeen {
+    pub line: u64,
+    pub value: String,
 }
 
 /// Reads a cold boot's transcript as it arrives.
@@ -137,25 +163,36 @@ pub struct Matcher<'a> {
     entry: &'a Entry,
     tftp: &'a TftpParameters,
     payload: &'a [PinnedFile],
+    /// The version of the receipt whose rules the matcher keeps.
+    version: Version,
     splitter: LineSplitter,
     bytes: Vec<u8>,
+    /// The complete lines so far, and the offset after the last one.
+    lines: Vec<Span>,
+    complete: u64,
     /// Whether the last boot mode line was of the network mode.
     network: bool,
-    /// The offset after each line in `seen.markers`.
+    /// The offset after each line in `seen.markers`, and the places there of
+    /// the lines of each name.
     marker_ends: Vec<u64>,
+    named: BTreeMap<String, Vec<usize>>,
     /// Whether the marker that ends the cold boot has appeared.
     end_seen: bool,
     /// Each value of `seen.identity` and `seen.values`, by field.
     known: Known,
-    /// The time of the send that waits for its response, and the bytes
-    /// received before it.
-    waiting: Option<(u64, u64)>,
+    /// The send that waits for its response: its step, the bytes received
+    /// before it and the time until which a line can answer it.
+    waiting: Option<(usize, u64, u64)>,
+    /// The index of the event that sent each step so far, and its response.
+    sends: BTreeMap<usize, usize>,
+    responses: BTreeMap<usize, Span>,
     seen: Observations,
 }
 
 impl<'a> Matcher<'a> {
     /// A matcher at the start of a cold boot of `entry`, whose payload files
-    /// are `payload`, on a bench with the TFTP parameters `tftp`.
+    /// are `payload`, on a bench with the TFTP parameters `tftp`, for a
+    /// receipt of the version that the tool writes.
     pub fn new(
         board: &'a Board,
         entry: &'a Entry,
@@ -167,13 +204,19 @@ impl<'a> Matcher<'a> {
             entry,
             tftp,
             payload,
+            version: Version::V2,
             splitter: LineSplitter::new(),
             bytes: Vec::new(),
+            lines: Vec::new(),
+            complete: 0,
             network: false,
             marker_ends: Vec::new(),
+            named: BTreeMap::new(),
             end_seen: false,
             known: BTreeSet::new(),
             waiting: None,
+            sends: BTreeMap::new(),
+            responses: BTreeMap::new(),
             seen: Observations::default(),
         }
     }
@@ -191,44 +234,51 @@ impl<'a> Matcher<'a> {
         self.splitter = splitter;
     }
 
-    /// The step whose bytes are due: its trigger line has appeared and it has
-    /// not been sent.
-    pub fn armed(&self) -> Option<usize> {
-        let last = self.seen.steps.last();
-        last.filter(|step| step.send_event.is_none())
-            .map(|step| step.step)
-    }
-
-    /// Records that `step` was sent by the event `event` at `at_ns`, after
-    /// the bytes received so far. Only the armed step is recorded.
+    /// Records that the event `event` sent the bytes of `step`, which could
+    /// start, at `at_ns`, after the bytes received so far: the first line that
+    /// starts from there on and matches answers it, in a receipt of version 2
+    /// only within its timeout. A step is sent once.
     pub fn sent(&mut self, step: usize, event: usize, at_ns: u64) {
-        if self.armed() == Some(step) {
-            self.seen.steps[step].send_event = Some(event);
-            self.waiting = Some((at_ns, self.received()));
+        let send = self.entry.steps().get(step).and_then(|step| step.send());
+        if let Some(send) = send.filter(|_| !self.sends.contains_key(&step)) {
+            self.sends.insert(step, event);
+            let until = match self.version {
+                Version::V1 => u64::MAX,
+                Version::V2 => at_ns.saturating_add(nanos(send.timeout_ms)),
+            };
+            self.waiting = Some((step, self.received(), until));
         }
     }
 
-    /// The time by which the response to the last send must be complete,
-    /// while it has not appeared.
-    pub fn deadline(&self) -> Option<u64> {
-        let (at_ns, _) = self.waiting?;
-        let send = self.entry.steps()[self.seen.steps.len() - 1].send()?;
-        Some(at_ns.saturating_add(send.timeout_ms.saturating_mul(1_000_000)))
+    /// How far the steps are, with the `events` of the cold boot so far and
+    /// what became of its `expect_region` steps.
+    pub fn progress<'b>(&'b self, events: &'b [Event], region: RegionOutcome<'b>) -> Progress<'b> {
+        Progress {
+            version: self.version,
+            entry: self.entry,
+            bytes: &self.bytes,
+            lines: &self.lines,
+            markers: &self.seen.markers,
+            named: &self.named,
+            complete: self.complete,
+            sends: &self.sends,
+            responses: &self.responses,
+            events,
+            region,
+        }
     }
 
-    /// Whether the cold boot has ended: the entry ends at a marker, which has
-    /// appeared, and every step has its response.
-    pub fn ended(&self) -> bool {
-        let steps = &self.seen.steps;
+    /// Whether the marker that ends the cold boot has appeared; it ends once
+    /// every step is done too.
+    pub fn end_seen(&self) -> bool {
         self.end_seen
-            && steps.len() == self.entry.steps().len()
-            && steps.iter().all(|step| step.response_line.is_some())
     }
 
     /// Ends the transcript, reads its unterminated last line, if any, which
-    /// neither arms nor answers a step, and returns what the cold boot
-    /// showed.
-    pub fn finish(mut self) -> Observations {
+    /// neither starts nor answers a step, and returns what the cold boot
+    /// showed, whose events are `events`. Of the steps, the regions are left
+    /// out; `region` says what became of them.
+    pub fn finish(mut self, events: &[Event], region: RegionOutcome<'_>) -> Observations {
         if let Some(line) = std::mem::take(&mut self.splitter).finish() {
             self.line(&line, line.offset + line.content.len() as u64);
         }
@@ -257,7 +307,20 @@ impl<'a> Matcher<'a> {
             }
         }
         seen.segments = segments;
-        self.seen
+        // A step that failed is done, if at all, by the end of the cold boot.
+        let ends = events.iter();
+        let mut ends = ends.filter(|event| matches!(event.event, EventKind::End { .. }));
+        let end = match self.version {
+            Version::V1 => u64::MAX,
+            Version::V2 => ends.next().map_or(u64::MAX, |end| end.at_ns),
+        };
+        let progress = self.progress(events, region);
+        let (steps, system_logs) = (progress.steps(end), progress.system_logs());
+        Observations {
+            steps,
+            system_logs,
+            ..self.seen
+        }
     }
 
     /// Reads one line, which ends before the offset `after`.
@@ -280,6 +343,8 @@ impl<'a> Matcher<'a> {
         for name in names {
             self.end_seen |= matches!(&entry.end, End::Marker(end) if end.marker == name);
             let at_ns = line.at_ns;
+            let named = self.named.entry(name.clone()).or_default();
+            named.push(seen.markers.len());
             seen.markers.push(MarkerSeen {
                 name,
                 line: offset,
@@ -362,44 +427,27 @@ impl<'a> Matcher<'a> {
         }
         // A complete line only, as while the capture is received.
         if line.terminated {
-            self.step(line);
+            self.complete = after;
+            let span = Span {
+                offset,
+                end: offset + line.content.len() as u64,
+                at_ns: line.at_ns,
+            };
+            self.lines.push(span);
+            self.answer(line, span);
         }
     }
 
-    /// Takes a line as the response of the step that waits for one, then as
-    /// the trigger of the next step.
-    fn step(&mut self, line: &Line) {
-        let steps = self.entry.steps();
-        if let (Some((_, received)), Some(seen)) = (self.waiting, self.seen.steps.last_mut())
-            && line.offset >= received
-            && steps[seen.step]
-                .send()
-                .is_some_and(|send| send.expect.is_match(&line.content))
-        {
-            seen.response_line = Some(line.offset);
+    /// Takes `line` as the response of the send that waits for one.
+    fn answer(&mut self, line: &Line, span: Span) {
+        let Some((step, received, until)) = self.waiting else {
+            return;
+        };
+        let send = self.entry.steps()[step].send();
+        let answers = send.is_some_and(|send| send.expect.is_match(&line.content));
+        if span.offset >= received && span.at_ns <= until && answers {
+            self.responses.insert(step, span);
             self.waiting = None;
-        }
-        let (seen, next) = (&self.seen, self.seen.steps.len());
-        let ready = seen
-            .steps
-            .last()
-            .is_none_or(|step| step.response_line.is_some());
-        let mut marks = seen
-            .markers
-            .iter()
-            .rev()
-            .take_while(|m| m.line == line.offset);
-        if ready
-            && steps
-                .get(next)
-                .is_some_and(|step| marks.any(|m| Some(&m.name) == step.after.as_ref()))
-        {
-            self.seen.steps.push(StepSeen {
-                step: next,
-                trigger_line: line.offset,
-                send_event: None,
-                response_line: None,
-            });
         }
     }
 }
@@ -496,28 +544,36 @@ pub fn sensitive_values(boards: &[Board], stream: &[u8]) -> Vec<(Range<usize>, S
     found
 }
 
-/// A send that a record holds: the step it is for, the index of its event
-/// among the cold boot's events, its time and the bytes received before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sent {
-    pub step: usize,
-    pub event: usize,
-    pub at_ns: u64,
-    pub received: u64,
-}
-
 /// What [`observe`] reads: the context of a cold boot and its record.
 #[derive(Clone, Copy, Debug)]
 pub struct ColdBootInputs<'a> {
+    /// The version of the receipt that holds the record.
+    pub version: Version,
     pub board: &'a Board,
     pub entry: &'a Entry,
-    pub tftp: &'a TftpParameters,
+    pub parameters: &'a Parameters,
     pub payload: &'a [PinnedFile],
+    /// The pictures of the plan.
+    pub pictures: &'a [Picture],
     /// The bytes received, and the `[offset, at_ns]` of each chunk.
     pub transcript: &'a [u8],
     pub index: &'a [[u64; 2]],
-    /// The sends, in the order of their events.
-    pub sends: &'a [Sent],
+    /// The events of the cold boot, and what its display showed.
+    pub events: &'a [Event],
+    pub display: Option<&'a Display>,
+}
+
+impl<'a> ColdBootInputs<'a> {
+    /// The part of the record that the rules of the display read.
+    pub fn shown(&self) -> Shown<'a> {
+        Shown {
+            entry: self.entry,
+            pictures: self.pictures,
+            parameters: self.parameters,
+            events: self.events,
+            display: self.display,
+        }
+    }
 }
 
 /// The observations of a recorded cold boot: the chunks of the transcript
@@ -527,25 +583,56 @@ pub struct ColdBootInputs<'a> {
 /// so each comes exactly where it was sent. Fails when the index does not
 /// describe the transcript.
 pub fn observe(inputs: &ColdBootInputs<'_>) -> Result<Observations, IndexError> {
-    let mut matcher = Matcher::new(inputs.board, inputs.entry, inputs.tftp, inputs.payload);
-    let mut sends = inputs.sends.iter().peekable();
+    judged(inputs).map(|(seen, _)| seen)
+}
+
+/// The same, and the steps that started before they could, as
+/// [`Progress::early`] gives them.
+pub(crate) fn judged(
+    inputs: &ColdBootInputs<'_>,
+) -> Result<(Observations, BTreeSet<usize>), IndexError> {
+    let (tftp, payload) = (&inputs.parameters.tftp, inputs.payload);
+    let mut matcher = Matcher::new(inputs.board, inputs.entry, tftp, payload);
+    matcher.version = inputs.version;
+    let events = inputs.events.iter().enumerate();
+    let sends = events.filter_map(|(index, event)| match event.event {
+        EventKind::Send { step, .. } => Some((step, index, event)),
+        _ => None,
+    });
+    let mut sends = sends.peekable();
+    let shown = inputs.shown();
+    let region = |step, now| shown.outcome(step, now);
+    // A send that came before its step could start is as if it were not there.
+    let send = |matcher: &mut Matcher<'_>, (step, index, event): (usize, usize, &Event)| {
+        let progress = matcher.progress(inputs.events, &region);
+        if progress.could_start(step, event) {
+            matcher.sent(step, index, event.at_ns);
+        }
+    };
     for (at_ns, bytes) in lines::chunks(inputs.transcript, inputs.index)? {
-        while let Some(send) = sends.next_if(|send| send.received <= matcher.received()) {
-            matcher.sent(send.step, send.event, send.at_ns);
+        while let Some(next) = sends.next_if(|(.., event)| event.received <= matcher.received()) {
+            send(&mut matcher, next);
         }
         matcher.push(at_ns, bytes);
     }
-    for send in sends {
-        matcher.sent(send.step, send.event, send.at_ns);
+    sends.for_each(|next| send(&mut matcher, next));
+    let early = matcher.progress(inputs.events, &region).early();
+    let mut seen = matcher.finish(inputs.events, &region);
+    for step in &mut seen.steps {
+        step.region = shown.region(step.step);
     }
-    Ok(matcher.finish())
+    Ok((seen, early))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board::RASPBERRY_PI_5;
+    use crate::instance::Instance;
     use crate::plan::RunPlan;
+    use crate::progress::Outcome;
+    use crate::receipt::Base64;
+    use crate::receipt::tests::instance_text;
 
     const MS: u64 = 1_000_000;
 
@@ -611,13 +698,32 @@ mod tests {
         .concat()
     }
 
+    /// The event of the send of `step`, which has no bytes here.
+    fn sent(step: usize, at_ns: u64, received: u64) -> Event {
+        let bytes_base64 = Base64(Vec::new());
+        Event {
+            at_ns,
+            received,
+            event: EventKind::Send { step, bytes_base64 },
+        }
+    }
+
+    /// The parameters of the example instance configuration with `tftp`.
+    fn parameters(tftp: &TftpParameters) -> Parameters {
+        let instance = Instance::parse(&instance_text()).unwrap();
+        Parameters {
+            tftp: tftp.clone(),
+            ..instance.parameters().clone()
+        }
+    }
+
     /// A record of `chunks` read by a matcher as a run reads them: after
-    /// each chunk, an armed step is sent, and `answer` gives the chunks that
-    /// follow each send. Returns the record and the matcher's observations.
+    /// each chunk, a step that can start is sent, and `answer` gives the
+    /// chunks that follow each send. It ends with the matcher's observations.
     struct Record {
         transcript: Vec<u8>,
         index: Vec<[u64; 2]>,
-        sends: Vec<Sent>,
+        events: Vec<Event>,
         seen: Observations,
         ended: bool,
     }
@@ -630,51 +736,55 @@ mod tests {
     ) -> Record {
         let (board, payload) = (pi5(), entry.files(&[]).unwrap());
         let mut matcher = Matcher::new(&board, entry, tftp, payload);
-        let (mut transcript, mut index, mut sends) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut transcript, mut index, mut events) = (Vec::new(), Vec::new(), Vec::new());
         let mut queue: std::collections::VecDeque<_> = chunks.into();
+        let done = |matcher: &Matcher<'_>, events: &[Event]| {
+            let progress = matcher.progress(events, &|_, _| None);
+            let done = (0..entry.steps().len()).all(|step| progress.done(step, u64::MAX).is_some());
+            matcher.end_seen() && done
+        };
         while let Some((at_ns, bytes)) = queue.pop_front() {
             index.push([transcript.len() as u64, at_ns]);
             transcript.extend_from_slice(&bytes);
             matcher.push(at_ns, &bytes);
-            if let Some(step) = matcher.armed() {
-                let received = matcher.received();
-                sends.push(Sent {
-                    step,
-                    event: 10 + step,
-                    at_ns,
-                    received,
-                });
-                matcher.sent(step, 10 + step, at_ns);
+            let step = events.len();
+            let starts = matcher.progress(&events, &|_, _| None).starts(step, at_ns);
+            if starts.is_some_and(|starts| starts <= at_ns) {
+                events.push(sent(step, at_ns, matcher.received()));
+                matcher.sent(step, events.len() - 1, at_ns);
                 let reply = answer
                     .get(step)
                     .map(|line| (at_ns + 2 * MS, format!("{line}\r\n").into_bytes()));
                 queue.extend(reply);
             }
-            if matcher.ended() {
+            if done(&matcher, &events) {
                 break;
             }
         }
-        let ended = matcher.ended();
-        let seen = matcher.finish();
+        let ended = done(&matcher, &events);
+        let seen = matcher.finish(&events, &|_, _| None);
         Record {
             transcript,
             index,
-            sends,
+            events,
             seen,
             ended,
         }
     }
 
     fn observed(entry: &Entry, tftp: &TftpParameters, record: &Record) -> Observations {
-        let board = pi5();
+        let (board, parameters) = (pi5(), parameters(tftp));
         let inputs = ColdBootInputs {
+            version: Version::V2,
             board: &board,
             entry,
-            tftp,
+            parameters: &parameters,
             payload: entry.files(&[]).unwrap(),
+            pictures: &[],
             transcript: &record.transcript,
             index: &record.index,
-            sends: &record.sends,
+            events: &record.events,
+            display: None,
         };
         observe(&inputs).unwrap()
     }
@@ -806,20 +916,15 @@ mod tests {
                 .map(|text| text.len() as u64 + 2)
                 .sum::<u64>()
         };
-        assert_eq!(
-            record.sends,
-            [Sent {
-                step: 0,
-                event: 10,
-                at_ns: 5016 * MS,
-                received: offset(17)
-            }]
-        );
+        assert_eq!(record.events, [sent(0, 5016 * MS, offset(17))]);
         let step = StepSeen {
             step: 0,
-            trigger_line: offset(16),
-            send_event: Some(10),
+            trigger_line: Some(offset(16)),
+            send_event: Some(0),
             response_line: Some(offset(17)),
+            inject_events: Vec::new(),
+            trace: None,
+            region: None,
         };
         assert_eq!(seen.steps, [step]);
         assert_eq!(
@@ -859,31 +964,47 @@ mod tests {
         assert!(!record.ended);
         assert_eq!(record.seen.steps[0].response_line, None);
         assert_eq!(observed(entry, &tftp, &record), record.seen);
-        // The deadline is the time of the send and the step's timeout.
+        // A step can start once the line of its marker was read, not before.
         let board = pi5();
+        let nothing = |_, _| None;
         let mut matcher = Matcher::new(&board, entry, &tftp, entry.files(&[]).unwrap());
         for (at_ns, bytes) in &early[..early.len() - 1] {
             matcher.push(*at_ns, bytes);
-            assert_eq!((matcher.armed(), matcher.deadline()), (None, None));
+            assert_eq!(matcher.progress(&[], &nothing).starts(0, u64::MAX), None);
         }
-        matcher.sent(0, 3, 1);
-        assert_eq!(matcher.finish().steps, []);
-        let mut matcher = Matcher::new(&board, entry, &tftp, entry.files(&[]).unwrap());
-        for (at_ns, bytes) in &early {
-            matcher.push(*at_ns, bytes);
-        }
-        assert_eq!(matcher.armed(), Some(0));
-        matcher.sent(1, 3, 7 * MS);
-        assert_eq!(matcher.armed(), Some(0));
-        matcher.sent(0, 3, 7 * MS);
-        assert_eq!(
-            (matcher.armed(), matcher.deadline()),
-            (None, Some(1007 * MS))
+        assert_eq!(matcher.clone().finish(&[], &nothing).steps, []);
+        let (at_ns, bytes) = early.last().unwrap();
+        matcher.push(*at_ns, bytes);
+        let starts = matcher.progress(&[], &nothing).starts(0, u64::MAX);
+        assert_eq!(starts, Some(*at_ns));
+        // One that was sent is done at the line of its response, or fails
+        // when its timeout is over.
+        let events = [sent(0, 7 * MS, matcher.received())];
+        matcher.sent(0, 0, 7 * MS);
+        let outcome =
+            |matcher: &Matcher<'_>, now| matcher.progress(&events, &nothing).outcome(0, now);
+        assert_eq!(outcome(&matcher, 1007 * MS - 1), None);
+        let (at_ns, failed) = (1007 * MS, true);
+        assert_eq!(outcome(&matcher, at_ns), Some(Outcome { at_ns, failed }));
+        let mut late = matcher.clone();
+        matcher.push(1007 * MS, b"STATS seq=1\r\n");
+        let failed = false;
+        assert_eq!(outcome(&matcher, at_ns), Some(Outcome { at_ns, failed }));
+        assert!(matcher.end_seen());
+        // A line that is complete only after that is no response, but it was
+        // in a receipt of version 1, whose check compared the times.
+        let mut first = late.clone();
+        late.push(1007 * MS + 1, b"STATS seq=1\r\n");
+        assert_eq!(late.finish(&events, &nothing).steps[0].response_line, None);
+        first.version = Version::V1;
+        first.sends.clear();
+        first.sent(0, 0, 7 * MS);
+        first.push(1007 * MS + 1, b"STATS seq=1\r\n");
+        assert!(
+            first.finish(&events, &nothing).steps[0]
+                .response_line
+                .is_some()
         );
-        assert!(!matcher.ended());
-        matcher.push(8 * MS, b"STATS seq=1\r\n");
-        assert_eq!(matcher.deadline(), None);
-        assert!(matcher.ended());
     }
 
     #[test]
@@ -1117,15 +1238,18 @@ mod tests {
         let entry = &plan.entries[0];
         let mut record = run(entry, &tftp, chunks(&firmware_only()), &[]);
         record.index[1][0] = 0;
-        let board = pi5();
+        let (board, parameters) = (pi5(), parameters(&tftp));
         let inputs = ColdBootInputs {
+            version: Version::V2,
             board: &board,
             entry,
-            tftp: &tftp,
+            parameters: &parameters,
             payload: &[],
+            pictures: &[],
             transcript: &record.transcript,
             index: &record.index,
-            sends: &[],
+            events: &[],
+            display: None,
         };
         assert_eq!(
             observe(&inputs),
@@ -1152,6 +1276,8 @@ mod tests {
             ("payload.rs", include_str!("payload.rs")),
             ("power.rs", include_str!("power.rs")),
             ("verdict.rs", include_str!("verdict.rs")),
+            ("progress.rs", include_str!("progress.rs")),
+            ("display.rs", include_str!("display.rs")),
             ("rejudge.rs", include_str!("rejudge.rs")),
         ] {
             let code = &text[..text.find("#[cfg(test)]").unwrap_or(text.len())];

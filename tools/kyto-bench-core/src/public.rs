@@ -20,8 +20,9 @@ use crate::receipt::{self, Receipt, ReceiptError, decoded, invalid, is_digest, k
 /// The `format` of a public version.
 pub const FORMAT: &str = "kyto-bench public receipt";
 
-/// The `format_version` of a public version that this tool reads and writes.
-pub const FORMAT_VERSION: i64 = 1;
+/// The `format_version` of a public version that this tool writes; it reads
+/// version 1 too.
+pub const FORMAT_VERSION: i64 = 2;
 
 /// The byte that replaces every byte of a value.
 pub const PLACEHOLDER: u8 = b'#';
@@ -35,6 +36,9 @@ pub const UNTERMINATED_RULE: &str = "console.unterminated_line";
 
 /// The rule of a segment whose digest covers replaced bytes.
 pub const SEGMENT_RULE: &str = "segment.covers_hidden";
+
+/// The rule of what comes from the pixels of a display.
+pub const PIXELS_RULE: &str = "display.pixels";
 
 /// The rule of a receipt with more values to hide than a public version searches for.
 pub const LIMIT_RULE: &str = "public.values_limit";
@@ -83,7 +87,8 @@ impl Secret {
     }
 }
 
-/// A field that a public version always withholds, by its JSON pointer.
+/// A field that a public version always withholds, by its JSON pointer: its
+/// length or, for a display, the number of its looks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Withheld {
@@ -142,22 +147,35 @@ impl PublicReceipt {
     /// Reads a public version strictly, as a receipt is read, and checks
     /// what [`PublicReceipt::check`] checks.
     pub fn parse(text: &[u8]) -> Result<Self, ReceiptError> {
-        let public: Self = receipt::read_rendered(text, FORMAT, FORMAT_VERSION)?;
+        let public: Self = receipt::read_rendered(text, FORMAT, Self::render)?;
         public.check()?;
         Ok(public)
     }
 
     /// Checks the rules that tie the parts of a public version together, as
     /// `docs/bench/formats.md` describes the reading of a public version; its
-    /// `receipt` is read with `0` for each replaced byte of a string.
+    /// `receipt` is read with `0` for each replaced byte of a string and each
+    /// digit of a digest withheld.
     pub fn check(&self) -> Result<(), ReceiptError> {
         let (mut body, held) = (self.receipt.clone(), withheld(&self.receipt));
+        let mut shown = false;
+        pixels(&mut body, &mut |key, value| {
+            shown |= !value.is_null();
+            if key == "sha256" {
+                *value = "0".repeat(64).into();
+            }
+        });
+        let hidden = |w: &Withheld| match body.pointer(&w.field) {
+            Some(Value::String(text)) => is_placeholders(text.as_bytes()),
+            field => w.rule == PIXELS_RULE && field.is_some(),
+        };
         check! {
             "/placeholder" => self.placeholder == "#", "the placeholder is #";
             "/withheld" => self.withheld == held && held.first().is_some_and(|w| w.field == "/nonce")
-                && held.iter().all(|w| body.pointer(&w.field).and_then(Value::as_str).is_some_and(|text| is_placeholders(text.as_bytes()))),
-                "the fields always withheld that are not empty, as # only";
+                && held.iter().all(hidden), "the fields always withheld that are not empty, as # only";
+            "/withheld" => !shown, "nothing that comes from the pixels of a display";
         }
+        let fixed = fixed(&self.receipt);
         let (mut records, mut wrong) = (self.replacements.iter().enumerate().peekable(), None);
         walk(&mut body, "", &mut |at, text| {
             if records.peek().is_none_or(|(_, r)| r.field != at) {
@@ -170,7 +188,7 @@ impl PublicReceipt {
                 let span = end.and_then(|end| bytes.get(r.offset..end));
                 let hidden = span.is_some_and(|span| !span.is_empty() && is_placeholders(span));
                 let sorted = !r.rules.is_empty() && r.rules.is_sorted_by(|a, b| a < b);
-                if !rewritten(at) || r.offset < after || !hidden || !sorted {
+                if !rewritten(at, &fixed) || r.offset < after || !hidden || !sorted {
                     wrong = wrong.or(Some(index));
                 } else if key(at) != "bytes_base64" {
                     text.replace_range(r.offset..r.offset + r.length, &"0".repeat(r.length));
@@ -184,15 +202,18 @@ impl PublicReceipt {
         }
         let parsed = Receipt::deserialize(&body).map_err(|e| invalid("/receipt", e.to_string()))?;
         check! {
-            "/receipt" => receipt::render_json(&parsed) == receipt::render_json(&body),
+            "/receipt" => parsed.format == receipt::FORMAT && (1..=self.format_version).contains(&parsed.format_version),
+                "a receipt of a version that a public version of this one holds";
+            "/receipt" => parsed.render() == receipt::render_json(&body),
                 "a receipt in the form of the format, its keys in order";
-            "/receipt" => parsed.format == receipt::FORMAT && parsed.format_version == receipt::FORMAT_VERSION,
-                "a receipt of this version";
         }
         let board = Board::parse(&parsed.inputs.board_description.text).map_err(|_| {
             let at = "/receipt/inputs/board_description/text";
             invalid(at, "a board description that this tool reads")
         })?;
+        if parsed.format_version == receipt::FORMAT_VERSION {
+            return Ok(());
+        }
         parsed.check_version_1(&board).map_err(|error| match error {
             ReceiptError::Invalid { at, reason } => invalid(format!("/receipt{at}"), reason),
             error => error,
@@ -212,7 +233,7 @@ pub fn secrets(receipt: &Receipt, instance: &[InstanceValue]) -> Result<Vec<Secr
             found.insert(Secret::new(rule, value));
         }
     };
-    let mut value = serde_json::to_value(receipt).expect("a receipt is JSON");
+    let mut value = receipt.to_json();
     walk(&mut value, "", &mut |at, text| {
         let tftp = WITHHELD[1..].iter().filter(|(field, _)| *field == at);
         let relay = (key(at) == "relay").then_some(RELAY_RULE);
@@ -244,14 +265,15 @@ pub fn public_version(
     let boards = boards_of(&receipt.inputs.board_description.text)?;
     let secrets = secrets(receipt, instance)?;
     let finder = Finder::new(secrets.iter().filter(|secret| secret.rule != NONCE_RULE));
-    let mut value = serde_json::to_value(receipt).expect("a receipt is JSON");
-    let withheld = withheld(&value);
-    for w in &withheld {
+    let mut value = receipt.to_json();
+    let (withheld, fixed) = (withheld(&value), fixed(&value));
+    for w in withheld.iter().filter(|w| w.rule != PIXELS_RULE) {
         *value.pointer_mut(&w.field).expect("a withheld field") = placeholders(w.length).into();
     }
+    pixels(&mut value, &mut |_, value| *value = Value::Null);
     let mut replacements = Vec::new();
     walk(&mut value, "", &mut |at, text| {
-        if !rewritten(at) {
+        if !rewritten(at, &fixed) {
             return;
         }
         let stream = decoded(at, text);
@@ -312,6 +334,9 @@ pub fn verify(public: &PublicReceipt, secrets: &[Secret]) -> Result<(), Vec<Leak
     }
     let finder = Finder::new(secrets);
     walk(&mut public.receipt.clone(), "", &mut |at, text| {
+        if is_picture(at) {
+            return;
+        }
         let stream = decoded(at, text);
         let bytes = stream.as_deref().unwrap_or(text.as_bytes());
         let found = finder.find(bytes).into_iter().flat_map(|(_, rules)| rules);
@@ -343,7 +368,7 @@ fn boards_of(text: &str) -> Result<Vec<Board>, Vec<Leak>> {
 }
 
 /// The fields of [`WITHHELD`] that `value` holds as strings that are not
-/// empty, as `withheld` lists them.
+/// empty, and the displays of its cold boots, as `withheld` lists them.
 fn withheld(value: &Value) -> Vec<Withheld> {
     let field = |&(field, rule): &(&str, &str)| {
         let length = value.pointer(field)?.as_str()?.len();
@@ -354,13 +379,91 @@ fn withheld(value: &Value) -> Vec<Withheld> {
             rule,
         })
     };
-    WITHHELD.iter().filter_map(field).collect()
+    let displays = cold_boots(value).filter_map(|(at, cold_boot)| {
+        let looks = cold_boot.get("display")?.get("looks")?.as_array()?;
+        Some(Withheld {
+            field: format!("{at}/display"),
+            length: looks.len(),
+            rule: PIXELS_RULE.into(),
+        })
+    });
+    WITHHELD.iter().filter_map(field).chain(displays).collect()
+}
+
+/// The items of the list `key` of `value`, none when it has no such list.
+fn items<'v>(value: &'v Value, key: &str) -> impl Iterator<Item = &'v Value> + use<'v> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The cold boots of the receipt `value`, each with its JSON pointer.
+fn cold_boots(value: &Value) -> impl Iterator<Item = (String, &Value)> {
+    let entries = items(value, "entries").enumerate();
+    entries.flat_map(|(entry, record)| {
+        let cold_boots = items(record, "cold_boots").enumerate();
+        cold_boots.map(move |(number, cold_boot)| {
+            (format!("/entries/{entry}/cold_boots/{number}"), cold_boot)
+        })
+    })
+}
+
+/// Calls `visit` with the key and the value of everything in `receipt` that
+/// comes from the pixels of a display: in each look and in the region of
+/// each step.
+fn pixels(receipt: &mut Value, visit: &mut dyn FnMut(&str, &mut Value)) {
+    const LOOK: [&str; 4] = ["sha256", "brightness", "outliers", "pixels_base64"];
+    let at: Vec<String> = cold_boots(receipt).map(|(at, _)| at).collect();
+    for at in at {
+        let lists = [("display/looks", ""), ("observations/steps", "/region")];
+        for ((list, item), keys) in lists.into_iter().zip([&LOOK[..], &["found", "outliers"]]) {
+            let list = receipt.pointer_mut(&format!("{at}/{list}"));
+            for value in list.and_then(Value::as_array_mut).into_iter().flatten() {
+                let Some(Value::Object(map)) = value.pointer_mut(item) else {
+                    continue;
+                };
+                for key in keys {
+                    map.get_mut(*key)
+                        .into_iter()
+                        .for_each(|value| visit(key, value));
+                }
+            }
+        }
+    }
+}
+
+/// The fields of the receipt `value` that hold what a plan or an identity
+/// record gives as a digest or a pattern: the `expected` of each region and
+/// the value of `eeprom_config.hmac_sha256`.
+fn fixed(value: &Value) -> BTreeSet<String> {
+    let steps = cold_boots(value).flat_map(|(at, cold_boot)| {
+        let steps = cold_boot.get("observations").into_iter();
+        let steps = steps.flat_map(|seen| items(seen, "steps")).enumerate();
+        steps.map(move |(step, _)| format!("{at}/observations/steps/{step}/region/expected"))
+    });
+    const IDENTITY: &str = "/inputs/instance/parameters/identity";
+    let fields = value.pointer(IDENTITY).into_iter();
+    let fields = fields
+        .flat_map(|record| items(record, "fields"))
+        .enumerate();
+    let keys = fields.filter(|(_, field)| field["part"] == "hmac_sha256");
+    let keys = keys.map(|(index, _)| format!("{IDENTITY}/fields/{index}/value"));
+    steps.chain(keys).collect()
+}
+
+/// Whether the field at `at` holds the pixels of a picture of the run plan,
+/// which are neither replaced nor searched.
+fn is_picture(at: &str) -> bool {
+    at.starts_with("/inputs/pictures/") && key(at) == "pixels_base64"
 }
 
 /// Whether a public version rewrites the string at `at`: neither a recorded
-/// text, a digest nor a field always withheld.
-fn rewritten(at: &str) -> bool {
-    !(TEXTS.contains(&at) || is_digest(at) || WITHHELD.iter().any(|(field, _)| *field == at))
+/// text, a digest, a picture, a field always withheld nor one of `fixed`.
+fn rewritten(at: &str, fixed: &BTreeSet<String>) -> bool {
+    let withheld = WITHHELD.iter().any(|(field, _)| *field == at);
+    !(TEXTS.contains(&at) || is_digest(at) || is_picture(at) || withheld || fixed.contains(at))
 }
 
 /// The unterminated last line of the bytes of the field at `at` when it is
@@ -500,12 +603,14 @@ mod tests {
     use super::*;
     use crate::board::RASPBERRY_PI_5;
     use crate::instance::Instance;
-    use crate::receipt::tests::{example, instance_text};
+    use crate::receipt::tests::{example, first, instance_text};
     use crate::receipt::{Command, EventKind, Serial};
 
-    /// A board description and a run plan of version 2.
+    /// A board description, a run plan and an instance configuration of
+    /// version 2.
     const BOARD_2: &str = include_str!("../../kyto-bench/tests/data/version-2/board.toml");
     const PLAN_2: &str = include_str!("../../kyto-bench/tests/data/version-2/run-plan.toml");
+    const INSTANCE_2: &str = include_str!("../../kyto-bench/tests/data/version-2/instance.toml");
 
     /// Console output with the sensitive lines of a network boot, in
     /// documentation values: the board serial 1234abcd, the board's MAC
@@ -568,7 +673,7 @@ mod tests {
 
     #[test]
     fn public_version_replaces_with_equal_length_placeholders_and_keeps_the_index() {
-        let receipt = with_serial(NETWORK);
+        let receipt = first(with_serial(NETWORK));
         let public = public(&receipt).unwrap();
         let at = "/entries/0/cold_boots/0/serial/bytes_base64";
         let serial = NETWORK.windows(8).position(|w| w == b"1234abcd").unwrap();
@@ -604,7 +709,7 @@ mod tests {
             "/inputs/run_plan",
             "/inputs/board_description",
         ];
-        let original = serde_json::to_value(&receipt).unwrap();
+        let original = receipt.to_json();
         for at in same {
             assert_eq!(public.receipt.pointer(at), original.pointer(at), "{at}");
         }
@@ -618,7 +723,7 @@ mod tests {
         let shown = format!("\n  \"receipt_sha256\": \"{}...\",\n", &digest[..8]);
         assert!(page.contains(&shown), "{digest}");
         let text = public.render();
-        assert!(text.starts_with("{\n  \"format\": \"kyto-bench public receipt\",\n  \"format_version\": 1,\n  \"receipt_sha256\": "));
+        assert!(text.starts_with("{\n  \"format\": \"kyto-bench public receipt\",\n  \"format_version\": 2,\n  \"receipt_sha256\": "));
         assert!(text.contains("\n  \"placeholder\": \"#\",\n"), "{text}");
         for value in ["1234abcd", "00:00:5e:00:53:01", "192.0.2.10"] {
             assert!(!text.contains(value), "{value}");
@@ -765,22 +870,35 @@ mod tests {
             values: vec!["id-1234abcd-é".into()],
             lines: vec![0],
         }];
+        let bytes = crate::receipt::Base64(b"mac 00:00:5e:00:53:01\r".to_vec());
         if let EventKind::Send { bytes_base64, .. } = &mut cold_boot.events[3].event {
-            bytes_base64.0 = b"mac 00:00:5e:00:53:01\r".to_vec();
+            *bytes_base64 = bytes.clone();
         }
+        cold_boot.events[4].event = EventKind::LogRequest {
+            after_step: 0,
+            bytes_base64: bytes,
+        };
+        cold_boot.observations.steps[0].trace = Some(crate::observe::TraceSeen {
+            line: 0,
+            value: "1234abcd".into(),
+        });
         let public = public(&receipt).unwrap();
         let value = "/entries/0/cold_boots/0/observations/values/0/values/0";
+        let trace = "/entries/0/cold_boots/0/observations/steps/0/trace/value";
         let send = "/entries/0/cold_boots/0/events/3/bytes_base64";
+        let request = "/entries/0/cold_boots/0/events/4/bytes_base64";
         let found: Vec<&Replacement> = public
             .replacements
             .iter()
-            .filter(|r| r.field == value || r.field == send)
+            .filter(|r| [value, trace, send, request].contains(&&r.field[..]))
             .collect();
         assert_eq!(
             found,
             [
                 &replacement(send, 4, 17, &["board.network-link"]),
+                &replacement(request, 4, 17, &["board.network-link"]),
                 &replacement(value, 3, 8, &["board.board-serial"]),
+                &replacement(trace, 0, 8, &["board.board-serial"]),
             ]
         );
         assert_eq!(
@@ -1033,47 +1151,6 @@ mod tests {
             &|p| p.receipt["inputs"]["board_description"]["text"] = "board".into(),
             "/receipt/inputs/board_description/text",
         );
-        // A public version of version 1 has nothing that only version 2 has.
-        refused(
-            &|p| {
-                let text = &mut p.receipt["inputs"]["board_description"]["text"];
-                *text = BOARD_2.into();
-            },
-            "/receipt/inputs/board_description/text",
-        );
-        refused(
-            &|p| {
-                let parameters = &mut p.receipt["inputs"]["instance"]["parameters"];
-                parameters["identity"]["format_version"] = 2.into();
-            },
-            "/receipt/inputs/instance/parameters/identity",
-        );
-        refused(
-            &|p| p.receipt["inputs"]["run_plan"]["text"] = PLAN_2.into(),
-            "/receipt/inputs/run_plan/text",
-        );
-        // Nothing else is asked of the plan: one that is no TOML is read.
-        let mut unread = public.clone();
-        unread.receipt["inputs"]["run_plan"]["text"] = "x".into();
-        let text = unread.render();
-        assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(unread));
-        let failed = serde_json::json!({
-            "at_ns": 0, "received": 0, "event": "device_error", "role": "input", "detail": "x",
-        });
-        refused(
-            &|p| {
-                let events = &mut p.receipt["entries"][0]["events"];
-                events.as_array_mut().unwrap().push(failed.clone());
-            },
-            "/receipt/entries",
-        );
-        refused(
-            &|p| {
-                let events = &mut p.receipt["start"]["events"];
-                events.as_array_mut().unwrap().push(failed.clone());
-            },
-            "/receipt/start/events",
-        );
         let field = "/entries/0/cold_boots/0/serial/nothing";
         refused(
             &|p| p.replacements[0].field = field.into(),
@@ -1112,6 +1189,61 @@ mod tests {
         );
         let text = public.render();
         assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(public));
+    }
+
+    #[test]
+    fn a_public_version_of_a_receipt_of_version_1_has_nothing_of_version_2() {
+        let public = public(&first(with_serial(NETWORK))).unwrap();
+        let text = public.render();
+        assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(public.clone()));
+        let refused = |edit: &dyn Fn(&mut Value), at: &str| {
+            let mut edited = public.clone();
+            edit(&mut edited.receipt);
+            match PublicReceipt::parse(edited.render().as_bytes()) {
+                Err(ReceiptError::Invalid { at: found, .. }) => assert_eq!(found, at),
+                other => panic!("{at}: {other:?}"),
+            }
+        };
+        refused(
+            &|receipt| receipt["inputs"]["board_description"]["text"] = BOARD_2.into(),
+            "/receipt/inputs/board_description/text",
+        );
+        refused(
+            &|receipt| {
+                let parameters = &mut receipt["inputs"]["instance"]["parameters"];
+                parameters["identity"]["format_version"] = 2.into();
+            },
+            "/receipt/inputs/instance/parameters/identity",
+        );
+        refused(
+            &|receipt| receipt["inputs"]["run_plan"]["text"] = PLAN_2.into(),
+            "/receipt/inputs/run_plan/text",
+        );
+        refused(
+            &|receipt| {
+                let seen = &mut receipt["entries"][0]["cold_boots"][0]["observations"];
+                seen["steps"][0]["trigger_line"] = Value::Null;
+            },
+            "/receipt/entries",
+        );
+        // Nothing else is asked of the plan: one that is no TOML is read.
+        let mut unread = public.clone();
+        unread.receipt["inputs"]["run_plan"]["text"] = "x".into();
+        let text = unread.render();
+        assert_eq!(PublicReceipt::parse(text.as_bytes()), Ok(unread));
+        let failed = serde_json::json!({
+            "at_ns": 0, "received": 0, "event": "device_error", "role": "input", "detail": "x",
+        });
+        for (at, field) in [
+            ("/start/events", "/receipt/start/events"),
+            ("/entries/0/events", "/receipt/entries"),
+        ] {
+            let add = |receipt: &mut Value| {
+                let events = receipt.pointer_mut(at).and_then(Value::as_array_mut);
+                events.unwrap().push(failed.clone());
+            };
+            refused(&add, field);
+        }
     }
 
     #[test]
@@ -1392,14 +1524,19 @@ mod tests {
         assert_eq!(verify(&leaked, &secrets), Err(vec![leak(RELAY_RULE, at)]));
     }
 
-    /// How a public version treats the string at `at`.
-    fn kind(at: &str) -> &'static str {
+    /// How a public version treats the string at `at`, when `fixed` are those
+    /// that it does not rewrite.
+    fn kind(at: &str, fixed: &BTreeSet<String>) -> &'static str {
         if WITHHELD.iter().any(|(field, _)| *field == at) {
             "withheld"
         } else if TEXTS.contains(&at) {
             "text"
         } else if is_digest(at) {
             "digest"
+        } else if is_picture(at) {
+            "picture"
+        } else if fixed.contains(at) {
+            "fixed"
         } else if at.ends_with("/serial/bytes_base64") {
             "console"
         } else if key(at) == "bytes_base64" {
@@ -1418,8 +1555,15 @@ mod tests {
     /// of it.
     #[test]
     fn every_string_of_a_receipt_has_its_kind() {
-        use crate::observe::{BootFile, FirmwareSeen, MarkerSeen, ModeSeen, ReadSeen, SegmentSeen};
-        use crate::receipt::{Check, EndReason, Event, Outcome, Refusal};
+        use crate::display::{Display, FrameSeen, Look, RegionSeen};
+        use crate::observe::{
+            BootFile, FirmwareSeen, MarkerSeen, ModeSeen, ReadSeen, SegmentSeen, TraceSeen,
+        };
+        use crate::receipt::{
+            Base64, Check, EndReason, Event, KeyAction, Outcome, Refusal, SignalSeen, Taken,
+            UsbLoad, UsbState,
+        };
+        use crate::records::{DeviceRecord, Measurement, PictureRecord, Series};
         let mut receipt = example();
         let text = |text: &str| text.to_string();
         let digest = Sha256::of(b"");
@@ -1448,6 +1592,43 @@ mod tests {
                 role: crate::instance::Role::Console,
                 detail: text("d"),
             },
+            EventKind::SetSignal {
+                signal: text("s"),
+                level: crate::board::Level::Low,
+            },
+            EventKind::CaptureReady {},
+            EventKind::DisplaySignal {
+                state: SignalSeen::Locked,
+            },
+            EventKind::DeliveryReady {},
+            EventKind::UsbLoad {
+                result: UsbLoad::Complete,
+            },
+            EventKind::Attach {
+                confirmed: true,
+                starts: Some(1),
+                injector_ns: Some(1),
+            },
+            EventKind::Detach {
+                confirmed: true,
+                starts: Some(1),
+                injector_ns: Some(1),
+            },
+            EventKind::Inject {
+                step: 0,
+                action: KeyAction::Press,
+                page: Some(7),
+                usage: Some(4),
+                taken: Taken::Yes,
+                taken_at_ns: Some(1),
+                usb: Some(UsbState::Configured),
+                injector_ns: Some(1),
+            },
+            EventKind::AwaitRegion { step: 0 },
+            EventKind::LogRequest {
+                after_step: 0,
+                bytes_base64: Base64(b"x".to_vec()),
+            },
         ];
         let events: Vec<Event> = kinds
             .into_iter()
@@ -1472,6 +1653,27 @@ mod tests {
                 sha256: digest.clone(),
             }],
         }];
+        // The tables of a bench with every device, and of a plan with a
+        // picture.
+        let instance = Instance::parse(INSTANCE_2).unwrap();
+        let parameters = &mut receipt.inputs.instance.parameters;
+        let newer = instance.parameters().clone();
+        parameters.identity = newer.identity;
+        parameters.board_state = newer.board_state;
+        parameters.meters = newer.meters;
+        (parameters.capture, parameters.input) = (newer.capture, newer.input);
+        let devices = instance.devices();
+        receipt.bench.inventory_sha256 = devices.inventory_sha256.clone();
+        receipt.bench.devices = DeviceRecord::list(devices, |key| instance.bound_by(key));
+        let plan = crate::plan::RunPlan::parse(PLAN_2).unwrap();
+        receipt.inputs.pictures = vec![PictureRecord::new(&plan.pictures[0], vec![0])];
+        receipt.series = Some(Series {
+            id: text("s"),
+            index: 1,
+            count: None,
+            previous_sha256: Some(digest.clone()),
+            unrecorded: 0,
+        });
         let entry = &mut receipt.entries[0];
         (entry.reference, entry.payload.pin) = (Some(text("r")), Some(text("p")));
         entry.events = events.clone();
@@ -1479,7 +1681,54 @@ mod tests {
         let cold_boot = &mut entry.cold_boots[0];
         cold_boot.events = events;
         cold_boot.checks.push(check);
+        let frame = FrameSeen {
+            sequence: 1,
+            at_ns: 0,
+        };
+        cold_boot.display = Some(Display {
+            frames: 1,
+            lost: 0,
+            looks: vec![Look {
+                step: 0,
+                baseline: false,
+                first: frame,
+                last: frame,
+                frames: 1,
+                sha256: digest.clone(),
+                brightness: Some(crate::region::Brightness(vec![0])),
+                outliers: Some(0),
+                pixels_base64: Some(Base64(vec![0])),
+            }],
+        });
+        cold_boot.measurements = vec![Measurement {
+            meter: text("m"),
+            from_ns: None,
+            to_ns: None,
+            samples: 0,
+            lost: 0,
+            saturated: 0,
+            failure: Some(text("f")),
+            voltage: None,
+            current: None,
+            energy_micro: None,
+            file: Some(text("f")),
+            file_sha256: Some(digest.clone()),
+        }];
         let seen = &mut cold_boot.observations;
+        seen.steps[0].trace = Some(TraceSeen {
+            line: 0,
+            value: text("7"),
+        });
+        seen.steps[0].region = Some(RegionSeen {
+            method: crate::steps::Method::Pattern,
+            key_step: None,
+            expected: text("01"),
+            found: Some(text("01")),
+            outliers: None,
+            before: None,
+            matched: None,
+            latency: None,
+        });
         seen.markers.push(MarkerSeen {
             name: text("m"),
             line: 0,
@@ -1520,20 +1769,25 @@ mod tests {
         };
         seen.segments.push(segment);
         let mut found = BTreeMap::new();
-        walk(
-            &mut serde_json::to_value(&receipt).unwrap(),
-            "",
-            &mut |at, _| {
-                let steps = at.split('/').map(|step| {
-                    if step.parse::<usize>().is_ok() {
-                        "*"
-                    } else {
-                        step
-                    }
-                });
-                found.insert(steps.collect::<Vec<_>>().join("/"), kind(at));
-            },
-        );
+        let mut value = serde_json::to_value(&receipt).unwrap();
+        let fixed = fixed(&value);
+        walk(&mut value, "", &mut |at, _| {
+            let steps = at.split('/').map(|step| {
+                if step.parse::<usize>().is_ok() {
+                    "*"
+                } else {
+                    step
+                }
+            });
+            let steps = steps.collect::<Vec<_>>().join("/");
+            // Of the identity record, the value of one part alone is fixed.
+            let kind = kind(at, &fixed);
+            if kind != "fixed" || !steps.ends_with("/value") {
+                found.insert(steps, kind);
+            }
+        });
+        let values = fixed.iter().filter(|at| at.ends_with("/value"));
+        assert_eq!(values.count(), 1);
         let events = |at: &str| {
             [
                 ("event", "plain"),
@@ -1545,6 +1799,13 @@ mod tests {
                 ("generation", "plain"),
                 ("role", "plain"),
                 ("detail", "plain"),
+                ("signal", "plain"),
+                ("level", "plain"),
+                ("state", "plain"),
+                ("result", "plain"),
+                ("action", "plain"),
+                ("taken", "plain"),
+                ("usb", "plain"),
             ]
             .map(|(key, kind)| (format!("{at}/events/*/{key}"), kind))
         };
@@ -1561,6 +1822,17 @@ mod tests {
             ("/evidence/reasons/*/detail", "plain"),
             ("/bench/hardware_revision/kind", "plain"),
             ("/bench/hardware_revision/value", "digest"),
+            ("/bench/capabilities/names/*", "plain"),
+            ("/bench/inventory_sha256", "digest"),
+            ("/bench/devices/*/role", "plain"),
+            ("/bench/devices/*/name", "plain"),
+            ("/bench/devices/*/kind", "plain"),
+            ("/bench/devices/*/model", "plain"),
+            ("/bench/devices/*/firmware/version", "plain"),
+            ("/bench/devices/*/firmware/sha256", "digest"),
+            ("/bench/devices/*/bound_by", "plain"),
+            ("/series/id", "plain"),
+            ("/series/previous_sha256", "digest"),
             ("/inputs/run_plan/sha256", "digest"),
             ("/inputs/run_plan/text", "text"),
             ("/inputs/board_description/id", "plain"),
@@ -1601,6 +1873,32 @@ mod tests {
                 "/inputs/instance/parameters/pins/*/files/*/sha256",
                 "digest",
             ),
+            ("/inputs/instance/parameters/board_state/*/signal", "plain"),
+            ("/inputs/instance/parameters/board_state/*/set_by", "plain"),
+            ("/inputs/instance/parameters/board_state/*/stated", "plain"),
+            ("/inputs/instance/parameters/meters/*/name", "plain"),
+            ("/inputs/instance/parameters/meters/*/device", "plain"),
+            ("/inputs/instance/parameters/meters/*/at", "plain"),
+            (
+                "/inputs/instance/parameters/meters/*/check_record_sha256",
+                "digest",
+            ),
+            ("/inputs/instance/parameters/capture/format", "plain"),
+            (
+                "/inputs/instance/parameters/capture/lossless_record_sha256",
+                "digest",
+            ),
+            (
+                "/inputs/instance/parameters/capture/latency_record_sha256",
+                "digest",
+            ),
+            (
+                "/inputs/instance/parameters/capture/no_signal/*/sha256",
+                "digest",
+            ),
+            ("/inputs/pictures/*/name", "plain"),
+            ("/inputs/pictures/*/sha256", "digest"),
+            ("/inputs/pictures/*/pixels_base64", "picture"),
             ("/reference", "plain"),
             ("/refusal/rule", "plain"),
             ("/refusal/subject", "plain"),
@@ -1614,7 +1912,24 @@ mod tests {
             ("/entries/*/payload/files/*/staged_sha256", "digest"),
             ("/entries/*/payload/files/*/served_sha256", "digest"),
             ("/entries/*/verdict", "plain"),
+            ("/entries/*/cold_boots/*/boot_method", "plain"),
             ("/entries/*/cold_boots/*/serial/bytes_base64", "console"),
+            ("/entries/*/cold_boots/*/display/looks/*/sha256", "digest"),
+            (
+                "/entries/*/cold_boots/*/display/looks/*/brightness",
+                "plain",
+            ),
+            (
+                "/entries/*/cold_boots/*/display/looks/*/pixels_base64",
+                "plain",
+            ),
+            ("/entries/*/cold_boots/*/measurements/*/meter", "plain"),
+            ("/entries/*/cold_boots/*/measurements/*/failure", "plain"),
+            ("/entries/*/cold_boots/*/measurements/*/file", "plain"),
+            (
+                "/entries/*/cold_boots/*/measurements/*/file_sha256",
+                "digest",
+            ),
             ("/entries/*/cold_boots/*/verdict", "plain"),
             ("/verdict", "plain"),
         ]
@@ -1640,6 +1955,10 @@ mod tests {
             ("values/*/values/*", "plain"),
             ("segments/*/name", "plain"),
             ("segments/*/sha256", "digest"),
+            ("steps/*/trace/value", "plain"),
+            ("steps/*/region/method", "plain"),
+            ("steps/*/region/expected", "fixed"),
+            ("steps/*/region/found", "plain"),
         ] {
             expected.insert(format!("{cold_boot}/observations/{at}"), kind);
         }

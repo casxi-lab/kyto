@@ -3,7 +3,9 @@
 //! verdicts are made by the rules of `kyto_bench_core` from the records
 //! alone, with the calls that re-derive them from the receipt.
 
+use kyto_bench_core::capability;
 use kyto_bench_core::digest::Sha256;
+use kyto_bench_core::document::Version;
 use kyto_bench_core::evidence;
 use kyto_bench_core::instance::PinnedFile;
 use kyto_bench_core::plan::Entry;
@@ -11,6 +13,7 @@ use kyto_bench_core::receipt::{
     self, Base64, BoardText, ColdBootRecord, EntryRecord, HardwareRevision, InstanceRecord,
     PayloadFile, PayloadRecord, Receipt, Refusal, RevisionKind, Serial, Start, Text, Tool, Verdict,
 };
+use kyto_bench_core::records::{Capabilities, DeviceRecord};
 use kyto_bench_core::verdict::{self, ColdBoot};
 
 use crate::inputs::Inputs;
@@ -40,7 +43,14 @@ pub fn start(inputs: &Inputs, nonce: String, tool: ToolRevision) -> Receipt {
                 value: instance.hardware_revision().clone(),
             },
             simulated,
+            capabilities: Capabilities {
+                version: capability::VERSION,
+                names: capability::of_bench(board, instance),
+            },
+            inventory_sha256: instance.devices().inventory_sha256.clone(),
+            devices: DeviceRecord::list(instance.devices(), |key| instance.bound_by(key)),
         },
+        series: None,
         inputs: receipt::Inputs {
             run_plan: Text {
                 sha256: inputs.plan_sha256.clone(),
@@ -52,9 +62,12 @@ pub fn start(inputs: &Inputs, nonce: String, tool: ToolRevision) -> Receipt {
                 text: board_text,
             },
             instance: InstanceRecord {
+                format_version: instance.version().number(),
                 sha256: inputs.instance_sha256.clone(),
                 parameters: instance.parameters().clone(),
             },
+            // `Inputs::read` refuses a plan with pictures.
+            pictures: Vec::new(),
         },
         reference: plan.reference.clone(),
         refusal: None,
@@ -103,36 +116,45 @@ pub fn refused(mut receipt: Receipt, refusal: Refusal) -> Receipt {
 }
 
 /// The record of cold boot `number` of `entry` from what `capture`
-/// recorded, the supply having been confirmed off before it at `off_at`.
+/// recorded, the supply having been confirmed off before it at `off_at` and
+/// the signal of the display `locked_before` in the run or not.
 pub fn cold_boot(
     inputs: &Inputs,
     entry: &Entry,
     number: usize,
     capture: Capture<'_>,
     off_at: u64,
+    locked_before: bool,
 ) -> ColdBootRecord {
     let (events, bytes, index) = (capture.events, capture.bytes, capture.index);
     let judged = verdict::judge(&ColdBoot {
+        version: Version::V2,
         board: &inputs.board,
         entry,
         parameters: inputs.instance.parameters(),
         payload: inputs.payload(entry),
+        pictures: &inputs.plan.pictures,
         transcript: &bytes,
         index: &index,
         events: &events,
+        display: None,
         off_at: Some(off_at),
+        locked_before,
     });
     // A capture keeps chunks of at least one byte, in order of time.
     let (observations, checks) = judged.expect("the index of a capture describes its bytes");
     let length = bytes.len() as u64;
     ColdBootRecord {
         index: number,
+        boot_method: entry.boot_method.clone(),
         events,
         serial: Serial {
             length,
             bytes_base64: Base64(bytes),
             index,
         },
+        display: None,
+        measurements: Vec::new(),
         observations,
         verdict: verdict::cold_boot(&checks),
         checks,

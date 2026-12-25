@@ -65,19 +65,19 @@ messages on standard error start with `kyto-bench: `.
 ### Commands without a run
 
 `kyto-bench power-off --instance <file>` opens the bench of an instance
-configuration, sends one power off, without a retry, and takes readings
-until they confirm it, as a run confirms a power off, or `off_timeout_ms`
-has passed. On a bench with an [injector](#instance-configurations-of-version-2)
-it tells the injector to disconnect its keyboard first, as a run does before
-every power off, and sends the power off whatever the injector says. It writes no receipt and does not stop for an interrupt. It
-takes no lock, so that it works while a run holds the bench; on a bench of
-real devices it first says when a run or a publication holds the
-[TFTP directory](#local-settings) of the bench, since that run's receipt
-does not show this power off and is no evidence. Such a run or
-publication also holds the meter's USB bridge, exclusively on macOS, the
+configuration, sends one power off, without a retry, and takes readings until
+they confirm it, as a run confirms a power off, or `off_timeout_ms` has passed.
+On a bench with an [injector](#instance-configurations-of-version-2) it tells
+the injector to disconnect its keyboard first, as a run does before every power
+off, and sends the power off whatever the injector says. It writes no receipt
+and does not stop for an interrupt. It takes no lock, so that it works while a
+run holds the bench; on a bench of real devices it first says when a run or a
+publication holds the [TFTP directory](#local-settings) of the bench, since
+that run's receipt does not show this power off and is no evidence. Such a run
+or publication also holds the meter's USB bridge, exclusively on macOS, the
 host of a bench, so `power-off` then still sends its power off but cannot
-confirm it and exits with 3; run `power-off` again once that run has ended
-to confirm the supply off. Its exit status:
+confirm it and exits with 3; run `power-off` again once that run has ended to
+confirm the supply off. Its exit status:
 
 | Status | Result |
 | --- | --- |
@@ -129,10 +129,10 @@ reads these two keys first, so a document of another format or version is
 refused with its format and version named. This version of the tool reads
 versions 1 and 2 of every document and writes receipts and their public
 versions in version 2; the sections before [version 2](#version-2) describe
-version 1. A document is checked against exactly the version it declares.
-Until a bench keeps the first record of a run made with a version of a format, that
-version may still change; from then on, any change to the format gives it a
-new version.
+version 1. A document is checked against exactly the version it declares. Until
+a bench keeps the first record of a run made with a version of a format, that
+version may still change; from then on, any change to the format gives it a new
+version.
 
 A run reads the run plan and the instance configuration once, into memory,
 and each source file of a payload once for each entry whose payload lists
@@ -2596,18 +2596,17 @@ whatever happened while the run waited for its report to be taken. The
 the word that the board took the report came within `taken_within_ms`; `"no"`,
 when none had come by then; or `"unknown"`, only when the injector failed
 before it said, could not tell whether the board took it, or said what cannot
-be so, such as that the board took it before it was sent or while the
-keyboard was not connected. A `device_error` of the role `input` then
-follows, whose `detail` says why.
-`taken_at_ns` is when that word reached the host, else `null`. `usb` is how
-far the board had got with the keyboard by then: `"detached"`, the injector
-had not connected it; `"attached"`, it had, and the board did nothing;
-`"reset"`, the board reset it; `"configured"`, the board recognized it; or
-`null` when that is not known. When the injector cannot tell because the board
-reset the bus meanwhile, `usb` is `"reset"` or the later state that the board
-has got to since, never `null`, and the `detail` of the `device_error` says
-that a bus reset came: a board that recognized the keyboard again does not
-show it in `usb`. `injector_ns` is the time of the taking on the
+be so, such as that the board took it before it was sent or while the keyboard
+was not connected. A `device_error` of the role `input` then follows, whose
+`detail` says why. `taken_at_ns` is when that word reached the host, else
+`null`. `usb` is how far the board had got with the keyboard by then:
+`"detached"`, the injector had not connected it; `"attached"`, it had, and the
+board did nothing; `"reset"`, the board reset it; `"configured"`, the board
+recognized it; or `null` when that is not known. When the injector cannot tell
+because the board reset the bus meanwhile, `usb` is `"reset"` or the later
+state that the board has got to since, never `null`, and the `detail` of the
+`device_error` says that a bus reset came: a board that recognized the keyboard
+again does not show it in `usb`. `injector_ns` is the time of the taking on the
 injector's own clock, or `null`. An injector that can never tell whether a
 report was taken does not serve the role `input`.
 

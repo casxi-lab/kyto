@@ -11,9 +11,9 @@ paragraph to what was seen.
 The reference environment is one fixed Raspberry Pi OS image with fixed
 packages and settings. Measurements of a Raspberry Pi 5 and of a Raspberry Pi
 Compute Module 5 (CM5) that need a running Linux use it, so that two boards, or
-one board on two days, are measured under the same software. A measurement
-record names the version of the environment, which is `version` in
-[`manifest.toml`](manifest.toml).
+one board on two days, are measured under the same software. The
+[record of a measurement](../../docs/measurement.md) names the version of the
+environment, which is `version` in [`manifest.toml`](manifest.toml).
 
 A result from it is a reference and nothing more. It says nothing about krepi,
 which measures its own behaviour on its own system; a Raspberry Pi 5 does not
@@ -155,6 +155,10 @@ terminal window knows none of them.
    diskutil list external physical
    ```
 
+   If it is not in the list, stop. A card in a slot of the Mac itself counts as
+   an internal disk: run `diskutil list physical` before and after plugging it
+   in, and take the disk that is new.
+
    **The next commands erase the disk that `disk` names.** Compare the size and
    the names of the volumes. Then set both variables: put the number of the disk
    in place of `N`, and `pi5` or `cm5` in place of `NAME`.
@@ -258,6 +262,16 @@ terminal window knows none of them.
    If it was cut off, run it again. If it says that something is wrong, make the
    disk anew. Keep the files that it writes in
    `/var/log/reference-environment/` with the raw files of the measurement.
+
+   The record of the bootloader belongs to the board on which `install.sh` ran.
+   When the disk later starts another board, do not run `install.sh` again: it
+   would take the other bootloader for a changed one. Keep what these two
+   commands show on that board instead:
+
+   ```sh
+   vcgencmd bootloader_version
+   vcgencmd bootloader_config
+   ```
 
 The disk names no network. The wired port then probably takes an address by
 DHCP, and the radio stays unconfigured, which also keeps it out of a

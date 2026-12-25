@@ -62,7 +62,8 @@
   material, the method, the values measured and the result. Keep nominal and
   measured values apart, and record electrical results, design rule checks,
   power-flow results, dimension checks, interference checks, print checks,
-  fit tests and bench checks separately; one never stands for another.
+  fit tests and bench checks separately; one never stands for another. A
+  measurement by hand follows [the page on measurements](docs/measurement.md).
 - Never report a physical result that was not observed. A record of a step
   done by hand, such as unpacking a sample, wiring a prototype, taking a
   measurement, building a paper mockup, printing a part or fitting parts

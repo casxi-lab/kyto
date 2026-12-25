@@ -138,7 +138,7 @@ terminal window knows none of them.
    If a package is missing, run the block again.
 
 3. **Unpack the image.** Another disk is made from the same files and begins
-   with step 4.
+   with step 4; in a new terminal window, set `store` as in step 1 first.
 
    ```sh
    compression_tool -decode -a lzma \
@@ -295,9 +295,10 @@ records of `install.sh`.
 
 ### Changing the configuration of a CM5's disk
 
-Shut the board down, plug the disk into the Mac, and look for its name with
-`diskutil list external physical`. Set it, with the number in place of `N`, and
-find the boot partition, which must show a directory that begins with `bootfs`:
+Shut the board down and plug the disk into the Mac. In the root of the
+repository, look for its name with `diskutil list external physical`. Set it,
+with the number in place of `N`, and find the boot partition. The name of the
+directory begins with `bootfs`; if the line is empty, mount it as in step 6.
 
 ```sh
 disk=diskN

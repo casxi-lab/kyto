@@ -289,7 +289,7 @@ fn only_an_accepted_command_of_the_session_is_a_sign_of_life() {
     // So are they before the keyboard is connected, and so is `attach`.
     let mut bench = Bench::new();
     bench.now = OFF_US;
-    for command in [OPEN, BEAT, OPEN] {
+    for command in [OPEN, OPEN, BEAT] {
         assert_eq!(bench.command(1, command), None);
         bench.now += LAPSE_US - 1;
     }

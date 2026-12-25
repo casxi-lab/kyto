@@ -3,91 +3,116 @@
 //! expects, and the verdicts of cold boots, entries and runs. A run and a
 //! reader of its receipt call the same functions on the same records.
 
-use crate::board::Board;
+use std::collections::BTreeSet;
+
+use crate::board::{Board, BootMethod, DeliveryMethod};
+use crate::display::{Display, Shown};
+use crate::document::Version;
 use crate::instance::{Parameters, PinnedFile};
 use crate::lines::{self, IndexError, Line};
 use crate::names::PayloadName;
 use crate::observe::{
-    ColdBootInputs, FirmwareSeen, MarkerSeen, Observations, ReadSeen, Sent, observe,
+    self, ColdBootInputs, FirmwareSeen, MarkerSeen, Observations, ReadSeen, StepSeen,
 };
-use crate::plan::{BOARD_MARKER, End, Entry};
-use crate::power::{self, nanos};
+use crate::plan::{BOARD_MARKER, End, Entry, Picture};
+use crate::power::{self, Needs, nanos};
+use crate::progress::{released_early, taken_in_time};
 use crate::receipt::{
-    Check, Command, EndReason, EntryRecord, Event, EventKind, Outcome, PayloadFile, Receipt,
-    Verdict,
+    Check, Command, EndReason, EntryRecord, Event, EventKind, KeyAction, Outcome, PayloadFile,
+    Receipt, Taken, Unmet, UsbLoad, UsbState, Verdict,
 };
+use crate::records::SystemLogSeen;
+use crate::steps::{Action, InjectStep, SendStep, Step};
 
 /// What the rules of a cold boot read: its context and its record.
 #[derive(Clone, Copy, Debug)]
 pub struct ColdBoot<'a> {
+    /// The version of the receipt that holds the record.
+    pub version: Version,
     pub board: &'a Board,
     pub entry: &'a Entry,
     pub parameters: &'a Parameters,
     pub payload: &'a [PinnedFile],
+    /// The pictures of the plan.
+    pub pictures: &'a [Picture],
     /// The bytes received, and the `[offset, at_ns]` of each chunk.
     pub transcript: &'a [u8],
     pub index: &'a [[u64; 2]],
-    /// The events of the cold boot.
+    /// The events of the cold boot, and what its display showed.
     pub events: &'a [Event],
+    pub display: Option<&'a Display>,
     /// When the supply was last confirmed off before the cold boot.
     pub off_at: Option<u64>,
-}
-
-/// The sends among `events`, as [`observe`] reads them.
-pub fn sends(events: &[Event]) -> Vec<Sent> {
-    let sent = |(event, record): (usize, &Event)| match record.event {
-        EventKind::Send { step, .. } => {
-            let (at_ns, received) = (record.at_ns, record.received);
-            Some(Sent {
-                step,
-                event,
-                at_ns,
-                received,
-            })
-        }
-        _ => None,
-    };
-    events.iter().enumerate().filter_map(sent).collect()
+    /// Whether the signal of the display was locked in an earlier cold boot
+    /// of the run.
+    pub locked_before: bool,
 }
 
 /// What a cold boot showed and its checks, in this order: those of
-/// [`power::cold_boot_checks`]; `boot.network`, `boot.fallback`, `boot.end`
-/// and `console.byte_limit`; `marker.count`, `marker.order`,
-/// `marker.forbidden` and `marker.before_first_send` for each of their
-/// items in the entry; `step.response` for each step, or
-/// `step.declared_none`; `firmware.version` and `segment.digest` for each
-/// of their items; `tftp.server`, `tftp.prefix`, `tftp.unplanned_file` and
-/// `identity.disagree`. Each but the first ones is a failure when it does
-/// not pass. Fails when the index does not describe the transcript.
+/// [`power::cold_boot_checks`]; on a bench with an injector, `input.link`
+/// ([`power::input_checks`]); for an entry that looks at regions,
+/// `display.no_signal`; for a payload handed over USB, `boot.usb_load`;
+/// `boot.network`, `boot.fallback`, `boot.end` and `console.byte_limit`; for
+/// an entry that looks at regions, `display.look_limit`; `marker.count`,
+/// `marker.order`, `marker.forbidden` and `marker.before_first_send` for each
+/// of their items in the entry; `step.response`, `step.taken` or
+/// `step.region` and `step.latency` for each step, or `step.declared_none`;
+/// `system_log.incomplete` for an entry that asks for that record;
+/// `firmware.version` and `segment.digest` for each of their items;
+/// `tftp.server`, `tftp.prefix`, `tftp.unplanned_file` and
+/// `identity.disagree`. Those before `boot.usb_load` are faults when they do
+/// not pass and the others failures, but for `display.no_signal`,
+/// `boot.usb_load`, `step.taken`, `step.region` and `step.latency`, which can
+/// be either. Fails when the index does not describe the transcript.
 pub fn judge(c: &ColdBoot<'_>) -> Result<(Observations, Vec<Check>), IndexError> {
     let (board, entry, events) = (c.board, c.entry, c.events);
-    let sent = sends(events);
-    let (tftp, payload, transcript, index) = (&c.parameters.tftp, c.payload, c.transcript, c.index);
     let inputs = ColdBootInputs {
+        version: c.version,
         board,
         entry,
-        tftp,
-        payload,
-        transcript,
-        index,
-        sends: &sent,
+        parameters: c.parameters,
+        payload: c.payload,
+        pictures: c.pictures,
+        transcript: c.transcript,
+        index: c.index,
+        events,
+        display: c.display,
     };
-    let seen = observe(&inputs)?;
-    let lines = lines::split(lines::chunks(transcript, index)?);
-    let confirmation = &c.parameters.confirmation;
-    let checks = power::cold_boot_checks(board, confirmation, events, index, c.off_at);
+    let (seen, early) = observe::judged(&inputs)?;
+    let lines = lines::split(lines::chunks(c.transcript, c.index)?);
+    let (confirmation, needs) = (
+        &c.parameters.confirmation,
+        Needs::of(board, entry, c.parameters),
+    );
+    let checks = power::cold_boot_checks(board, confirmation, events, c.index, c.off_at, &needs);
     let mut judging = Judging {
         c,
+        shown: inputs.shown(),
         seen: &seen,
+        early: &early,
         lines: &lines,
-        sent: &sent,
         checks,
     };
-    judging.boot_mode();
+    if c.parameters.input.is_some() {
+        let injects = entry.steps().iter().any(|step| step.inject().is_some());
+        judging.checks.extend(power::input_checks(events, injects));
+    }
+    if needs.capture {
+        let unmet = judging.shown.no_signal(c.locked_before);
+        judging.either("display.no_signal", "capture", unmet);
+    }
+    if let Some(method) = board.boot_method(&entry.boot_method) {
+        judging.usb_load(method);
+        judging.boot_mode(method);
+    }
     judging.boot_end();
     judging.capture_limit();
+    if needs.capture {
+        judging.look_limit();
+    }
     judging.markers();
     judging.steps();
+    judging.system_log();
     judging.firmware();
     judging.segments();
     judging.transfers();
@@ -96,12 +121,14 @@ pub fn judge(c: &ColdBoot<'_>) -> Result<(Observations, Vec<Check>), IndexError>
     Ok((seen, checks))
 }
 
-/// A cold boot, what it showed, its lines and sends, and its checks so far.
+/// A cold boot, what it showed, its lines, and its checks so far.
 struct Judging<'a> {
     c: &'a ColdBoot<'a>,
+    shown: Shown<'a>,
     seen: &'a Observations,
+    /// The steps that started before they could.
+    early: &'a BTreeSet<usize>,
     lines: &'a [Line],
-    sent: &'a [Sent],
     checks: Vec<Check>,
 }
 
@@ -112,13 +139,22 @@ fn line_at(at: u64) -> Option<String> {
 impl Judging<'_> {
     /// Adds the check of `rule` on `subject`, failed when there is a `failure`.
     fn fail(&mut self, rule: &str, subject: &str, failure: Option<String>) {
-        self.checks
-            .push(Check::new(rule, subject, Outcome::Fail, failure));
+        let check = Check::new(rule, subject, Outcome::Fail, failure);
+        self.checks.push(check);
+    }
+
+    /// The step and the bytes received before it of the first send.
+    fn first_send(&self) -> Option<(usize, u64)> {
+        self.c.events.iter().find_map(|event| match event.event {
+            EventKind::Send { step, .. } => Some((step, event.received)),
+            _ => None,
+        })
     }
 
     /// The position among the lines of the line that starts at `offset`.
     fn line(&self, offset: u64) -> Option<usize> {
-        self.lines.iter().position(|line| line.offset == offset)
+        let found = self.lines.binary_search_by_key(&offset, |line| line.offset);
+        found.ok()
     }
 
     /// When the capture of the cold boot ended, and why.
@@ -129,17 +165,53 @@ impl Judging<'_> {
         })
     }
 
-    /// `boot.network` and `boot.fallback` (VERD-R05).
-    fn boot_mode(&mut self) {
-        let board = self.c.board;
-        let (network, modes) = (&board.boot_mode.network, &self.seen.boot_modes);
-        let marker = format!("{BOARD_MARKER}{}", board.boot_mode.network_marker);
-        let none = !modes.iter().any(|seen| &seen.mode == network);
-        let failure = none.then(|| "no network boot mode line".into());
-        self.fail("boot.network", &marker, failure);
-        let other = modes.last().filter(|last| &last.mode != network);
-        let failure = other.and_then(|last| line_at(last.line));
-        self.fail("boot.fallback", &marker, failure);
+    /// Adds the check of `rule` on `subject`, which is a failure or a fault
+    /// as `unmet` says when there is one.
+    fn either(&mut self, rule: &str, subject: &str, unmet: Option<Unmet>) {
+        let (result, detail) = unmet.map(|unmet| (unmet.result, unmet.detail)).unzip();
+        let result = result.unwrap_or(Outcome::Fail);
+        self.checks.push(Check::new(rule, subject, result, detail));
+    }
+
+    /// `boot.usb_load`, for a payload that the bench hands over USB.
+    fn usb_load(&mut self, method: &BootMethod) {
+        if method.delivery != DeliveryMethod::Usb {
+            return;
+        }
+        let result = self.c.events.iter().find_map(|event| match event.event {
+            EventKind::UsbLoad { result } => Some(result),
+            _ => None,
+        });
+        let unmet = match result {
+            Some(UsbLoad::NoBoard) => Some(Unmet::faulted("no board waited for the payload")),
+            Some(_) => None,
+            None => Some(Unmet::failed("the payload was not handed over")),
+        };
+        self.either("boot.usb_load", "usb_loader", unmet);
+    }
+
+    /// `boot.network` and `boot.fallback` (VERD-R05), for the way in which
+    /// the entry boots: by its boot mode lines or, when the firmware prints
+    /// none for it, by the line of its marker.
+    fn boot_mode(&mut self, method: &BootMethod) {
+        let (markers, modes) = (&self.seen.markers, &self.seen.boot_modes);
+        let marker = format!("{BOARD_MARKER}{}", method.marker);
+        let (none, other) = match &method.mode {
+            Some(mode) => {
+                let none = !modes.iter().any(|seen| &seen.mode == mode);
+                let failure = none.then(|| format!("no {} boot mode line", method.name));
+                (failure, modes.last().filter(|last| &last.mode != mode))
+            }
+            None => {
+                let first = markers.iter().find(|seen| seen.name == marker);
+                let after = |line: u64| first.is_some_and(|first| line > first.line);
+                let failure = first.is_none().then(|| "no line of its marker".into());
+                (failure, modes.iter().find(|mode| after(mode.line)))
+            }
+        };
+        let other = other.and_then(|other| line_at(other.line));
+        self.fail("boot.network", &marker, none);
+        self.fail("boot.fallback", &marker, other);
     }
 
     /// `boot.end` (VERD-R06).
@@ -173,6 +245,15 @@ impl Judging<'_> {
         self.fail("console.byte_limit", "console", failure);
     }
 
+    /// `display.look_limit`, for an entry that looks at regions.
+    fn look_limit(&mut self) {
+        let limit = self
+            .end()
+            .is_some_and(|(_, reason)| reason == EndReason::LookLimit);
+        let failure = limit.then(|| "what the steps looked at reached its limit".into());
+        self.fail("display.look_limit", "capture", failure);
+    }
+
     /// `marker.count`, `marker.order`, `marker.forbidden` and
     /// `marker.before_first_send` (VERD-R08).
     fn markers(&mut self) {
@@ -202,7 +283,7 @@ impl Judging<'_> {
             let failure = hit.and_then(|line| line_at(line.offset));
             self.fail("marker.forbidden", &number.to_string(), failure);
         }
-        let first_send = self.sent.first().map(|send| send.received);
+        let first_send = self.first_send().map(|(_, received)| received);
         let length = self.c.transcript.len() as u64;
         let end_of = |at: usize| lines.get(at + 1).map_or(length, |next| next.offset);
         for name in &entry.before_first_send {
@@ -213,29 +294,116 @@ impl Judging<'_> {
         }
     }
 
-    /// `step.declared_none`, or `step.response` for each step (VERD-R09).
+    /// `step.declared_none`, or what became of each step: `step.response`
+    /// (VERD-R09), `step.taken`, or `step.region` and `step.latency`.
     fn steps(&mut self) {
-        let (entry, events, lines, sent) = (self.c.entry, self.c.events, self.lines, self.sent);
+        let (entry, shown) = (self.c.entry, self.shown);
         if entry.steps.is_none() {
-            let failure = sent.first().map(|send| format!("step {}", send.step));
+            let failure = self.first_send().map(|(step, _)| format!("step {step}"));
             self.fail("step.declared_none", "sends", failure);
         }
         for (number, step) in entry.steps().iter().enumerate() {
-            let Some(send) = step.send() else { continue };
-            let seen = self.seen.steps.get(number);
-            let sent = seen.and_then(|seen| Some(events[seen.send_event?].at_ns));
-            let answered = seen.and_then(|seen| Some(lines[self.line(seen.response_line?)?].at_ns));
-            let failure = match (seen, sent, answered) {
-                (None, _, _) => {
-                    let after = step.after.as_deref().unwrap_or("the step before");
-                    Some(format!("{after} did not arm it"))
+            let subject = number.to_string();
+            let early = self.early.contains(&number);
+            let early = || early.then(|| Unmet::failed("it started before it could"));
+            let seen = self.seen.steps.iter().find(|seen| seen.step == number);
+            match &step.action {
+                Action::Send(send) => {
+                    let failure = self.unanswered(step, send, seen);
+                    self.fail("step.response", &subject, failure);
                 }
-                (_, None, _) => Some("not sent".into()),
-                (_, Some(at), Some(by)) if by <= at.saturating_add(nanos(send.timeout_ms)) => None,
-                _ => Some("no response in time".into()),
-            };
-            self.fail("step.response", &number.to_string(), failure);
+                Action::Inject(inject) => {
+                    let unmet = self.untaken(inject, seen).or_else(early);
+                    self.either("step.taken", &subject, unmet);
+                }
+                Action::ExpectRegion(expect) => {
+                    let unmet = early().or_else(|| shown.region_failure(number));
+                    self.either("step.region", &subject, unmet);
+                    if expect.max_latency_ns.is_some() {
+                        self.either("step.latency", &subject, shown.latency_failure(number));
+                    }
+                }
+            }
         }
+    }
+
+    /// Why the `send` of `step` had no response in time, or `None` when it
+    /// had one.
+    fn unanswered(&self, step: &Step, send: &SendStep, seen: Option<&StepSeen>) -> Option<String> {
+        let sent = seen.and_then(|seen| Some(self.c.events[seen.send_event?].at_ns));
+        let answered = seen.and_then(|seen| self.line(seen.response_line?));
+        let answered = answered.map(|line| self.lines[line].at_ns);
+        match (seen, sent, answered) {
+            (None, _, _) => {
+                let after = step.after.as_deref().unwrap_or("the step before");
+                Some(format!("{after} did not arm it"))
+            }
+            (_, None, _) => Some("not sent".into()),
+            (_, Some(at), Some(by)) if by <= at.saturating_add(nanos(send.timeout_ms)) => None,
+            _ => Some("no response in time".into()),
+        }
+    }
+
+    /// Why `inject` did not do all of its part, or `None` when the board took
+    /// every report of it in time, the release of a hold no earlier than it
+    /// was due. It is a fault of the bench when nothing tells whether the board
+    /// took one or the keyboard was not connected.
+    fn untaken(&self, inject: &InjectStep, seen: Option<&StepSeen>) -> Option<Unmet> {
+        let Some(seen) = seen else {
+            return Some(Unmet::failed("it did not start"));
+        };
+        let reports = seen.inject_events.iter();
+        let reports: Vec<_> = reports.map(|index| &self.c.events[*index]).collect();
+        let any = |is: fn(&Taken, &Option<UsbState>) -> bool| {
+            let mut reports = reports.iter();
+            reports.any(|report| match &report.event {
+                EventKind::Inject { taken, usb, .. } => is(taken, usb),
+                _ => false,
+            })
+        };
+        if any(|taken, _| *taken == Taken::Unknown) {
+            return Some(Unmet::faulted("nothing tells whether the board took it"));
+        }
+        if any(|_, usb| *usb == Some(UsbState::Detached)) {
+            return Some(Unmet::faulted("the keyboard was not connected"));
+        }
+        let taken = |report: &&Event| taken_in_time(report, inject).is_some();
+        if !reports.iter().all(taken) {
+            return Some(Unmet::failed("the board did not take a report in time"));
+        }
+        if reports.len() < inject.reports() {
+            return Some(Unmet::failed("a report was not sent"));
+        }
+        released_early(&reports, inject)
+            .then(|| Unmet::failed("the key was released before its hold_ms had passed"))
+    }
+
+    /// `system_log.incomplete`, for an entry that asks for the record that
+    /// the system under test keeps of itself.
+    fn system_log(&mut self) {
+        let (Some(log), Some(copies)) = (&self.c.entry.system_log, &self.seen.system_logs) else {
+            return;
+        };
+        let events = self.c.events;
+        let whole = |copy: &SystemLogSeen| {
+            let until = events[copy.request_event]
+                .at_ns
+                .saturating_add(nanos(log.timeout_ms));
+            let last = copy.to_line.and_then(|line| self.line(line));
+            last.is_some_and(|line| self.lines[line].at_ns <= until)
+        };
+        let short = copies.iter().position(|copy| !whole(copy));
+        let asked = copies.last().map(|copy| copy.request_event);
+        let mut since = events.iter().skip(asked.map_or(0, |event| event + 1));
+        let pressed = since.any(|event| {
+            let press = KeyAction::Press;
+            matches!(&event.event, EventKind::Inject { action, .. } if *action == press)
+        });
+        let failure = match short {
+            Some(copy) => Some(format!("the last line of copy {copy} did not come in time")),
+            None => pressed.then(|| "a key was pressed after the last request".into()),
+        };
+        self.fail("system_log.incomplete", "system_log", failure);
     }
 
     /// `firmware.version` (VERD-R07).
@@ -301,7 +469,8 @@ impl Judging<'_> {
 
 /// The checks of an entry outside its cold boots, in this order: for the
 /// first entry, [`power::start_check`] of the events `start` before it, when
-/// there are any; [`power::device_errors`] of `start` and of the entry's
+/// there are any, and [`power::start_detach`] on a bench with an injector;
+/// [`power::device_errors`] of `start` and of the entry's
 /// `events`; and, once a `switch` event shows that the board is served the
 /// entry's generation, `payload.served_digest` of its `files` against the
 /// `payload` of the plan.
@@ -314,7 +483,11 @@ pub fn entry_checks(
 ) -> Vec<Check> {
     let start_check =
         (!start.is_empty()).then(|| power::start_check(&parameters.confirmation, start));
-    let mut checks: Vec<Check> = start_check.into_iter().collect();
+    let detach = parameters
+        .input
+        .is_some()
+        .then(|| power::start_detach(start));
+    let mut checks: Vec<Check> = start_check.into_iter().chain(detach.flatten()).collect();
     checks.extend(power::device_errors(start).chain(power::device_errors(events)));
     let switched = |event: &Event| matches!(event.event, EventKind::Switch { .. });
     if events.iter().any(switched) {
@@ -543,14 +716,18 @@ firmware.bootloader = {{ hash = "1accd665", date = "2026/09/25" }}
             let board = Board::parse(RASPBERRY_PI_5).unwrap();
             let entry = &self.plan.entries[0];
             let cold_boot = ColdBoot {
+                version: Version::V2,
                 board: &board,
                 entry,
                 parameters: &self.parameters,
                 payload: entry.files(&[]).unwrap(),
+                pictures: &[],
                 transcript: &self.serial,
                 index: &self.index,
                 events: &self.events,
+                display: None,
                 off_at: self.off_at,
+                locked_before: false,
             };
             judge(&cold_boot).unwrap()
         }
@@ -1232,12 +1409,15 @@ firmware.bootloader = {{ hash = "1accd665", date = "2026/09/25" }}
         assert_eq!(cold_boot(&[check(O::Fault), check(O::Fail)]), V::BenchFault);
         let boot = |verdict: &V| ColdBootRecord {
             index: 0,
+            boot_method: "network".into(),
             events: Vec::new(),
             serial: Serial {
                 length: 0,
                 bytes_base64: Base64::default(),
                 index: Vec::new(),
             },
+            display: None,
+            measurements: Vec::new(),
             observations: Observations::default(),
             checks: Vec::new(),
             verdict: *verdict,

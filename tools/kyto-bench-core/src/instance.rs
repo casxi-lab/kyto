@@ -14,6 +14,7 @@ use crate::digest::{Sha256, is_lower_hex};
 use crate::document::{Header, NOT_A_NAME, Version, check, first_new, is_line_text, is_name};
 use crate::identity::{IdentityError, IdentityRecord};
 use crate::names::{self, PayloadName};
+use crate::records::BoundBy;
 pub use crate::roles::{Quantity, Role};
 
 /// The `format` of an instance configuration.
@@ -207,7 +208,7 @@ pub struct InputParameters {
 }
 
 /// The parameters that receipts record, which verdicts and the checks before
-/// a run read. A receipt of version 1 has none of those of version 2.
+/// a run read. A receipt of version 1 leaves those of version 2 out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameters {
@@ -216,19 +217,19 @@ pub struct Parameters {
     pub console: ConsoleParameters,
     pub identity: IdentityRecord,
     pub pins: Vec<Pin>,
-    #[serde(skip)]
+    #[serde(default)]
     pub board_state: Vec<SignalState>,
-    #[serde(skip)]
+    #[serde(default)]
     pub meters: Vec<Meter>,
-    #[serde(skip)]
+    #[serde(default)]
     pub capture: Option<CaptureParameters>,
-    #[serde(skip)]
+    #[serde(default)]
     pub input: Option<InputParameters>,
 }
 
 /// The firmware of a device, or the version of a program, and the digest of
 /// its image when it is known.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Firmware {
     pub version: String,
@@ -462,6 +463,19 @@ impl Instance {
     pub fn local_meter(&self, name: &str) -> Option<&toml::Table> {
         let meters = self.local.get("meters").and_then(toml::Value::as_table);
         meters?.get(name).and_then(toml::Value::as_table)
+    }
+
+    /// How the device is bound whose settings are the table `key` of
+    /// `[local]`: a role, or `meters.` and the name of an instrument.
+    pub fn bound_by(&self, key: &str) -> Option<BoundBy> {
+        let settings = key.split('.').try_fold(&self.local, |table, key| {
+            table.get(key).and_then(toml::Value::as_table)
+        });
+        match settings?.get(BIND)?.get("by")?.as_str()? {
+            "usb_serial" => Some(BoundBy::UsbSerial),
+            "usb_port" => Some(BoundBy::UsbPort),
+            _ => None,
+        }
     }
 
     /// The pinned set called `name`.

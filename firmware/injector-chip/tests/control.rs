@@ -44,6 +44,8 @@ struct Library<'c> {
     chip: &'c Chip,
     board_went_on: Rc<Cell<bool>>,
     calls: Rc<RefCell<Vec<&'static str>>>,
+    /// What the last part was called with.
+    given: Rc<RefCell<String>>,
 }
 
 impl<'c> Library<'c> {
@@ -52,6 +54,7 @@ impl<'c> Library<'c> {
             chip,
             board_went_on: Rc::default(),
             calls: Rc::default(),
+            given: Rc::default(),
         }
     }
 
@@ -82,12 +85,19 @@ impl ControlPipe for Library<'_> {
         [1; 8]
     }
 
-    async fn data_out(&mut self, _: &mut [u8], _: bool, _: bool) -> Result<usize, EndpointError> {
+    async fn data_out(
+        &mut self,
+        buffer: &mut [u8],
+        first: bool,
+        last: bool,
+    ) -> Result<usize, EndpointError> {
+        self.given.replace(format!("{buffer:?} {first} {last}"));
         self.part("data_out").await;
         Ok(5)
     }
 
-    async fn data_in(&mut self, _: &[u8], _: bool, _: bool) -> Result<(), EndpointError> {
+    async fn data_in(&mut self, data: &[u8], first: bool, last: bool) -> Result<(), EndpointError> {
+        self.given.replace(format!("{data:?} {first} {last}"));
         self.part("data_in").await;
         Ok(())
     }
@@ -100,7 +110,8 @@ impl ControlPipe for Library<'_> {
         self.calls.borrow_mut().push("reject");
     }
 
-    async fn accept_set_address(&mut self, _: u8) {
+    async fn accept_set_address(&mut self, address: u8) {
+        self.given.replace(address.to_string());
         self.part("accept_set_address").await;
     }
 }
@@ -108,14 +119,14 @@ impl ControlPipe for Library<'_> {
 /// Every part of a transfer that waits for the board.
 async fn part(control: &mut impl ControlPipe, name: &str) -> Result<usize, EndpointError> {
     match name {
-        "data_out" => control.data_out(&mut [0; 8], true, true).await,
-        "data_in" => control.data_in(&[0; 8], true, true).await.map(|()| 0),
+        "data_out" => control.data_out(&mut [7, 8], true, false).await,
+        "data_in" => control.data_in(&[1, 2, 3], false, true).await.map(|()| 0),
         "accept" => {
             control.accept().await;
             Ok(0)
         }
         "accept_set_address" => {
-            control.accept_set_address(1).await;
+            control.accept_set_address(5).await;
             Ok(0)
         }
         "reject" => {
@@ -232,8 +243,10 @@ fn what_waits_is_kept_back_while_the_controller_leaves_it_alone() {
             assert_eq!((chip.get(ControlIn), chip.get(ControlOut)), expected);
             assert_eq!(chip.get(Abort), IN_1);
             // It waits for both of them, for longer than an exchange takes.
-            assert_eq!(chip.waited() < 15_000, busy == 0);
+            assert!(busy == 0 || chip.waited() >= 15_000);
             if busy == 0 {
+                // The board may ask for the next answer after a few microseconds.
+                assert!(chip.waited() <= 200);
                 assert_eq!(
                     chip.writes(),
                     [
@@ -263,6 +276,21 @@ fn the_interrupt_for_the_next_request_is_on_during_a_transfer() {
     let mut control = Control::new(Library::new(&chip), &chip);
     assert_eq!(once(control.setup()), Poll::Ready([1; 8]));
     assert_eq!(chip.get(InterruptEnable), OTHERS | SETUP_INTERRUPT);
+}
+
+#[test]
+fn the_library_gets_what_the_usb_stack_gives() {
+    for (name, given) in [
+        ("data_out", "[7, 8] true false"),
+        ("data_in", "[1, 2, 3] false true"),
+        ("accept_set_address", "5"),
+    ] {
+        let chip = Chip::default();
+        let library = Library::new(&chip);
+        let mut control = Control::new(library.clone(), &chip);
+        assert_eq!(once(part(&mut control, name)), Poll::Pending, "{name}");
+        assert_eq!(*library.given.borrow(), given);
+    }
 }
 
 #[test]

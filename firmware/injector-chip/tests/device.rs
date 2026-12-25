@@ -2,7 +2,7 @@
 //! of the board to the USB stack.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::pending;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -251,9 +251,12 @@ fn the_board_can_read_what_a_report_means() {
     let answers = Board::asks([describe(1, 0x22, 0), describe(1, 0x21, 0)]);
     let reports = answers[0].as_deref().unwrap();
     assert_eq!(reports.len(), 64);
-    // The bits of the input and output reports, by the counts and sizes before
-    // each main item. Every item here has at most two bytes of data.
-    let (mut size, mut count, mut input, mut output) = (0, 0, 0, 0);
+    // Usage 6 of the generic desktop page, a keyboard, and one collection.
+    assert_eq!(reports[..6], [0x05, 0x01, 0x09, 0x06, 0xa1, 0x01]);
+    assert_eq!(reports[63], 0xc0);
+    // Each input and output with the items that count for it (HID 1.11, section
+    // 6.2.2). Every item here has at most two bytes of data.
+    let (mut items, mut fields) = (BTreeMap::new(), Vec::new());
     let mut at = 0;
     while at < reports.len() {
         let length = usize::from(reports[at] & 3);
@@ -261,16 +264,32 @@ fn the_board_can_read_what_a_report_means() {
             .iter()
             .rev()
             .fold(0, |value, byte| value << 8 | u32::from(*byte));
-        match reports[at] & !3 {
-            0x74 => size = value,
-            0x94 => count = value,
-            0x80 => input += size * count,
-            0x90 => output += size * count,
-            _ => {}
+        let item = reports[at] & !3;
+        if matches!(item, 0x80 | 0x90) {
+            // The usages count for one field only.
+            let usages = [items.remove(&0x18), items.remove(&0x28)];
+            let others = [0x04, 0x14, 0x24, 0x94, 0x74].map(|item| items[&item]);
+            fields.push((item, value, usages, others));
+        } else {
+            items.insert(item, value);
         }
         at += 1 + length;
     }
-    assert_eq!((input, output), (64, 8));
+    let none = [None, None];
+    assert_eq!(
+        fields,
+        [
+            // Page, least and greatest value, how many, and bits for each. The
+            // modifiers: variables, of the page of the keys.
+            (0x80, 2, [Some(0xe0), Some(0xe7)], [7, 0, 1, 8, 1]),
+            // Constants fill up a byte.
+            (0x80, 1, none, [7, 0, 1, 1, 8]),
+            (0x90, 2, [Some(1), Some(5)], [8, 0, 1, 5, 1]),
+            (0x90, 1, none, [8, 0, 1, 1, 3]),
+            // The keys: an array.
+            (0x80, 0, [Some(0), Some(0xff)], [7, 0, 0xff, 6, 8]),
+        ]
+    );
     // The HID descriptor is the one inside the configuration.
     assert_eq!(
         answers[1].as_deref(),
@@ -331,16 +350,18 @@ fn the_board_can_set_the_leds() {
     let set_leds = [0x21, 9, 0, 2, 0, 0, 1, 0];
     let board = Board::sees([Act::Ask(set_leds, &[0b10])]);
     assert_eq!(*board.answers.borrow(), [Some(Vec::new())]);
-    // More than one byte, another report, and one of another kind.
+    // No byte, more than one, another report, and one of another kind.
+    let less = [0x21, 9, 0, 2, 0, 0, 0, 0];
     let more = [0x21, 9, 0, 2, 0, 0, 2, 0];
     let other = [0x21, 9, 1, 2, 0, 0, 1, 0];
     let feature = [0x21, 9, 0, 3, 0, 0, 1, 0];
     let board = Board::sees([
+        Act::Ask(less, &[]),
         Act::Ask(more, &[0b10, 0]),
         Act::Ask(other, &[0b10]),
         Act::Ask(feature, &[0b10]),
     ]);
-    assert_eq!(*board.answers.borrow(), [None, None, None]);
+    assert_eq!(*board.answers.borrow(), [None, None, None, None]);
 }
 
 #[test]
@@ -358,17 +379,19 @@ fn what_would_send_keys_without_a_word_is_refused() {
     let refused = Board::asks([
         // GET_REPORT.
         [0xa1, 1, 0, 1, 0, 0, 8, 0],
-        // SET_IDLE with a repetition every 500 ms.
+        // SET_IDLE with a repetition every 500 ms, and every 4 ms.
         [0x21, 0x0a, 0, 125, 0, 0, 0, 0],
+        [0x21, 0x0a, 0, 1, 0, 0, 0, 0],
         // A protocol, a descriptor and an interface that there is none of.
         [0x21, 0x0b, 2, 0, 0, 0, 0, 0],
         describe(1, 0x23, 0),
         describe(1, 0x22, 1),
+        describe(1, 0x21, 1),
         [0xa1, 3, 0, 0, 1, 0, 1, 0],
         [0x21, 0x0b, 0, 0, 1, 0, 0, 0],
         // The same of the device and of an endpoint.
         [0xa0, 3, 0, 0, 0, 0, 1, 0],
         [0x22, 0x0b, 0, 0, 0, 0, 0, 0],
     ]);
-    assert_eq!(refused, vec![None; 9]);
+    assert_eq!(refused, vec![None; 11]);
 }

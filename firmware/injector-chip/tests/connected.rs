@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::future::pending;
 
 use common::Chip;
@@ -40,7 +40,7 @@ fn now() -> u64 {
 struct Pipe<'c> {
     chip: &'c Chip,
     info: EndpointInfo,
-    writes: &'c Cell<u32>,
+    writes: &'c RefCell<Vec<Vec<u8>>>,
 }
 
 impl Endpoint for Pipe<'_> {
@@ -56,7 +56,7 @@ impl EndpointIn for Pipe<'_> {
         if self.chip.read(KeyboardBuffer) & AVAILABLE != 0 {
             pending().await
         }
-        self.writes.set(self.writes.get() + 1);
+        self.writes.borrow_mut().push(bytes.to_vec());
         let length = u32::try_from(bytes.len()).unwrap();
         self.chip.write(KeyboardBuffer, FULL | AVAILABLE | length);
         Ok(())
@@ -95,8 +95,9 @@ impl embassy_usb_driver::Bus for Wire<'_> {
 fn connected(
     test: impl FnOnce(&Chip, &mut Connected<'_, '_, Pipe<'_>, Chip>, &mut dyn FnMut(Act)),
 ) {
+    CLOCK.set(NOW);
     let chip = Chip::default();
-    let writes = Cell::new(0);
+    let writes = RefCell::default();
     tune(&chip);
     let keyboard = Keyboard::new(&chip);
     let pipe = Pipe {
@@ -114,7 +115,7 @@ fn connected(
     let mut board = |act| match act {
         Act::Configure(on) => bus.endpoint_set_enabled(KEYBOARD.into(), on),
         Act::Halt(on) => bus.endpoint_set_stalled(KEYBOARD.into(), on),
-        Act::Written(times) => assert_eq!(writes.get(), times),
+        Act::Written(reports) => assert_eq!(*writes.borrow(), reports),
     };
     board(Act::Configure(true));
     assert_eq!(connected.event(), Some(Input::Bus(BusEvent::Configured)));
@@ -122,12 +123,17 @@ fn connected(
     test(&chip, &mut connected, &mut board);
 }
 
-/// What the board does, or how many reports were written until now.
+/// What the board does, or which reports were written until now.
 enum Act {
     Configure(bool),
     Halt(bool),
-    Written(u32),
+    Written(&'static [[u8; 8]]),
 }
+
+const KEYS: KeyReport = KeyReport {
+    modifiers: 2,
+    keys: [4, 5, 6, 7, 8, 9],
+};
 
 #[test]
 fn a_report_that_the_board_takes_gets_its_time() {
@@ -180,11 +186,11 @@ fn what_the_board_does_ends_the_report_without_a_word_on_it() {
             assert_eq!(connected.take_back(TICKET), None);
             // A report that comes before the event is not written.
             assert_eq!(connected.submit(TICKET + 1, KeyReport::NONE), None);
-            board(Act::Written(1));
+            board(Act::Written(&[[0; 8]]));
             assert_eq!(connected.event(), Some(Input::Bus(event)));
             assert_eq!(connected.event(), None);
-            assert_eq!(connected.submit(TICKET + 2, KeyReport::NONE), None);
-            board(Act::Written(2));
+            assert_eq!(connected.submit(TICKET + 2, KEYS), None);
+            board(Act::Written(&[[0; 8], [2, 0, 4, 5, 6, 7, 8, 9]]));
         });
     }
 }
@@ -208,10 +214,10 @@ fn a_controller_that_does_not_do_its_part_is_a_fault() {
         // The buffer is not free.
         chip.set(KeyboardBuffer, FULL | AVAILABLE | 8);
         assert_eq!(connected.submit(TICKET, KeyReport::NONE), Some(fault));
-        assert_eq!(connected.look()[0], Input::Fault(Faults::NONE));
+        assert_eq!(connected.look()[1], Input::Fault(Faults::NONE));
         chip.busy.set(u32::MAX);
         assert_eq!(connected.take_back(TICKET), Some(fault));
-        assert_eq!(connected.look()[0], Input::Fault(Faults::NONE));
+        assert_eq!(connected.look()[1], Input::Fault(Faults::NONE));
         board(Act::Configure(true));
         assert_eq!(connected.look()[0], fault);
         chip.set(LineStateTuning, 0);
@@ -226,9 +232,11 @@ fn a_controller_that_does_not_do_its_part_is_a_fault() {
 
 #[test]
 fn the_time_before_the_connection_does_not_count() {
+    CLOCK.set(NOW);
     let chip = Chip::new(&[(SerialStatus, BUS_RESET), (FrameNumber, 700)]);
+    tune(&chip);
     let keyboard = Keyboard::new(&chip);
-    let writes = Cell::new(0);
+    let writes = RefCell::default();
     let pipe = Pipe {
         chip: &chip,
         info: EndpointInfo {
@@ -242,13 +250,14 @@ fn the_time_before_the_connection_does_not_count() {
     let mut connected = Connected::new(&keyboard, &chip, pipe, now);
     assert_eq!(chip.get(SerialStatus), 0);
     let frames = |frames| Input::Bus(BusEvent::Frames(frames));
-    assert_eq!(connected.look()[1], frames(Frames::Stopped));
+    // It comes before the word that there is no fault.
+    assert_eq!(connected.look()[0], frames(Frames::Stopped));
     chip.set(FrameNumber, 701);
-    assert_eq!(connected.look()[1], frames(Frames::Running));
+    assert_eq!(connected.look()[0], frames(Frames::Running));
     assert_eq!(connected.event(), None);
     // The board stops the bus, and nothing but the time shows it.
     CLOCK.set(NOW + 4_999);
-    assert_eq!(connected.look()[1], frames(Frames::Running));
+    assert_eq!(connected.look()[0], frames(Frames::Running));
     CLOCK.set(NOW + 5_000);
-    assert_eq!(connected.look()[1], frames(Frames::Stopped));
+    assert_eq!(connected.look()[0], frames(Frames::Stopped));
 }

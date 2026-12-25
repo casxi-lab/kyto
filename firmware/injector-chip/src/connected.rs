@@ -77,11 +77,19 @@ impl<'k, 'r, E: EndpointIn, R: Registers> Connected<'k, 'r, E, R> {
         Some(Input::Report(ticket, outcome))
     }
 
-    /// What the bus and the controller say now.
+    /// What the bus and the controller say now. When the time of a report is
+    /// over, the logic asks for it back with the first input that it gets. A fault
+    /// goes before that, and else whether the bus runs: without it the logic would
+    /// blame the board.
     pub fn look(&mut self) -> [Input; 2] {
         let frames = self.frames.look(self.registers, (self.clock)());
+        let frames = Input::Bus(BusEvent::Frames(frames));
         let faults = controller_faults(self.registers).with(self.keyboard.faults());
-        [Input::Fault(faults), Input::Bus(BusEvent::Frames(frames))]
+        if faults.is_none() {
+            [frames, Input::Fault(faults)]
+        } else {
+            [Input::Fault(faults), frames]
+        }
     }
 
     /// The next thing that happened to the report or on the bus. The report comes

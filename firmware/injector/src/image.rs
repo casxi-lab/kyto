@@ -100,20 +100,23 @@ impl Image {
     fn pass(&mut self, mut connected: Option<&mut Connected<'_>>) -> ControlFlow<()> {
         MAIN_LOOP.runs();
         watchdog::feed(&Hardware, WATCHDOG_US as u32);
+        // First what may be the word on the report that waits, and then what
+        // `look` puts first: any input makes the logic ask for a report back whose
+        // time is over.
+        if let Some(connected) = connected.as_deref_mut() {
+            while let Some(input) = connected.event() {
+                self.give(input, Some(&mut *connected))?;
+            }
+            for input in connected.look() {
+                self.give(input, Some(&mut *connected))?;
+            }
+        }
         self.give(
             Input::Fault(watchdog::faults(&Hardware)),
             connected.as_deref_mut(),
         )?;
         let is_on = Input::PullUp(pullup::is_on(&Hardware));
         self.give(is_on, connected.as_deref_mut())?;
-        if let Some(connected) = connected.as_deref_mut() {
-            for input in connected.look() {
-                self.give(input, Some(&mut *connected))?;
-            }
-            while let Some(input) = connected.event() {
-                self.give(input, Some(&mut *connected))?;
-            }
-        }
         while let Some(frame) = self.serial.receive() {
             let input = match frame {
                 Ok((sequence, command)) => Input::Command(sequence, command),

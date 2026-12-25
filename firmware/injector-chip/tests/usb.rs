@@ -73,6 +73,8 @@ fn a_controller_that_is_not_as_it_was_set_is_a_fault() {
         // Nobody watches it.
         (StateWatchdog, 0x03_ffff, Faults::CONTROLLER),
         (StateWatchdog, 0x04_0000, Faults::CONTROLLER),
+        // Its limit is another one.
+        (StateWatchdog, 0x05_ffff, Faults::CONTROLLER),
     ] {
         let chip = Chip::default();
         tune(&chip);
@@ -163,6 +165,9 @@ fn a_report_is_taken_back_while_the_controller_leaves_it_alone() {
     for (data, next) in [(0, DATA1), (DATA1, 0)] {
         let chip = Chip::new(&[(KeyboardBuffer, WAITS | data)]);
         assert_eq!(Keyboard::new(&chip).take_back(), Back::Returned);
+        // It looks at once: the interrupt waits like this as well, and a board
+        // sends its next packet after a few microseconds.
+        assert!(chip.waited() <= 200);
         assert_eq!(
             chip.writes(),
             [
@@ -526,18 +531,19 @@ fn a_bus_reset_ends_what_came_before_it() {
     let chip = Chip::default();
     let slot = Keyboard::new(&chip);
     let library = Library::new(&chip);
-    library.events.replace([Event::Reset].into());
+    library.events.replace([Event::Reset, Event::Reset].into());
     let mut bus = Bus::new(library, &slot);
-    bus.endpoint_set_enabled(keyboard(), true);
-    bus.endpoint_set_stalled(keyboard(), true);
-    assert_eq!(once(bus.poll()), Poll::Ready(Event::Reset));
-    bus.endpoint_set_enabled(keyboard(), true);
-    // The last state comes last.
-    assert_eq!(slot.heard(), Some(Heard::Reset));
-    assert_eq!(slot.heard(), Some(Heard::Configured));
-    bus.endpoint_set_enabled(keyboard(), false);
-    assert_eq!(slot.heard(), Some(Heard::Deconfigured));
-    assert_eq!(slot.heard(), None);
+    for (enabled, last) in [(true, Heard::Configured), (false, Heard::Deconfigured)] {
+        bus.endpoint_set_enabled(keyboard(), true);
+        bus.endpoint_set_stalled(keyboard(), true);
+        assert_eq!(once(bus.poll()), Poll::Ready(Event::Reset));
+        bus.endpoint_set_enabled(keyboard(), true);
+        bus.endpoint_set_enabled(keyboard(), enabled);
+        // The last state comes last.
+        assert_eq!(slot.heard(), Some(Heard::Reset));
+        assert_eq!(slot.heard(), Some(last));
+        assert_eq!(slot.heard(), None);
+    }
 }
 
 #[test]
@@ -553,7 +559,9 @@ fn a_bus_reset_that_the_image_has_not_heard_of_disturbs_the_report() {
     assert_eq!(once(bus.poll()), Poll::Ready(Event::Reset));
     assert_eq!(chip.get(SerialStatus) & BUS_RESET, 0);
     assert!(!slot.is_taken());
-    assert_eq!(slot.take_back(), Back::Disturbed);
+    // The endpoint is off, and nothing is waited for.
+    chip.busy.set(IN_1);
+    assert_eq!((slot.take_back(), chip.waited()), (Back::Disturbed, 0));
     assert!(!slot.will_write());
     assert_eq!(slot.heard(), Some(Heard::Reset));
     assert_eq!(slot.heard(), None);

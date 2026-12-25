@@ -253,6 +253,10 @@ impl<'r, R: Registers> Keyboard<'r, R> {
     /// Looks once more whether the board took the report, and takes it back if
     /// not.
     pub fn take_back(&self) -> Back {
+        // The endpoint may be off by now: see `change`.
+        if self.is_disturbed() {
+            return Back::Disturbed;
+        }
         let back = alone(self.registers, KEYBOARD_ABORT, |registers| {
             let buffer = registers.read(Register::KeyboardBuffer);
             if self.is_disturbed() {

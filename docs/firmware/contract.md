@@ -221,16 +221,17 @@ counts.
 
 - The image has not run on a chip, and `firmware/injector` has no tests, because
   its program is empty on the host. Only reading it shows that it carries out
-  what the decisions ask for in the order of the rules, gives them the time, the
-  faults, the frames and the events of each pass, makes a pass at least every
-  millisecond, and sets the controller up before it is connected (`image.rs`);
-  that the timer calls the watch on the main loop, that the interrupt of the USB
+  what the decisions ask for in the order of the rules, gives them the events,
+  the frames, the faults and the time of each pass in this order, makes a pass
+  at least every millisecond, feeds the watchdog and says that the main loop
+  runs, and sets the controller up before it is connected (`image.rs`); that the
+  timer calls the watch on the main loop, that the interrupt of the USB
   controller keeps back what the board does not wait for, that interrupts are
   off and nothing runs on once a run ends (`board.rs`); that a register is read
   and written at its address, and that a wait lasts as many cycles as it was
-  told to (`registers.rs`); that the bytes of the serial line are moved
-  (`serial.rs`); and that the digest is taken over the whole image
-  (`identity.rs`).
+  told to (`registers.rs`); that the bytes of the serial line are moved, one
+  frame after the other (`serial.rs`); and that the digest is taken over the
+  whole image (`identity.rs`).
 - The tests of `firmware/injector-chip` take the manual at its word. That a chip
   does what they expect of its registers has to be seen on one: that the tuning
   and the scope of the watchdog hold, that a report can be taken back and what the

@@ -26,7 +26,7 @@ const TICK_RUNNING: u32 = 1 << 1;
 
 /// The cycles of the reference clock in a tick: a microsecond of the 12 MHz
 /// crystal. Before the crystal runs, the reference clock is an oscillator on
-/// the chip that is slower or a little faster, and the watchdog with it.
+/// the chip that is slower, or up to twice as fast, and the watchdog with it.
 const TICK_CYCLES: u32 = 12;
 
 /// Section 12.9.7, CTRL.

@@ -15,8 +15,6 @@ mod identity;
 #[cfg(target_os = "none")]
 mod image;
 #[cfg(target_os = "none")]
-mod keyboard;
-#[cfg(target_os = "none")]
 mod registers;
 #[cfg(target_os = "none")]
 mod serial;

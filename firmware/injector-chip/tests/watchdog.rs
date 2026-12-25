@@ -15,13 +15,26 @@ const TRIGGER: u32 = 1 << 31;
 const AFTER_RESET: [(Register, u32); 2] = [(Reset, 0x1fff_ffff), (WatchdogControl, 0x0700_0000)];
 /// Every stage but the cold reset of the processors (section 7.4.4).
 const SCOPE: u32 = 0x01ff_fffe;
+/// The least cycles of the processor, at 150 MHz, in which the clock of the power
+/// manager has changed: 5 of the reference clock at 12 MHz.
+const SETTLED: u32 = 63;
 /// What the library writes there: the bits of the RP2040.
 const SCOPE_OF_THE_LIBRARY: u32 = 0x0001_fffc;
+
+/// Checks that the block with the bit for the clock had time to leave its reset,
+/// and the clock to change, before anything could reset the chip.
+fn assert_settled(chip: &Chip) {
+    let waits = chip.waits();
+    let after: Vec<_> = waits.iter().map(|(last, _)| *last).collect();
+    assert_eq!(after, [Some(Reset), Some(ResetScope)]);
+    assert!(waits.iter().all(|(_, cycles)| *cycles >= SETTLED));
+}
 
 #[test]
 fn the_watchdog_runs_only_with_its_whole_scope() {
     let chip = Chip::new(&AFTER_RESET);
     watchdog::start(&chip, 500_000);
+    assert_settled(&chip);
     assert_eq!(
         chip.writes(),
         [
@@ -84,13 +97,17 @@ fn a_reset_that_is_asked_for_has_the_whole_scope() {
     let chip = Chip::new(&AFTER_RESET);
     watchdog::start(&chip, 500_000);
     chip.write(ResetScope, SCOPE_OF_THE_LIBRARY);
+    // The register has two more bits, which stay as they are.
+    chip.write(Auxiliary, 0b110);
+    chip.waits();
     chip.writes();
     watchdog::reset(&chip);
+    assert_settled(&chip);
     assert_eq!(
         chip.writes(),
         [
             (Reset, 0x1fef_ffff),
-            (Auxiliary, 1),
+            (Auxiliary, 0b111),
             (ResetScope, SCOPE),
             (WatchdogControl, ENABLE | TRIGGER),
         ]

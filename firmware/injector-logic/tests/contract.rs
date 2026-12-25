@@ -9,7 +9,11 @@ const REQUIREMENTS: &str = include_str!("../../../docs/firmware/requirements.md"
 const CONTRACT: &str = include_str!("../../../docs/firmware/contract.md");
 
 /// The files whose tests the contract may name.
-const TESTS: [(&str, &str); 12] = [
+const TESTS: [(&str, &str); 14] = [
+    (
+        "firmware/injector-chip/tests/connected.rs",
+        include_str!("../../injector-chip/tests/connected.rs"),
+    ),
     (
         "firmware/injector-chip/tests/control.rs",
         include_str!("../../injector-chip/tests/control.rs"),
@@ -21,6 +25,10 @@ const TESTS: [(&str, &str); 12] = [
     (
         "firmware/injector-chip/tests/pullup.rs",
         include_str!("../../injector-chip/tests/pullup.rs"),
+    ),
+    (
+        "firmware/injector-chip/tests/registers.rs",
+        include_str!("../../injector-chip/tests/registers.rs"),
     ),
     (
         "firmware/injector-chip/tests/start.rs",

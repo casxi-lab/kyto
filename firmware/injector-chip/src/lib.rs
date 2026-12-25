@@ -11,6 +11,7 @@
 
 #![no_std]
 
+mod connected;
 mod control;
 pub mod device;
 pub mod pullup;
@@ -18,7 +19,8 @@ mod start;
 mod usb;
 pub mod watchdog;
 
-pub use control::Control;
+pub use connected::Connected;
+pub use control::{Control, board_went_on};
 pub use start::{begin, restart};
 pub use usb::{Back, Bus, FrameWatch, Heard, KEYBOARD, Keyboard, controller_faults, tune};
 
@@ -54,13 +56,15 @@ pub enum Register {
     WatchdogReason,
     Scratch0,
     Scratch1,
-    /// USB: SOF_RD, SIE_STATUS, EP_ABORT, EP_ABORT_DONE, EP_TX_ERROR,
-    /// LINESTATE_TUNING and DEV_SM_WATCHDOG (section 12.7.5).
+    /// USB: SOF_RD, SIE_STATUS, EP_ABORT, EP_ABORT_DONE, INTE, EP_TX_ERROR,
+    /// EP_RX_ERROR, LINESTATE_TUNING and DEV_SM_WATCHDOG (section 12.7.5).
     FrameNumber,
     SerialStatus,
     Abort,
     AbortDone,
+    InterruptEnable,
     TransmitErrors,
+    ReceiveErrors,
     LineStateTuning,
     StateWatchdog,
     /// USB: MAIN_CTRL, SIE_CTRL, USB_MUXING and USBPHY_DIRECT_OVERRIDE (section
@@ -69,7 +73,47 @@ pub enum Register {
     SerialControl,
     Muxing,
     PhyOverride,
-    /// The buffer control of the endpoint 1 IN in the memory of the USB
-    /// controller (section 12.7.3.7.4).
+    /// The buffer controls of the endpoints 0 IN, 0 OUT and 1 IN in the memory
+    /// of the USB controller (section 12.7.3.7.4).
+    ControlIn,
+    ControlOut,
     KeyboardBuffer,
+}
+
+impl Register {
+    /// Where the register is in the memory of the chip.
+    pub const fn address(self) -> usize {
+        match self {
+            Register::Auxiliary => 0x4000_8014,
+            Register::UsbClock => 0x4001_0060,
+            Register::UsbClockDivider => 0x4001_0064,
+            Register::ResetScope => 0x4001_8008,
+            Register::Reset => 0x4002_0000,
+            Register::ResetDone => 0x4002_0008,
+            Register::WatchdogControl => 0x400d_8000,
+            Register::WatchdogLoad => 0x400d_8004,
+            Register::WatchdogReason => 0x400d_8008,
+            Register::Scratch0 => 0x400d_800c,
+            Register::Scratch1 => 0x400d_8010,
+            Register::ChipReset => 0x4010_002c,
+            Register::TickControl => 0x4010_8030,
+            Register::TickCycles => 0x4010_8034,
+            Register::ControlIn => 0x5010_0080,
+            Register::ControlOut => 0x5010_0084,
+            Register::KeyboardBuffer => 0x5010_0088,
+            Register::MainControl => 0x5011_0040,
+            Register::FrameNumber => 0x5011_0048,
+            Register::SerialControl => 0x5011_004c,
+            Register::SerialStatus => 0x5011_0050,
+            Register::Abort => 0x5011_0060,
+            Register::AbortDone => 0x5011_0064,
+            Register::Muxing => 0x5011_0074,
+            Register::PhyOverride => 0x5011_0080,
+            Register::LineStateTuning => 0x5011_0088,
+            Register::InterruptEnable => 0x5011_0090,
+            Register::TransmitErrors => 0x5011_010c,
+            Register::ReceiveErrors => 0x5011_0110,
+            Register::StateWatchdog => 0x5011_0114,
+        }
+    }
 }

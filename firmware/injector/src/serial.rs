@@ -57,11 +57,12 @@ impl Serial {
         None
     }
 
-    /// Hands the UART what it has room for. Once it has a whole frame, asks for
-    /// the next answer, and not before, so that a more urgent one can come
-    /// first.
+    /// Hands the UART what it has room for. Asks for the next answer only when
+    /// the last one has left the line, so that a more urgent one waits for one
+    /// frame at most.
     pub fn send(&mut self, next: impl FnOnce() -> Option<(u16, Answer)>) {
         if self.unsent.is_empty()
+            && !UART0.uartfr().read().busy()
             && let Some((sequence, answer)) = next()
         {
             self.unsent = 0..encode(sequence, &answer, &mut self.frame).len();

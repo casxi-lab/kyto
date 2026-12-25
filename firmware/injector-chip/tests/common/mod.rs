@@ -13,6 +13,8 @@ use phy::Phy;
 /// (section 12.7.5). The others of SIE_STATUS cannot be written.
 const STATUS_CLEARED: u32 = 0xff8e_1800;
 const FIRED: u32 = 1 << 20;
+/// SIE_STATUS: some endpoint counted an error.
+const ENDPOINT_ERROR: u32 = 1 << 23;
 
 /// What happens to the chip by itself just before a register is read.
 type Event = Box<dyn Fn(&Chip)>;
@@ -22,6 +24,7 @@ pub struct Chip {
     values: RefCell<BTreeMap<Register, u32>>,
     writes: RefCell<Vec<(Register, u32)>>,
     waited: Cell<u32>,
+    waits: RefCell<Vec<(Option<Register>, u32)>>,
     /// Whether the controller never leaves an endpoint alone.
     pub busy: Cell<bool>,
     next: RefCell<Option<(Register, Event)>>,
@@ -50,6 +53,12 @@ impl Chip {
     /// The cycles that were waited for.
     pub fn waited(&self) -> u32 {
         self.waited.get()
+    }
+
+    /// The waits since the last call, each with the register that was written
+    /// last before it. To be called before `writes`.
+    pub fn waits(&self) -> Vec<(Option<Register>, u32)> {
+        self.waits.take()
     }
 
     /// The writes since the last call.
@@ -84,8 +93,18 @@ impl Registers for Chip {
         }
         let old = self.get(register);
         let new = match register {
-            Register::SerialStatus => old & !(value & STATUS_CLEARED),
-            Register::AbortDone | Register::TransmitErrors => old & !value,
+            // The manual does not say whether the bit for the errors that are
+            // counted goes while one is, nor whether an endpoint that is done
+            // says so again while EP_ABORT holds it. This chip does the worse.
+            Register::SerialStatus => {
+                let counts = self.get(Register::TransmitErrors) | self.get(Register::ReceiveErrors);
+                let kept = if counts == 0 { 0 } else { ENDPOINT_ERROR };
+                old & !(value & STATUS_CLEARED & !kept)
+            }
+            Register::AbortDone if !self.busy.get() => old & !value | self.get(Register::Abort),
+            Register::AbortDone | Register::TransmitErrors | Register::ReceiveErrors => {
+                old & !value
+            }
             Register::StateWatchdog => (value & !FIRED) | (old & FIRED & !value),
             Register::UsbClock => self.clock(value),
             _ => value,
@@ -108,6 +127,8 @@ impl Registers for Chip {
 
     fn wait(&self, cycles: u32) {
         self.waited.set(self.waited.get() + cycles);
+        let last = self.writes.borrow().last().map(|(register, _)| *register);
+        self.waits.borrow_mut().push((last, cycles));
         self.clock_goes_on(cycles);
     }
 }

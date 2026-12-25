@@ -331,6 +331,16 @@ fn the_board_can_set_the_leds() {
     let set_leds = [0x21, 9, 0, 2, 0, 0, 1, 0];
     let board = Board::sees([Act::Ask(set_leds, &[0b10])]);
     assert_eq!(*board.answers.borrow(), [Some(Vec::new())]);
+    // More than one byte, another report, and one of another kind.
+    let more = [0x21, 9, 0, 2, 0, 0, 2, 0];
+    let other = [0x21, 9, 1, 2, 0, 0, 1, 0];
+    let feature = [0x21, 9, 0, 3, 0, 0, 1, 0];
+    let board = Board::sees([
+        Act::Ask(more, &[0b10, 0]),
+        Act::Ask(other, &[0b10]),
+        Act::Ask(feature, &[0b10]),
+    ]);
+    assert_eq!(*board.answers.borrow(), [None, None, None]);
 }
 
 #[test]
@@ -356,6 +366,9 @@ fn what_would_send_keys_without_a_word_is_refused() {
         describe(1, 0x22, 1),
         [0xa1, 3, 0, 0, 1, 0, 1, 0],
         [0x21, 0x0b, 0, 0, 1, 0, 0, 0],
+        // The same of the device and of an endpoint.
+        [0xa0, 3, 0, 0, 0, 0, 1, 0],
+        [0x22, 0x0b, 0, 0, 0, 0, 0, 0],
     ]);
-    assert_eq!(refused, vec![None; 7]);
+    assert_eq!(refused, vec![None; 9]);
 }

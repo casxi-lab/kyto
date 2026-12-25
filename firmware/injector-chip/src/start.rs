@@ -4,7 +4,7 @@
 //! The scratch registers 0 and 1 of the watchdog keep the number of starts and
 //! a mark across a reset by the watchdog and one of the processor alone. The
 //! boot ROM and the library use neither. A loss of power, the RUN pin and a
-//! debugger that resets the whole chip clear them (section 12.9.5).
+//! debugger that resets the whole chip clear them (sections 7.3.1 and 12.9.5).
 
 use injector_logic::Start;
 use kyto_link::{Identity, Reset};

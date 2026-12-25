@@ -129,7 +129,8 @@ pub fn connect<'d, D: Driver<'d>>(
 
 /// The requests of the class. A key reaches the board only by a report that
 /// the injector gives word on, so the keyboard neither answers GET_REPORT nor
-/// repeats a report by itself.
+/// repeats a report by itself, though HID 1.11 asks both of every boot keyboard
+/// (section 7.2 and appendix G).
 struct Requests {
     protocol: u8,
 }

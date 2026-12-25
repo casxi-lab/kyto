@@ -1,15 +1,17 @@
-//! The end of a run: after a fault, or when the main loop hangs, the pull-up
-//! goes off and the chip starts again.
+//! The interrupts. After a fault, or when the main loop hangs, the pull-up goes
+//! off and the chip starts again; and what waits for a board that went on is
+//! kept back.
 //!
 //! `injector-logic` says when the main loop hangs, and `injector-chip` what ends
-//! a run. What is here has no test on the host: the timer, the interrupt, and
-//! that nothing runs on afterwards.
+//! a run and what is kept back. What is here has no test on the host: the timer,
+//! the interrupts, and that nothing runs on after the end of a run.
 
 use core::panic::PanicInfo;
 
 use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;
 use embassy_rp::clocks::clk_sys_freq;
+use embassy_rp::interrupt::typelevel::{Handler, USBCTRL_IRQ};
 use injector_logic::{LOOKS, MainLoop};
 use kyto_link::Reset;
 
@@ -32,6 +34,21 @@ pub fn restart(why: Reset) -> ! {
     injector_chip::restart(&Hardware, why);
     loop {
         cortex_m::asm::nop();
+    }
+}
+
+/// In the interrupt of the USB controller, before the handler of the library.
+pub struct BoardWentOn;
+
+#[allow(
+    unsafe_code,
+    reason = "the only function of this trait of the library is unsafe"
+)]
+impl Handler<USBCTRL_IRQ> for BoardWentOn {
+    // SAFETY: it may be called at any time: it touches no memory of the program,
+    // and its registers as `injector_chip` lets an interrupt do.
+    unsafe fn on_interrupt() {
+        injector_chip::board_went_on(&Hardware);
     }
 }
 

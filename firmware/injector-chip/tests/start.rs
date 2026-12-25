@@ -84,6 +84,19 @@ fn started_is_said_only_after_the_pull_up_was_turned_off() {
 }
 
 #[test]
+fn the_pull_up_is_turned_off_before_all_else() {
+    let chip = chip();
+    start(&chip, || ());
+    let writes = chip.writes();
+    let at = |register| writes.iter().position(|(written, _)| *written == register);
+    let off = writes
+        .iter()
+        .rposition(|(written, _)| *written == MainControl);
+    assert!(off.is_some());
+    assert!(off < at(WatchdogControl) && off < at(Scratch0));
+}
+
+#[test]
 fn power_on_is_the_first_start() {
     for (bit, reset) in [
         (16, Reset::PowerOn),

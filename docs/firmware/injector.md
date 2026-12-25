@@ -199,13 +199,16 @@ depends on them:
   first taken as 1 ms, one packet of at most 64 bytes that is on the line
   already, 5.6 ms, the packet with the word itself, and the delay of the serial
   adapter and of the host. Measure it before a latency is judged;
-- `link_timeout_ms` is at least 1,500, and more than the longer of two times. A
-  `detach` that does not arrive while the injector runs: the lapse and the
-  release, 1,250 ms, and the packet. An injector that hangs: the watchdog, and
-  the time from its reset until the firmware has opened the latches of the USB
-  pins, so that its registers hold them again. That is later than its first write
-  to a register. It is not known yet; [measure it](#what-to-measure-before-a-board-is-connected)
-  before a board is connected.
+- `link_timeout_ms` is at least 1,500, and more than the longer of two times,
+  each from the first `detach` on. A `detach` that does not arrive while the
+  injector runs: the lapse and the release, 1,250 ms, and the packet. An injector
+  that hangs after the `detach` arrived, while it still waits for the board to
+  take the release: the packet, the release and the watchdog, 750 ms, and the
+  time from its reset until the firmware has opened the latches of the USB pins,
+  so that its registers hold them again. That is later than its first write to a
+  register. It is not known yet;
+  [measure it](#what-to-measure-before-a-board-is-connected) before a board is
+  connected.
 
 ## What the board sees
 
@@ -216,9 +219,12 @@ test numbers of pid.codes, for use inside a workshop only: no device with them i
 sold or given away.
 
 A key reaches the board only by a report whose word the host gets. So the
-keyboard refuses two requests that a full keyboard may answer: to read a report
-by GET_REPORT, and to send a report again at an interval, by SET_IDLE with
-another value than zero. It accepts the state of the lock lights and shows it
+keyboard refuses two requests that HID 1.11 asks of every boot keyboard (section
+7.2 and appendix G): to read a report by GET_REPORT, and to send a report again at
+an interval, by SET_IDLE with another value than zero. The driver of the board
+cannot rely on them here. One that gives the keyboard up because it refuses them
+has not failed: this injector cannot test it, and the host does not see that this
+was the reason. The keyboard accepts the state of the lock lights and shows it
 nowhere, and it keeps the choice between the boot and the report protocol, whose
 reports are the same.
 
@@ -289,7 +295,9 @@ reports are the same.
    is on, it may stay on until the firmware runs again and has opened the latches
    of the USB pins, which is the first thing that it does. The datasheet does not
    say what these latches hold after such a reset; the
-   [contract](contract.md#open-obligations) says what it does say.
+   [contract](contract.md#open-obligations) says what it does say. A chip whose
+   boot ROM finds no valid image after a reset turns the pull-up on by itself, as
+   a USB device that waits for one, and stays silent here.
 
 The time in `keys` is how long the injector lets the report wait. The rest of the
 way takes up to 12.7 ms: 1.7 ms for the command, 1 ms to see that the time is
@@ -362,10 +370,10 @@ other. None of them needs another image.
 
 | Reset | How to trigger it while the pull-up is on | What the injector says then |
 | --- | --- | --- |
-| Power | Take the supply of the injector away, and give it back | `started` with the reset 1, power |
+| Power | Take the supply of the injector away, wait until its 3.3 V is near 0 V, and give it back. The serial adapter and a debugger can keep it up through its pins | `started` with the reset 1, power. The reset 2, brown-out, means that it had not gone down far enough: do it again |
 | The RUN pin | Pull RUN to ground, and let it go | `started` with the reset 3, the RUN pin |
 | The watchdog | With a debugger on the SWD pins, write 1 to WATCHDOG LOAD (0x400D8004) while the firmware runs. The counter is then at its end after a microsecond. Write again if the firmware has fed it in between | `started` with the reset 5, the watchdog ran out |
-| The USB controller alone | With the debugger, set bit 28 of RESETS RESET (0x40020000), and clear it again | `detached` with the cause `fault`, and no `started`: the firmware finds the controller changed |
+| The USB controller alone | With the debugger, set bit 28 of RESETS RESET (0x40020000), and clear it again | `detached` with the cause `fault`, and no `started`: the firmware finds the controller changed. Whether a register can be read while its controller is in the reset is not in the datasheet; if not, `started` with the reset 6, a fault |
 
 **The debugger writes these two registers and nothing else**: no flash, no
 one-time programmable memory, and no other image.
@@ -386,8 +394,14 @@ just before it has the debugger write WATCHDOG LOAD, and again when `started` is
 there. The pull-up was turned off before `started` could be sent
 ([CHIP-R05](requirements.md#chip-r05)), so it was on for less than the time in
 between. That holds only when the state in `started` says that the pull-up is off.
-The watchdog, 500 ms, and the longest such time of ten tries together have to be
-less than `link_timeout_ms`.
+The release and the watchdog, 750 ms, the packet with the `detach`, 10 ms with the
+delay of the serial adapter, and the longest such time of ten tries together have
+to be less than `link_timeout_ms`. With 1,500 ms, that time has to be less than
+740 ms.
+
+When the firmware restarts the chip itself, after a fault or because its main loop
+hung, it has turned the pull-up off before, and the latches keep it off. No reset
+of the table shows that.
 
 - The main loop does not have to hang for the reset by the watchdog, and that
   could not be used: the watch on the loop turns the pull-up off before the

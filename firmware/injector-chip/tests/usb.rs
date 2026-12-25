@@ -6,13 +6,16 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::pin;
-use std::task::{Context, Poll, Waker};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 
 use common::Chip;
 use embassy_usb_driver::{Bus as _, EndpointAddress, Event, Unsupported};
 use injector_chip::Register::{
-    Abort, AbortDone, FrameNumber, KeyboardBuffer, LineStateTuning, SerialStatus, StateWatchdog,
-    TransmitErrors,
+    Abort, AbortDone, FrameNumber, KeyboardBuffer, LineStateTuning, ReceiveErrors, SerialStatus,
+    StateWatchdog, TransmitErrors,
 };
 use injector_chip::{
     Back, Bus, FrameWatch, Heard, KEYBOARD, Keyboard, Registers, controller_faults, tune,
@@ -27,11 +30,12 @@ const FULL: u32 = 1 << 15;
 const WAITS: u32 = FULL | AVAILABLE | 8;
 
 const SUSPENDED: u32 = 1 << 4;
+const SETUP_RECEIVED: u32 = 1 << 17;
 const BUS_RESET: u32 = 1 << 19;
 /// SIE_STATUS, TRANS_COMPLETE.
 const TRANSACTION: u32 = 1 << 18;
-/// EP_TX_ERROR: those of the endpoint 0.
-const ERRORS_0: u32 = 0b11;
+/// SIE_STATUS, ENDPOINT_ERROR.
+const ENDPOINT_ERROR: u32 = 1 << 23;
 const IN_1: u32 = 1 << 2;
 
 // The tuning.
@@ -73,6 +77,24 @@ fn a_controller_that_is_not_as_it_was_set_is_a_fault() {
     }
 }
 
+// The time before the keyboard was connected.
+
+#[test]
+fn what_the_controller_saw_before_the_pull_up_was_on_is_not_the_board() {
+    // Both lines were low, and the library writes only zeros there.
+    let before = BUS_RESET | SETUP_RECEIVED;
+    let chip = Chip::new(&[(SerialStatus, before | TRANSACTION | SUSPENDED)]);
+    let keyboard = Keyboard::new(&chip);
+    keyboard.begin();
+    // After the line had 5 us to rise, at 150 MHz.
+    assert!(chip.waited() >= 750);
+    assert_eq!(chip.get(SerialStatus), TRANSACTION | SUSPENDED);
+    assert!(keyboard.will_write());
+    // One that comes afterwards is the board.
+    chip.set(SerialStatus, BUS_RESET);
+    assert!(!keyboard.will_write());
+}
+
 // The report that waits.
 
 #[test]
@@ -93,6 +115,17 @@ fn a_buffer_that_something_else_emptied_is_not_a_report_that_was_taken() {
     let chip = Chip::new(&[(KeyboardBuffer, 0)]);
     chip.before(SerialStatus, |chip| chip.set(SerialStatus, BUS_RESET));
     assert!(!Keyboard::new(&chip).is_taken());
+    // One that empties the buffer just before that is looked at.
+    let reset = |chip: &Chip| {
+        chip.set(SerialStatus, BUS_RESET);
+        chip.set(KeyboardBuffer, 0);
+    };
+    let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
+    chip.before(KeyboardBuffer, reset);
+    assert!(!Keyboard::new(&chip).is_taken());
+    let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
+    chip.before(KeyboardBuffer, reset);
+    assert_eq!(Keyboard::new(&chip).take_back(), Back::Disturbed);
     // What the library did, before the image asked for it.
     type Act = fn(&mut Bus<'_, '_, Library<'_>, Chip>);
     let acts: [Act; 4] = [
@@ -127,16 +160,26 @@ fn a_report_is_taken_back_while_the_controller_leaves_it_alone() {
         assert_eq!(
             chip.writes(),
             [
+                (AbortDone, IN_1),
                 (Abort, IN_1),
                 // The library flips the bit, so the next report goes out with
                 // the data packet of this one.
                 (KeyboardBuffer, next),
-                (AbortDone, IN_1),
                 (Abort, 0),
             ]
         );
-        assert_eq!(chip.get(AbortDone), 0);
     }
+}
+
+#[test]
+fn what_the_controller_said_the_last_time_does_not_count() {
+    let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
+    let keyboard = Keyboard::new(&chip);
+    assert_eq!(keyboard.take_back(), Back::Returned);
+    chip.set(KeyboardBuffer, WAITS);
+    // It is sending the next one.
+    chip.busy.set(true);
+    assert_eq!(keyboard.take_back(), Back::Stuck);
 }
 
 #[test]
@@ -159,17 +202,19 @@ fn a_missing_acknowledgment_counts_from_the_report_on() {
         (TransmitErrors, 1 << 3),
     ];
     for (register, error) in errors {
-        let chip = Chip::new(&[
-            (SerialStatus, TRANSACTION | SUSPENDED),
-            (TransmitErrors, ERRORS_0),
-        ]);
-        let before = chip.get(register);
-        chip.set(register, before | error);
+        // Also the count of another endpoint, which would keep one of the bits.
+        for (counter, count) in [(TransmitErrors, 1), (ReceiveErrors, 1), (ReceiveErrors, 2)] {
+            let status = TRANSACTION | SUSPENDED;
+            let chip = Chip::new(&[(SerialStatus, status | ENDPOINT_ERROR), (counter, count)]);
+            chip.set(register, chip.get(register) | error);
+            assert!(Keyboard::new(&chip).will_write());
+            assert_eq!(chip.get(TransmitErrors), 0);
+            assert_eq!(chip.get(ReceiveErrors), 0);
+            // Nothing else is cleared.
+            assert_eq!(chip.get(SerialStatus), status);
+        }
+        let chip = Chip::default();
         let keyboard = Keyboard::new(&chip);
-        assert!(keyboard.will_write());
-        // Nothing else is cleared.
-        assert_eq!(chip.get(register), before);
-        chip.set(SerialStatus, 0);
         chip.set(KeyboardBuffer, WAITS);
         assert_eq!(keyboard.take_back(), Back::Returned);
         chip.set(KeyboardBuffer, WAITS);
@@ -192,8 +237,10 @@ fn a_controller_that_does_not_leave_the_report_alone_is_stuck() {
     assert_eq!(Keyboard::new(&chip).take_back(), Back::Stuck);
     assert_eq!(chip.get(KeyboardBuffer), WAITS);
     assert_eq!(chip.get(Abort), 0);
-    // It waited for 50,000 cycles, a third of a millisecond, and not forever.
-    assert_eq!(chip.waited(), 50_000);
+    // It waited for longer than an exchange with the endpoint takes, 0.1 ms at
+    // 150 MHz, and for less than a millisecond, also when each of these cycles is
+    // three.
+    assert!((15_000..50_000).contains(&chip.waited()));
 }
 
 // The bus of the library.
@@ -206,7 +253,7 @@ fn keyboard() -> EndpointAddress {
 /// the events that the test wants.
 struct Library<'c> {
     chip: &'c Chip,
-    events: RefCell<VecDeque<Event>>,
+    events: Rc<RefCell<VecDeque<Event>>>,
     calls: RefCell<Vec<(u8, bool)>>,
 }
 
@@ -214,7 +261,7 @@ impl<'c> Library<'c> {
     fn new(chip: &'c Chip) -> Library<'c> {
         Library {
             chip,
-            events: RefCell::default(),
+            events: Rc::default(),
             calls: RefCell::default(),
         }
     }
@@ -291,9 +338,9 @@ fn a_halt_drops_the_report_and_begins_again_with_data0() {
         assert_eq!(
             chip.writes(),
             [
+                (AbortDone, IN_1),
                 (Abort, IN_1),
                 (KeyboardBuffer, STALL),
-                (AbortDone, IN_1),
                 (Abort, 0),
                 (KeyboardBuffer, STALL),
             ]
@@ -339,12 +386,46 @@ fn the_end_of_a_halt_configures_no_keyboard_that_has_no_configuration() {
 }
 
 #[test]
-fn a_halt_is_carried_out_even_when_the_controller_is_stuck() {
-    let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
-    chip.busy.set(true);
-    let slot = Keyboard::new(&chip);
-    Bus::new(Library::new(&chip), &slot).endpoint_set_stalled(keyboard(), true);
-    assert_eq!(chip.get(KeyboardBuffer), STALL);
+fn a_configuration_begins_with_data0_also_while_a_report_goes_out() {
+    for enabled in [true, false] {
+        let chip = Chip::default();
+        let slot = Keyboard::new(&chip);
+        let mut bus = configured(&chip, &slot);
+        chip.set(KeyboardBuffer, WAITS);
+        // The controller writes the buffer when the report is out.
+        chip.before(AbortDone, |chip| chip.set(KeyboardBuffer, 8));
+        bus.endpoint_set_enabled(keyboard(), enabled);
+        assert_eq!(chip.get(KeyboardBuffer), DATA1);
+        assert_eq!(
+            chip.writes(),
+            [
+                (AbortDone, IN_1),
+                (Abort, IN_1),
+                (KeyboardBuffer, DATA1),
+                (Abort, 0),
+            ]
+        );
+        assert_eq!(slot.faults(), Faults::NONE);
+    }
+}
+
+#[test]
+fn what_the_board_asks_for_is_done_even_when_the_controller_is_stuck() {
+    type Act = fn(&mut Bus<'_, '_, Library<'_>, Chip>);
+    let acts: [(Act, u32); 2] = [
+        (|bus| bus.endpoint_set_stalled(keyboard(), true), STALL),
+        (|bus| bus.endpoint_set_enabled(keyboard(), true), DATA1),
+    ];
+    for (act, buffer) in acts {
+        let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
+        chip.busy.set(true);
+        let slot = Keyboard::new(&chip);
+        assert_eq!(slot.faults(), Faults::NONE);
+        act(&mut Bus::new(Library::new(&chip), &slot));
+        assert_eq!(chip.get(KeyboardBuffer), buffer);
+        // It may have written the buffer afterwards.
+        assert_eq!(slot.faults(), Faults::CONTROLLER);
+    }
 }
 
 #[test]
@@ -383,12 +464,28 @@ fn a_driver_that_reports_a_suspension_forever_lets_the_others_run() {
     let chip = Chip::default();
     let slot = Keyboard::new(&chip);
     let library = Library::new(&chip);
-    library.events.replace([Event::Suspend; 100].into());
+    let events = library.events.clone();
+    events.replace([Event::Suspend, Event::Resume].repeat(50).into());
     let mut bus = Bus::new(library, &slot);
     let mut poll = pin!(bus.poll());
-    let mut context = Context::from_waker(Waker::noop());
-    for _ in 0..100 {
+    let wakes = Arc::new(Wakes::default());
+    let waker = wakes.clone().into();
+    let mut context = Context::from_waker(&waker);
+    // One at a time, and it asks to be called again.
+    for seen in 1..=100 {
         assert_eq!(poll.as_mut().poll(&mut context), Poll::Pending);
+        assert_eq!(events.borrow().len(), 100 - seen);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), seen as u32);
+    }
+}
+
+/// Counts how often a task is to be called again.
+#[derive(Default)]
+struct Wakes(AtomicU32);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -416,7 +513,9 @@ fn a_bus_reset_ends_what_came_before_it() {
 #[test]
 fn the_bus_runs_while_its_frames_are_counted() {
     let chip = Chip::default();
-    let mut frames = FrameWatch::default();
+    // The number of a frame from before the keyboard was connected.
+    chip.set(FrameNumber, 700);
+    let mut frames = FrameWatch::new(&chip);
     assert_eq!(frames.look(&chip, 0), Frames::Stopped);
     assert_eq!(frames.look(&chip, 10_000), Frames::Stopped);
     chip.set(FrameNumber, 1);

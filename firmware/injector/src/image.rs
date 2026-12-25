@@ -7,16 +7,16 @@ use embassy_executor::Spawner;
 use embassy_futures::select::select;
 use embassy_rp::config::Config;
 use embassy_rp::peripherals::USB;
+use embassy_rp::usb::{Endpoint, In};
 use embassy_rp::{Peri, bind_interrupts, usb};
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use injector_chip::device::{self, Memory};
 use injector_chip::{Keyboard, begin, controller_faults, pullup, tune, watchdog};
 use injector_logic::{Injector, Input, Output, WATCHDOG_US};
 use kyto_link::{Faults, Reset};
 
-use crate::board::{self, MAIN_LOOP, restart};
+use crate::board::{self, BoardWentOn, MAIN_LOOP, restart};
 use crate::identity::identity;
-use crate::keyboard::{Connected, now};
 use crate::registers::Hardware;
 use crate::serial::Serial;
 
@@ -25,8 +25,15 @@ use crate::serial::Serial;
 const PASS: Duration = Duration::from_micros(100);
 
 bind_interrupts!(struct Interrupts {
-    USBCTRL_IRQ => usb::InterruptHandler<USB>;
+    USBCTRL_IRQ => BoardWentOn, usb::InterruptHandler<USB>;
 });
+
+type Connected<'a> = injector_chip::Connected<'a, 'static, Endpoint<'a, USB, In>, Hardware>;
+
+/// The clock of the injector, in microseconds since its start.
+fn now() -> u64 {
+    Instant::now().as_micros()
+}
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -74,7 +81,7 @@ impl Image {
         }
         let driver = pullup::Driver::new(library, &reports, &Hardware);
         let (mut keyboard, endpoint) = device::connect(driver, &mut memory);
-        let mut connected = Connected::new(&reports, endpoint);
+        let mut connected = Connected::new(&reports, &Hardware, endpoint, now);
         let is_on = Input::PullUp(pullup::is_on(&Hardware));
         if self.give(is_on, Some(&mut connected)).is_break() {
             return;

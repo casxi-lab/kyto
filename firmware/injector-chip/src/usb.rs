@@ -31,7 +31,8 @@ const STATE_FIRED: u32 = 1 << 20;
 
 /// Section 12.7.5, SIE_STATUS.
 const SUSPENDED: u32 = 1 << 4;
-const BUS_RESET: u32 = 1 << 19;
+pub(crate) const SETUP_RECEIVED: u32 = 1 << 17;
+pub(crate) const BUS_RESET: u32 = 1 << 19;
 
 /// Section 12.7.5, SIE_STATUS, bits 23 to 27: no acknowledgment came in time,
 /// what came was damaged, or an endpoint counted an error. The manual does not
@@ -40,20 +41,28 @@ const LINE_ERRORS: u32 = 0x1f << 23;
 
 /// Section 12.7.5, EP_TX_ERROR: the count of the endpoint 1.
 const KEYBOARD_ERRORS: u32 = 0b11 << 2;
+/// The counts of all endpoints in EP_TX_ERROR and in EP_RX_ERROR.
+const ALL_ERRORS: u32 = !0;
 
 /// The endpoint 1 IN in EP_ABORT and EP_ABORT_DONE (section 12.7.5).
 const KEYBOARD_ABORT: u32 = 1 << 2;
 
 /// Section 12.7.3.7.4, for the first of the two buffers.
-const AVAILABLE: u32 = 1 << 10;
+pub(crate) const AVAILABLE: u32 = 1 << 10;
 const STALL: u32 = 1 << 11;
 const DATA1: u32 = 1 << 13;
 
-/// How often to look whether the controller left the endpoint alone, and the
-/// cycles of the processor between two looks. All of them are 0.3 ms at
-/// 150 MHz; the longest exchange with the endpoint takes less than 0.1 ms.
-const LOOKS: u32 = 500;
+/// How often to look whether the controller left an endpoint alone, and the
+/// cycles of the processor between two looks. All of them are at least 0.13 ms
+/// at 150 MHz, and the longest exchange with an endpoint takes less than 0.1 ms.
+/// On the chip they are 0.4 ms, since a turn of the loop that waits takes three
+/// cycles and not one (section 3.7.4.9.7).
+const LOOKS: u32 = 200;
 const BETWEEN_LOOKS: u32 = 100;
+
+/// How long D+ needs to rise once the pull-up is on, in cycles of the processor:
+/// at least 6 us at 150 MHz.
+const RISES: u32 = 1000;
 
 /// Puts back what the library's `Driver::new` clears, and starts the watchdog
 /// on the state machine of the controller. To be called after each
@@ -120,6 +129,9 @@ pub struct Keyboard<'r, R> {
     /// Whether the board gave the keyboard a configuration, also during a halt.
     has_configuration: Cell<bool>,
     pending: Cell<Pending>,
+    /// Whether the controller once did not leave the endpoint alone when the
+    /// board configured or halted it.
+    is_stuck: Cell<bool>,
 }
 
 impl<'r, R: Registers> Keyboard<'r, R> {
@@ -131,6 +143,28 @@ impl<'r, R: Registers> Keyboard<'r, R> {
                 reset: false,
                 configured: None,
             }),
+            is_stuck: Cell::new(false),
+        }
+    }
+
+    /// Clears what the controller took for a bus reset before the pull-up was
+    /// on: both lines are low then for longer than the 2.5 us of a reset, and the
+    /// library's `Driver::new` does not clear it, since only a one does. To be
+    /// called just after the pull-up went on. The board resets the bus 100 ms
+    /// after it saw the keyboard at the earliest (USB 2.0, section 7.1.7.3), so
+    /// nothing that it did is lost.
+    pub fn begin(&self) {
+        self.registers.wait(RISES);
+        self.registers
+            .write(Register::SerialStatus, BUS_RESET | SETUP_RECEIVED);
+    }
+
+    /// What the controller did wrong; see also [`controller_faults`].
+    pub fn faults(&self) -> Faults {
+        if self.is_stuck.get() {
+            Faults::CONTROLLER
+        } else {
+            Faults::NONE
         }
     }
 
@@ -186,10 +220,12 @@ impl<'r, R: Registers> Keyboard<'r, R> {
         if self.is_disturbed() {
             return false;
         }
-        // Writing ones clears these bits, and nothing else.
+        // Writing ones clears these bits, and nothing else. The counts go first,
+        // those of the endpoint 0 as well: the manual does not say whether the
+        // bit for all of them (23) can be cleared while one is not zero.
+        self.registers.write(Register::TransmitErrors, ALL_ERRORS);
+        self.registers.write(Register::ReceiveErrors, ALL_ERRORS);
         self.registers.write(Register::SerialStatus, LINE_ERRORS);
-        self.registers
-            .write(Register::TransmitErrors, KEYBOARD_ERRORS);
         true
     }
 
@@ -209,7 +245,7 @@ impl<'r, R: Registers> Keyboard<'r, R> {
     /// Looks once more whether the board took the report, and takes it back if
     /// not.
     pub fn take_back(&self) -> Back {
-        let back = self.alone(|registers| {
+        let back = alone(self.registers, KEYBOARD_ABORT, |registers| {
             let buffer = registers.read(Register::KeyboardBuffer);
             if self.is_disturbed() {
                 return Back::Disturbed;
@@ -237,12 +273,7 @@ impl<'r, R: Registers> Keyboard<'r, R> {
     fn halt(&self, halted: bool) {
         // The library flips the data packet before it writes a report.
         let buffer = if halted { STALL } else { DATA1 };
-        let write = |registers: &R| registers.write(Register::KeyboardBuffer, buffer);
-        if self.alone(write).is_none() {
-            // Better at once than not at all; the watchdog on the state machine
-            // reports the controller.
-            write(self.registers);
-        }
+        self.change(|| self.registers.write(Register::KeyboardBuffer, buffer));
         // Without a configuration no report goes out, halted or not.
         if self.has_configuration.get() {
             self.hear(if halted {
@@ -253,23 +284,38 @@ impl<'r, R: Registers> Keyboard<'r, R> {
         }
     }
 
-    /// Carries out `change` while the controller leaves the endpoint alone and
-    /// answers the board that it has nothing (section 12.7.5, EP_ABORT and
-    /// EP_ABORT_DONE). `None` if the controller does not leave it.
-    fn alone<T>(&self, change: impl FnOnce(&R) -> T) -> Option<T> {
-        let registers = self.registers;
-        registers.write(Register::Abort, KEYBOARD_ABORT);
-        let mut looks = 0..LOOKS;
-        let left = looks.any(|_| {
-            registers.wait(BETWEEN_LOOKS);
-            registers.read(Register::AbortDone) & KEYBOARD_ABORT != 0
-        });
-        let changed = left.then(|| change(registers));
-        // Writing a one clears it.
-        registers.write(Register::AbortDone, KEYBOARD_ABORT);
-        registers.write(Register::Abort, 0);
-        changed
+    /// Carries out what the board asked for at the endpoint. When the controller
+    /// does not leave it alone that is a fault, and better at once than not at
+    /// all.
+    fn change(&self, mut change: impl FnMut()) {
+        if alone(self.registers, KEYBOARD_ABORT, |_| change()).is_none() {
+            change();
+            self.is_stuck.set(true);
+        }
     }
+}
+
+/// Carries out `change` while the controller leaves these endpoints alone and
+/// answers the board that they have nothing (section 12.7.5, EP_ABORT and
+/// EP_ABORT_DONE). `None` if the controller does not leave them. An interrupt
+/// may do the same with other endpoints in between: it puts EP_ABORT back.
+pub(crate) fn alone<R: Registers, T>(
+    registers: &R,
+    endpoints: u32,
+    change: impl FnOnce(&R) -> T,
+) -> Option<T> {
+    // Writing ones clears what is left from the time before.
+    registers.write(Register::AbortDone, endpoints);
+    let others = registers.read(Register::Abort);
+    registers.write(Register::Abort, others | endpoints);
+    let mut looks = 0..LOOKS;
+    let left = looks.any(|_| {
+        registers.wait(BETWEEN_LOOKS);
+        registers.read(Register::AbortDone) & endpoints == endpoints
+    });
+    let changed = left.then(|| change(registers));
+    registers.write(Register::Abort, others);
+    changed
 }
 
 /// The library's bus, with what it leaves out for the endpoint of the
@@ -313,16 +359,23 @@ impl<B: driver::Bus, R: Registers> driver::Bus for Bus<'_, '_, B, R> {
         }
     }
 
+    /// The library writes the buffer, also while the controller sends it. What the
+    /// controller writes there afterwards would undo that the next report goes out
+    /// with DATA0.
     fn endpoint_set_enabled(&mut self, endpoint: EndpointAddress, enabled: bool) {
-        self.library.endpoint_set_enabled(endpoint, enabled);
-        if u8::from(endpoint) == KEYBOARD {
-            self.keyboard.has_configuration.set(enabled);
-            self.keyboard.hear(if enabled {
-                Heard::Configured
-            } else {
-                Heard::Deconfigured
-            });
+        let library = &mut self.library;
+        if u8::from(endpoint) != KEYBOARD {
+            library.endpoint_set_enabled(endpoint, enabled);
+            return;
         }
+        self.keyboard
+            .change(|| library.endpoint_set_enabled(endpoint, enabled));
+        self.keyboard.has_configuration.set(enabled);
+        self.keyboard.hear(if enabled {
+            Heard::Configured
+        } else {
+            Heard::Deconfigured
+        });
     }
 
     fn endpoint_set_stalled(&mut self, endpoint: EndpointAddress, stalled: bool) {
@@ -366,7 +419,7 @@ async fn give_way() {
 const FRAMES_US: u64 = 5_000;
 
 /// Whether the board runs the bus, by the numbers of its frames.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct FrameWatch {
     number: u32,
     /// When the number changed last.
@@ -374,8 +427,17 @@ pub struct FrameWatch {
 }
 
 impl FrameWatch {
-    /// To be called at least every millisecond, from the time that the USB
-    /// controller is set up.
+    /// The controller keeps the number of the last frame, also from the time
+    /// before the keyboard was connected.
+    pub fn new(registers: &impl Registers) -> FrameWatch {
+        FrameWatch {
+            number: registers.read(Register::FrameNumber),
+            changed: None,
+        }
+    }
+
+    /// To be called at least every millisecond, from the time that the pull-up
+    /// went on.
     pub fn look(&mut self, registers: &impl Registers, now: u64) -> Frames {
         let number = registers.read(Register::FrameNumber);
         if number != self.number {

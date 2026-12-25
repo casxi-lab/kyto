@@ -152,7 +152,8 @@ released.
 **A main loop that hangs is noticed before the watchdog ends it.** When it did not
 run for 100 ms, and at the latest after 110 ms, an interrupt says so, and
 [CHIP-R05](#chip-r05) follows. The watchdog, at 500 ms, is for a chip on which
-interrupts do not run either.
+interrupts do not run either. Both count the crystal: neither ends a chip whose
+crystal stopped.
 
 ## The code for the chip
 
@@ -185,8 +186,9 @@ is that of the look, which is one pass of the main loop later at most.
 ### CHIP-R03
 
 **A report is taken back without losing track of it.** That happens only while
-the controller leaves the endpoint alone, and when it does not do so in 0.3 ms at
-150 MHz, that is a fault. A report that the board took at the last moment is
+the controller leaves the endpoint alone, and when it does not do so in 0.4 ms at
+150 MHz, that is a fault. So it is when the board configures the keyboard or halts
+its endpoint. A report that the board took at the last moment is
 taken. That a report still waited is said only when, since it was written, no
 acknowledgment was missing and the controller counted no error of the line; else
 the board may have it. The next report goes out in the data packet of the one that
@@ -212,9 +214,21 @@ was, by which a command from before is known.
 ### CHIP-R06
 
 **The bus counts as running only while its frames come.** It is suspended when the
-controller says so, and stands still when no new frame came for 5 ms.
+controller says so, and stands still when no new frame came for 5 ms. So a bus
+that stopped less than that before the time of a report was over still counts as
+running. A frame from before the keyboard was connected does not count, nor does a
+bus reset that the controller saw then.
 
 ### CHIP-R07
 
 **The board gets keys only by a report that has a word.** The keyboard refuses the
 requests by which the board could read a report otherwise or let one be repeated.
+
+### CHIP-R08
+
+**The board gets no answer to a request that it gave up.** It ends a control
+transfer at any time, by the next one or by a bus reset. From then on nothing more
+is handed to the USB controller for the first one, and what waits there already is
+kept back in the interrupt that says that the next request came. Else the board
+would take it for the answer to that one, and would not find the keyboard though
+it did nothing wrong.

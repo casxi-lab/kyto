@@ -289,10 +289,10 @@ fn only_an_accepted_command_of_the_session_is_a_sign_of_life() {
     // So are they before the keyboard is connected, and so is `attach`.
     let mut bench = Bench::new();
     bench.now = OFF_US;
-    assert_eq!(bench.command(1, OPEN), None);
-    bench.now += LAPSE_US - 1;
-    assert_eq!(bench.command(2, BEAT), None);
-    bench.now += LAPSE_US - 1;
+    for command in [OPEN, BEAT, OPEN] {
+        assert_eq!(bench.command(1, command), None);
+        bench.now += LAPSE_US - 1;
+    }
     assert_eq!(bench.command(3, ATTACH), Some(Output::Connect));
     assert_eq!(bench.give(Input::PullUp(true)), None);
     bench.now += LAPSE_US - 1;
@@ -542,6 +542,35 @@ fn a_release_that_may_be_a_repetition_is_not_confirmed() {
     }
 }
 
+// The limits.
+
+#[test]
+fn what_a_limit_asks_for_is_kept_whatever_comes_with_it() {
+    for input in [
+        Input::Tick,
+        Input::BadFrame,
+        Input::PullUp(true),
+        Input::Bus(BusEvent::Frames(Frames::Running)),
+        Input::Fault(Faults::NONE),
+        Input::Command(4, Command::Status),
+        Input::Command(4, BEAT),
+        Input::Command(4, Command::Detach),
+    ] {
+        // The report without keys after a lapse.
+        let mut bench = Bench::configured();
+        let pressed = bench.keys(3, 100, A);
+        bench.taken(pressed);
+        bench.now += LAPSE_US;
+        release_of(bench.give(input));
+        // The way back of a report whose time is over.
+        let mut bench = Bench::configured();
+        let ticket = bench.keys(3, 100, A);
+        bench.now += 100 * MS;
+        let output = bench.give(input);
+        assert_eq!(output, Some(Output::TakeBack { ticket }), "{input:?}");
+    }
+}
+
 // After a reset.
 
 #[test]
@@ -768,8 +797,10 @@ fn a_detach_during_a_release_changes_only_its_answer() {
     let pressed = bench.keys(3, 100, A);
     bench.taken(pressed);
     bench.replies();
-    let lapse = bench.now + LAPSE_US;
-    let release = release_of(bench.wait(LAPSE_US));
+    // The time is that at which the injector saw it.
+    bench.now += LAPSE_US + MS;
+    let lapse = bench.now;
+    let release = release_of(bench.give(Input::Tick));
     for (sequence, command) in [(4, BEAT), (5, OPEN), (6, ATTACH), (7, keys(A))] {
         assert_eq!(bench.command(sequence, command), None);
         let releasing = refused(command.kind(), Reason::Releasing);
@@ -935,6 +966,7 @@ fn a_fault_turns_the_pull_up_off_at_once() {
     bench.keys(3, 100, A);
     bench.replies();
     assert_eq!(bench.give(Input::Fault(Faults::NONE)), None);
+    bench.now += MS;
     let output = bench.give(Input::Fault(Faults::CONTROLLER));
     assert_eq!(output, Some(Output::Disconnect));
     assert_eq!(bench.give(Input::PullUp(false)), None);
@@ -950,6 +982,10 @@ fn a_fault_turns_the_pull_up_off_at_once() {
         ]
     );
     assert_eq!(bench.state().faults, Faults::CONTROLLER);
+    // Another one does not take its place.
+    assert_eq!(bench.give(Input::Fault(Faults::LINE_STATE)), None);
+    let both = Faults::CONTROLLER.with(Faults::LINE_STATE);
+    assert_eq!(bench.state().faults, both);
 }
 
 #[test]
@@ -1010,13 +1046,16 @@ fn a_fault_from_before_attach_refuses_it() {
         let mut bench = Bench::new();
         assert_eq!(bench.give(Input::Fault(fault)), None);
         assert_eq!(bench.give(Input::Fault(Faults::NONE)), None);
-        bench.now = OFF_US;
-        assert_eq!(bench.command(1, OPEN), None);
-        assert_eq!(bench.command(2, ATTACH), None);
-        assert_eq!(
-            bench.replies()[1],
-            (2, refused(CommandKind::Attach, Reason::Fault))
-        );
+        // Waiting would not help, so it comes before `too-soon`.
+        for now in [0, OFF_US] {
+            bench.now = now;
+            assert_eq!(bench.command(1, OPEN), None);
+            assert_eq!(bench.command(2, ATTACH), None);
+            assert_eq!(
+                bench.replies()[1],
+                (2, refused(CommandKind::Attach, Reason::Fault))
+            );
+        }
         assert_eq!(bench.state().faults, fault);
     }
 }
@@ -1182,6 +1221,23 @@ fn an_answer_to_detach_does_not_hide_a_lapse() {
             (0, detached(Cause::Lapse, Release::NotConfirmed, lapse)),
             (5, detached(Cause::Asked, Release::NotConfirmed, bench.now)),
         ]
+    );
+    // The last one stands where the first one stood.
+    for (sequence, command) in [
+        (6, Command::Detach),
+        (7, Command::Status),
+        (8, Command::Detach),
+    ] {
+        let _ = bench.command(sequence, command);
+        assert_eq!(bench.give(Input::PullUp(false)), None);
+    }
+    let replies = bench.replies();
+    assert!(
+        matches!(
+            replies[..],
+            [(8, Reply::Detached { .. }), (7, Reply::Done { .. })]
+        ),
+        "{replies:?}"
     );
 }
 

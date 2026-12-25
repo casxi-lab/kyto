@@ -1,4 +1,5 @@
-//! One packet of each kind, with fields that differ from each other.
+//! One packet of each kind. Fields next to each other have different bytes, so
+//! that a change of their order shows in `frames.txt`.
 
 use kyto_link::{
     Answer, Cause, Chip, Command, CommandKind, Faults, Frames, Identity, KeyReport, Product,
@@ -40,11 +41,11 @@ pub fn answers() -> Vec<Answer> {
     };
     [
         Reply::Identity(Identity {
-            link: 1,
+            link: 4,
             product: Product::KeyInjector,
             version: [3, 0, 7],
             chip: Chip::Rp2350,
-            stepping: 2,
+            stepping: 5,
             length: 0x0001_2340,
             image: core::array::from_fn(|at| at as u8 * 8),
         }),
@@ -65,7 +66,7 @@ pub fn answers() -> Vec<Answer> {
         },
         Reply::Detached {
             cause: Cause::Lapse,
-            release: Release::NotConfirmed,
+            release: Release::Confirmed,
             since_us: 0x5152_5354_5556_5758,
         },
         Reply::Started,

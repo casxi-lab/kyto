@@ -45,8 +45,8 @@ zero in it, and then one zero. It has at most 160 bytes with that zero.
   kind. It does not answer it. It also drops a command, other than `detach`, that
   comes while more than three answers wait to be sent.
 - `firmware/link/tests/frames.txt` has one frame of each kind.
-- A change of the form of a frame, of a field or of the byte of a value gives the
-  link version the next number.
+- A new kind or value gives the link version the next number, and so does a change
+  of the form of a frame, of a field, or of the byte or the meaning of a value.
 
 ## Commands
 
@@ -137,7 +137,7 @@ from one packet to the next:
 | --- | --- | --- |
 | 0 | `not-asked` | The time was over, the bus ran all the time, and the report still waited |
 | 1 | `bus-reset` | The board reset the bus in between |
-| 2 | `reconfigured` | The board configured the keyboard again or took the configuration away, or halted its endpoint or ended a halt |
+| 2 | `reconfigured` | The board configured the keyboard again or took the configuration away, or halted its endpoint or asked to end a halt, also when there was none |
 | 3 | `bus-stopped` | The time was over, and the bus did not run at some time since the report was given to the USB controller |
 | 4 | `controller-fault` | The injector found a fault in itself |
 | 5 | `unacknowledged` | The time was over. The report had gone out, and no acknowledgment of it arrived |
@@ -224,9 +224,13 @@ depends on them:
 5. **Before each `keys` ask `status`** until USB is `configured`. This wait is part
    of the step that sends the keys, and not of the `attach`: a board that gets its
    payload over USB does not run yet then. It counts into the `taken_within_ms` of
-   the step, and the report counts as sent when it begins. When less than 50 ms are
-   left, send no `keys`: `taken` is `"no"`, and `usb` is that of the last state.
-   When `keys` is refused as `not-configured`, that changed in between: ask again.
+   the step, and the report counts as sent when it begins. When `keys` is refused as
+   `not-configured`, that changed in between: ask again. When less than 50 ms are
+   left, send no `keys`. The board is to blame for that when one of the last two
+   `status` said that USB is not `configured` and no answer went missing since
+   then: `taken` is `"no"`, and `usb` is that of the last state. Else the time went
+   by without a word on the board, as when the line lost an answer: `taken` is
+   `"unknown"`.
 6. **One `keys` for each change** of the keys that are held, and the next one
    only after the word on the one before. To release every key is a `keys`
    without keys and modifiers.
@@ -265,7 +269,7 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 | --- | --- |
 | `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
 | `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000 |
-| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and USB not `configured` in time: `"no"`. Any other `not-taken` or refusal of `keys`, and no word when the time is over: `"unknown"`, with a `device_error` that names it |
+| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because the board did not configure the keyboard in time (step 5): `"no"`. Any other `not-taken` or refusal of `keys`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, with a `device_error` that names it |
 | `inject`: `usb` | The USB field of `not-taken`, or of the state |
 | `inject`: `injector_ns` | The time in `taken`, times 1,000 |
 | `device_error` | Between the `done` of `attach` and the `detach`: a `started`, a `detached`, or a refused `beat` |

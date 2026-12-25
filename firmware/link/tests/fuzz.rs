@@ -90,8 +90,9 @@ fn line_of(packet: &[u8], crc: [u8; 2], line: &mut Vec<u8>) {
     line.push(0);
 }
 
-/// One case: the bytes of a line.
-fn case(rng: &mut Rng, packets: &[Vec<u8>], line: &mut Vec<u8>) {
+/// One case: the bytes of a line. Whether its last frame has to be read,
+/// whatever comes before it.
+fn case(rng: &mut Rng, packets: &[Vec<u8>], line: &mut Vec<u8>) -> bool {
     line.clear();
     let mut packet = packets[rng.below(packets.len())].clone();
     let way = rng.below(8);
@@ -101,7 +102,7 @@ fn case(rng: &mut Rng, packets: &[Vec<u8>], line: &mut Vec<u8>) {
             let length = rng.below(2 * MAX_FRAME);
             line.extend((0..length).map(|_| rng.byte()));
             line.push(0);
-            return;
+            return false;
         }
         // The line of a right frame, changed or cut, before another one.
         1 | 2 => {
@@ -113,7 +114,8 @@ fn case(rng: &mut Rng, packets: &[Vec<u8>], line: &mut Vec<u8>) {
                 line.drain(..at);
             }
             line_of(&packet, crc(&packet), line);
-            return;
+            // The changed byte can be the zero between the two.
+            return way == 2;
         }
         // Another kind or another length.
         3 => packet[0] = rng.byte(),
@@ -131,22 +133,30 @@ fn case(rng: &mut Rng, packets: &[Vec<u8>], line: &mut Vec<u8>) {
         }
     }
     line_of(&packet, crc(&packet), line);
+    false
 }
 
 /// What a line gives: every packet writes the bytes again that it was read
-/// from. Returns the kinds and the errors.
-fn read<P: Packet>(line: &[u8], seen: &mut BTreeSet<u8>, errors: &mut BTreeSet<FrameError>) {
+/// from. Gives the kinds and the errors, and whether the last frame was right.
+fn read<P: Packet>(
+    line: &[u8],
+    seen: &mut BTreeSet<u8>,
+    errors: &mut BTreeSet<FrameError>,
+) -> bool {
     let mut receiver = Receiver::new();
     let mut start = 0;
+    let mut right = false;
     for (at, &byte) in line.iter().enumerate() {
         match receiver.push::<P>(byte) {
             Some(Ok((sequence, packet))) => {
                 let mut frame = [0; MAX_FRAME];
                 assert_eq!(encode(sequence, &packet, &mut frame), &line[start..=at]);
                 seen.insert(packet_of(&line[start..=at])[0]);
+                right = true;
             }
             Some(Err(error)) => {
                 errors.insert(error);
+                right = false;
             }
             None => {}
         }
@@ -154,6 +164,7 @@ fn read<P: Packet>(line: &[u8], seen: &mut BTreeSet<u8>, errors: &mut BTreeSet<F
             start = at + 1;
         }
     }
+    right
 }
 
 fn fuzz<P: Packet>(packets: &[P], cases: u64) {
@@ -166,9 +177,10 @@ fn fuzz<P: Packet>(packets: &[P], cases: u64) {
     let mut line = Vec::new();
     for index in 0..cases {
         let mut rng = Rng(SEED ^ index.wrapping_mul(0x2545_f491_4f6c_dd1d));
-        case(&mut rng, &packets, &mut line);
+        let last = case(&mut rng, &packets, &mut line);
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            read::<P>(&line, &mut seen, &mut errors);
+            let right = read::<P>(&line, &mut seen, &mut errors);
+            assert!(right || !last, "the frame after a cut one");
         }));
         assert!(failed.is_ok(), "case {index}: {line:02x?}");
     }

@@ -22,12 +22,13 @@ that calls `Injector::handle` stand at the top of
 In short: it carries out every output before the next input; it gives the time
 at least every millisecond; it reads the pull-up back at the start, after each
 change and every few milliseconds; it takes a halt of the keyboard's endpoint
-for the loss of the configuration; it frees the buffer of a report before it
-gives its word; it says that a report was taken only when nothing but the board
-can have emptied the buffer, and that it still waited only when no
-acknowledgment was missed; and after a report that it took back it sends the
-next one in the same data packet, DATA0 or DATA1. The tests of the decisions
-take these rules for granted.
+for the loss of the configuration, and a request to end one for a new one; it
+frees the buffer of a report before it gives its word; it says that a report was
+taken only when nothing but the board can have emptied the buffer, and that it
+still waited only when no acknowledgment was missed and after it said whether
+the bus runs; and after a report that it took back it sends the next one in the
+same data packet, DATA0 or DATA1. The tests of the decisions take these rules
+for granted.
 
 ## Requirement tests
 
@@ -54,6 +55,7 @@ against the requirements and the tests.
 | [INJ-R02](requirements.md#inj-r02) | `a_command_from_before_a_reset_is_refused` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R03](requirements.md#inj-r03) | `a_second_attach_is_refused_and_changes_nothing` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R04](requirements.md#inj-r04) | `a_lapse_releases_the_keys_before_the_pull_up_goes_off` | `firmware/injector-logic/tests/rules.rs` | negative |
+| [INJ-R04](requirements.md#inj-r04), [INJ-R07](requirements.md#inj-r07) | `what_a_limit_asks_for_is_kept_whatever_comes_with_it` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R04](requirements.md#inj-r04) | `a_report_that_waits_goes_before_the_release` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R05](requirements.md#inj-r05) | `a_release_that_is_not_taken_turns_the_pull_up_off_all_the_same` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R05](requirements.md#inj-r05) | `a_report_without_keys_that_waits_is_waited_for_as_well` | `firmware/injector-logic/tests/rules.rs` | negative |

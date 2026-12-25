@@ -40,9 +40,10 @@ wrong frame is dropped with its reason and gives no packet.
 
 **Both ends use the same package.** The firmware and the bench tool take the
 frames from `firmware/link`, and both read and write the same example frames.
-The two ends can be built from different revisions of it, so a change of the
-form of a frame, of a field or of the byte of a value gives the link version the
-next number.
+The two ends can be built from different revisions of it, and drop a frame with
+a byte that they do not know. So a new kind or value gives the link version the
+next number, and so does a change of the form of a frame, of a field, or of the
+byte or the meaning of a value.
 
 ## The key injector
 
@@ -77,8 +78,8 @@ earlier one.
 
 **The pull-up goes off in time, whatever the board does.** It goes off at the
 latest 250 ms after the lapse or the first `detach`, and at once when no key can
-be held and no report waits, when the board has not configured the keyboard, when
-the release is disturbed or when the injector finds a fault in itself. The answer
+be held and no report waits, when the keyboard has no configuration, when the
+release is disturbed or when the injector finds a fault in itself. The answer
 says whether the board took the report without keys.
 
 ### INJ-R06
@@ -94,18 +95,19 @@ sign of life.
 Taken is said only of a report that the board took. That the board did not take
 it is said only when its time was over, the bus ran all the time and the report
 still waited; after a bus reset, a new configuration, the loss of it, a halt or
-its end, a bus that stood still, a fault or an acknowledgment that did not
-arrive, the injector says that it cannot tell. A board that may have a report
-without its acknowledgment drops the next one as a repetition, so the injector
-cannot tell of that one either. The word on one report is never given for
-another. A report that waits when a `detach` or a lapse begins to disconnect the
-keyboard gets none, also when a fault comes before the pull-up is off.
+a request to end one, a bus that stood still, a fault or an acknowledgment that
+did not arrive, the injector says that it cannot tell. A board that may have a
+report without its acknowledgment drops the next one as a repetition, so the
+injector cannot tell of that one either. The word on one report is never given
+for another. A report that waits when a `detach` or a lapse begins to disconnect
+the keyboard gets none, also when a fault comes before the pull-up is off.
 
 ### INJ-R08
 
 **One report at a time.** A report goes to the USB controller only when the one
 before it was taken, taken back or lost, the keyboard is configured, and the
-report is valid. A bus reset ends a configuration.
+report is valid. A configuration ends with a bus reset, when the board takes it
+away, and while the board halts the endpoint of the keyboard.
 
 ### INJ-R09
 

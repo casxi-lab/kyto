@@ -59,12 +59,13 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusEvent {
     Reset,
-    /// It configured the keyboard, for the first time or again, or ended a halt
-    /// of its endpoint.
+    /// It configured the keyboard, for the first time or again, or asked to end a
+    /// halt of its endpoint, also when there was none.
     Configured,
     /// It took the configuration away, or halted the endpoint of the keyboard.
     Deconfigured,
-    /// It began or ceased to run the bus.
+    /// Whether it runs the bus. After each connection it counts as stopped until
+    /// this comes.
     Frames(Frames),
 }
 
@@ -88,8 +89,8 @@ pub enum Output {
     Connect,
     /// Give this report to the USB controller, for the board to take.
     Submit { ticket: u32, report: KeyReport },
-    /// Look once more whether the board took the report with this ticket; if
-    /// not, take it back.
+    /// Stop the controller from sending the report with this ticket, then look
+    /// whether the board took it, and take it back if not.
     TakeBack { ticket: u32 },
     /// Turn the pull-up off and give the USB device up.
     Disconnect,

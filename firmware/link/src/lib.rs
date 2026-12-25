@@ -29,9 +29,10 @@ pub use codes::{
 pub use frame::{FrameError, MAX_FRAME, Receiver, decode, encode};
 pub use packet::{Answer, Command, Identity, KeyReport, Packet, Reply, State};
 
-/// The version of the link that this package speaks. A change of the form of a
-/// frame, of a field or of the byte of a value gives it the next number: the two
-/// ends can be built from different revisions.
+/// The version of the link that this package speaks. A new kind or value gives it
+/// the next number, and so does a change of the form of a frame, of a field, or of
+/// the byte or the meaning of a value: the two ends can be built from different
+/// revisions, and drop a frame with a byte that they do not know.
 pub const VERSION: u8 = 1;
 
 /// How often the host sends a `beat` while a session is open.

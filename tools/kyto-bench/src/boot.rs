@@ -439,15 +439,14 @@ impl<'a> Boot<'a> {
             None => self.capture.catch_up(&mut *bench.console, now),
             Some(_) => Ok(Got::Deadline),
         };
-        // What came by the time of a failure stands before it.
-        let at = got.as_ref().map_or_else(|_| bench.clock.now(), |_| now);
-        let tended = self.tend(bench, at);
+        // What the others gave by now stands before a failure of the console.
+        let tended = self.tend(bench, now);
         *ended = match got {
             Ok(Got::End(reason)) => Some(reason),
             Ok(_) => ended.or(tended),
             Err(error) => {
                 let received = self.capture.received();
-                record::failed(&mut self.capture.events, at, received, &error);
+                record::failed(&mut self.capture.events, now, received, &error);
                 Some(EndReason::DeviceError)
             }
         };

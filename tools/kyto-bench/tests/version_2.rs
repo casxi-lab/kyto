@@ -1533,11 +1533,31 @@ fn the_events_of_two_devices_that_fail_at_once_stand_in_order() {
         let mut broken = broken(&cold_boot).into_iter();
         assert!(broken.any(|error| error.0 == role), "{role:?}");
     }
-    let failed = failures(&cold_boot);
-    assert!(
-        failed.iter().all(|check| check.0 != "power.order"),
-        "{failed:?}"
-    );
+    let ordered = |cold_boot: &ColdBootRecord| {
+        let failed = failures(cold_boot);
+        failed.iter().all(|check| check.0 != "power.order")
+    };
+    assert!(ordered(&cold_boot));
+    // The board stops its signal, and the console closes just after the frame
+    // that shows it.
+    let dark = |knobs: &mut Knobs| {
+        says(knobs);
+        knobs.capture.no_signal = gone..ms(3_600_000);
+    };
+    let lost = |cold_boot: &ColdBootRecord| {
+        let state = SignalSeen::Lost;
+        let lost = EventKind::DisplaySignal { state };
+        let mut events = cold_boot.events.iter();
+        let lost = events.find(|event| event.event == lost && event.at_ns >= gone.0);
+        lost.map(|event| event.at_ns)
+    };
+    let at = lost(&boot("dark", &pressing(), &instance(), dark).0).unwrap();
+    let (cold_boot, ..) = boot("dark-closed", &pressing(), &instance(), |knobs| {
+        dark(knobs);
+        knobs.console.closes_at = Some(Nanos(at + 1));
+    });
+    assert_eq!(broken(&cold_boot), [(Role::Console, "the console closed")]);
+    assert!(lost(&cold_boot) == Some(at) && ordered(&cold_boot));
 }
 
 #[test]
@@ -1642,11 +1662,11 @@ fn what_an_injector_said_in_time_counts_though_the_run_asks_for_it_later() {
         let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
         (cold_boot, ran.status)
     };
-    // The run asks every 54 ms: it has 500 ms for the word that the keyboard is
-    // connected and 100 ms for the one that the board took the key.
+    // The run asks every 54 ms. Each word comes just when its time is over, 500 ms
+    // for the keyboard and 100 ms for the key.
     let (cold_boot, status) = run("asks-late", &pressing(), |knobs| {
-        knobs.injector.says_after = ms(499);
-        knobs.injector.taken_after = ms(99);
+        knobs.injector.says_after = ms(500);
+        knobs.injector.taken_after = ms(100);
     });
     assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
     // What the console gave from the boot timeout on is not taken all the same.

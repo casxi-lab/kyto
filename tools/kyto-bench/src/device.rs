@@ -280,7 +280,8 @@ pub enum Word {
     None,
     /// The board took it; when that word reached the bench.
     Taken(Nanos),
-    /// It cannot tell whether the board took it, and will not tell later.
+    /// It cannot tell whether the board took it, or whether the board is why no
+    /// report went out in time, and will not tell later.
     Unknown(Doubt),
 }
 

@@ -1481,6 +1481,10 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
         let found = stalled(&blind, "timeout_ms = 1000, since = \"none\"", &to);
         assert_eq!(found, stalls, "{timeout} ms");
     }
+    // Nor does the boot timeout tell when it ends the wait after 40 ms, just as
+    // the end of the cold boot does not.
+    let timeout = "boot_timeout_ms = 420";
+    assert!(!stalled(&blind, "boot_timeout_ms = 60000", timeout));
 }
 
 #[test]

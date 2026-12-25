@@ -2608,21 +2608,23 @@ whatever happened while the run waited for its report to be taken. The
 `usage` are `null`; a step `"hold"` gives two events. `taken` is `"yes"`, when
 the word that the board took the report came within `taken_within_ms`; `"no"`,
 when none had come by then, or by the boot timeout when that came first; or
-`"unknown"`, only when the injector failed before it said, could not tell
-whether the board took it, or said what cannot be so, such as that the board
-took it before it was sent or while the keyboard was not connected. A
-`device_error` of the role `input` then follows, whose `detail` says why.
-`taken_at_ns` is when that word reached the host, else `null`. `usb` is how far
-the board had got with the keyboard by then: `"detached"`, the injector had not
-connected it; `"attached"`, it had, and the board did nothing; `"reset"`, the
-board reset it; `"configured"`, the board recognized it; or `null` when that is
-not known. When the injector cannot tell because the board reset the bus
-meanwhile, `usb` is `"reset"` or the later state that the board has got to
-since, never `null`, and the `detail` of the `device_error` says that a bus
-reset came: a board that recognized the keyboard again does not show it in
-`usb`. `injector_ns` is the time of the taking on the injector's own clock, or
-`null`. An injector that can never tell whether a report was taken does not
-serve the role `input`.
+`"unknown"`, only when nothing tells whether that is the board's doing: the
+injector failed before it said, could not tell whether the board took it, or
+said what cannot be so, such as that the board took it before it was sent or
+while the keyboard was not connected; or no report went out in time though the
+injector is sound, because an answer that was lost or late used up its time or
+the board recognized the keyboard with too little of it left. A `device_error`
+of the role `input` then follows, whose `detail` says why. `taken_at_ns` is
+when that word reached the host, else `null`. `usb` is how far the board had
+got with the keyboard by then: `"detached"`, the injector had not connected it;
+`"attached"`, it had, and the board did nothing; `"reset"`, the board reset it;
+`"configured"`, the board recognized it; or `null` when that is not known. When
+the injector cannot tell because the board reset the bus meanwhile, `usb` is
+`"reset"` or the later state that the board has got to since, never `null`, and
+the `detail` of the `device_error` says that a bus reset came: a board that
+recognized the keyboard again does not show it in `usb`. `injector_ns` is the
+time of the taking on the injector's own clock, or `null`. An injector that can
+never tell whether a report was taken does not serve the role `input`.
 
 A report that was not taken is a failure of the board only when the injector
 had its keyboard connected, has not started again since and reported no fault

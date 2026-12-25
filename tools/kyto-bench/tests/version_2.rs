@@ -1160,8 +1160,9 @@ fn a_run_watches_its_other_devices_while_the_injector_connects() {
     else {
         panic!("{commands:?}");
     };
-    // Only the wait for the keyboard to be disconnected is left.
-    assert!(off.0 - on.0 < 600 * MS, "{commands:?}");
+    // Only the readings that confirm the supply on and the wait for the
+    // keyboard to be disconnected are left.
+    assert!(off.0 - on.0 < 700 * MS, "{commands:?}");
 }
 
 #[test]
@@ -1170,6 +1171,7 @@ fn no_wait_for_the_injector_goes_past_the_boot_timeout() {
     let late = |knobs: &mut Knobs| knobs.injector.taken_after = ms(2_000);
     for (name, step) in [("press", PRESS), ("hold", HOLD)] {
         let step = edited(step, "taken_within_ms = 100", "taken_within_ms = 3000");
+        let step = step.replace("hold_ms = 500", "hold_ms = 3000");
         let plan = edited(
             &alone(&step),
             "end = { marker = \"halted\" }",

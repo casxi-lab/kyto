@@ -1,103 +1,108 @@
-//! What the image needs of the chip beyond the library: the watchdog with its
-//! whole reset scope, and the end of a run after a fault.
+//! The interrupts. After a fault, or when the main loop hangs, the pull-up goes
+//! off and the chip starts again; and what waits for a board that went on is
+//! kept back.
 //!
-//! The sections named here are those of the RP2350 datasheet; the lines are
-//! those of `embassy-rp` 0.10.0.
+//! `injector-logic` says when the main loop hangs, and `injector-chip` what ends
+//! a run and what is kept back. What is here has no test on the host: the timer,
+//! the interrupts, and that nothing runs on after the end of a run.
 
 use core::panic::PanicInfo;
 
-use embassy_rp::Peri;
-use embassy_rp::pac;
-use embassy_rp::pac::psm::regs::Wdsel;
-use embassy_rp::peripherals::WATCHDOG;
-use embassy_rp::watchdog::Watchdog;
-use embassy_time::Duration;
+use cortex_m::peripheral::SYST;
+use cortex_m::peripheral::syst::SystClkSource;
+use embassy_rp::clocks::clk_sys_freq;
+use embassy_rp::interrupt::typelevel::{Handler, USBCTRL_IRQ};
+use injector_logic::{LOOKS, MainLoop};
+use kyto_link::Reset;
 
-/// What a reset by the watchdog covers: every stage of the power-on sequence
-/// but the first, the cold reset of the processors (section 7.4.4, WDSEL). The
-/// boot ROM resets the chip with the same value.
-const RESET_SCOPE: Wdsel = Wdsel(0x01ff_fffe);
+use crate::registers::Hardware;
 
-/// How long to wait, in cycles of the processor, for a register block that
-/// leaves its reset and for the clock of the power manager to change. The source
-/// of the boot ROM names about 5 cycles of the reference clock for the second,
-/// which are 63 at 150 MHz.
-const SETTLE: u32 = 1000;
+pub static MAIN_LOOP: MainLoop = MainLoop::new();
 
-/// Starts the watchdog. It counts on while a debugger holds the processor, so
-/// that nothing but the main loop keeps the chip from being reset. A run whose
-/// watchdog would not reset the whole chip ends here.
-///
-/// The watchdog does not cover `embassy_rp::init`, which waits for the crystal
-/// without a limit: a chip whose crystal does not start stays there. An image
-/// that can turn the USB pull-up on has to start the watchdog before that.
-pub fn start_watchdog(peripheral: Peri<'static, WATCHDOG>, timeout: Duration) -> Watchdog {
-    let mut watchdog = Watchdog::new(peripheral);
-    watchdog.start(timeout);
-    watchdog.pause_on_debug(false);
-    // `start` writes the reset scope of the RP2040, whose bits mean other
-    // stages here (`src/watchdog.rs`, lines 74 to 79), so it is written after.
-    assert!(set_reset_scope(), "the reset scope does not read back");
-    watchdog
+/// Starts the watch on the main loop. To be called when the clocks are set up.
+pub fn watch_main_loop(mut timer: SYST) {
+    timer.set_clock_source(SystClkSource::Core);
+    timer.set_reload(clk_sys_freq() / LOOKS - 1);
+    timer.clear_current();
+    timer.enable_interrupt();
+    timer.enable_counter();
 }
 
-/// Sets what a reset by the watchdog covers, and says whether both registers
-/// read back as written. The clock of the power manager must leave the
-/// reference clock before a reset that covers the clocks (section 12.15.2,
-/// AUXCTRL, bit 0). The block that holds that bit starts in its reset (section
-/// 7.5.3, RESET, bit 20). `embassy_rp::init` releases it; after a fault before
-/// that it is released here.
-fn set_reset_scope() -> bool {
-    pac::RESETS.reset().modify(|value| value.set_syscfg(false));
-    cortex_m::asm::delay(SETTLE);
-    pac::SYSCFG
-        .auxctrl()
-        .modify(|value| value.set_auxctrl(value.auxctrl() | 1));
-    pac::PSM.wdsel().write_value(RESET_SCOPE);
-    cortex_m::asm::delay(SETTLE);
-    pac::SYSCFG.auxctrl().read().auxctrl() & 1 == 1 && pac::PSM.wdsel().read() == RESET_SCOPE
-}
-
-/// Ends a run after a fault: the watchdog resets the chip at once. The
-/// processor's own reset request would leave the peripherals as they are. The
-/// bit that asks for the reset is TRIGGER (section 12.9.7, CTRL). It is written
-/// here and not by the library's `trigger_reset`, which puts the reset scope of
-/// the RP2040 back first (`src/watchdog.rs`, lines 120 to 128). A reset with less
-/// than the whole scope is still better than none, so what the registers read
-/// back does not count here.
-fn reset() -> ! {
+/// Turns the pull-up off and restarts the chip; the next start says why.
+pub fn restart(why: Reset) -> ! {
     cortex_m::interrupt::disable();
-    set_reset_scope();
-    pac::WATCHDOG.ctrl().modify(|value| value.set_trigger(true));
+    injector_chip::restart(&Hardware, why);
     loop {
         cortex_m::asm::nop();
     }
 }
 
+/// In the interrupt of the USB controller, before the handler of the library:
+/// what waits is to be kept back as soon as it can.
+pub struct BoardWentOn;
+
+/// After that handler. It turns the interrupt off that a SETUP packet asks for,
+/// and one that came only after the first look would find nobody to keep back
+/// what waits.
+pub struct BoardWentOnSince;
+
+#[allow(
+    unsafe_code,
+    reason = "the only function of this trait of the library is unsafe"
+)]
+impl Handler<USBCTRL_IRQ> for BoardWentOn {
+    // SAFETY: it may be called at any time: it touches no memory of the program,
+    // and its registers as `injector_chip` lets an interrupt do.
+    unsafe fn on_interrupt() {
+        injector_chip::board_went_on(&Hardware);
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "the only function of this trait of the library is unsafe"
+)]
+impl Handler<USBCTRL_IRQ> for BoardWentOnSince {
+    // SAFETY: as above.
+    unsafe fn on_interrupt() {
+        injector_chip::board_went_on(&Hardware);
+    }
+}
+
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
-    reset()
+    restart(Reset::Fault)
 }
 
 /// The handlers of the exceptions and of every interrupt that no driver took.
 /// The default ones would stop in an endless loop.
 #[allow(
     unsafe_code,
-    reason = "the attributes of `cortex-m-rt` take only unsafe functions here"
+    reason = "the attributes of `cortex-m-rt` take only unsafe functions for two of these"
 )]
-mod faults {
+mod handlers {
     use cortex_m_rt::exception;
+    use kyto_link::Reset;
+
+    use super::{MAIN_LOOP, restart};
+
+    #[exception]
+    fn SysTick() {
+        if MAIN_LOOP.hangs() {
+            restart(Reset::Hang);
+        }
+    }
 
     // SAFETY: the handler reads and writes no memory of the interrupted code,
     // and never returns to it.
     #[exception(trampoline = false)]
     unsafe fn HardFault() -> ! {
-        super::reset()
+        restart(Reset::Fault)
     }
 
     // SAFETY: as above.
     #[exception]
     unsafe fn DefaultHandler(_: i16) -> ! {
-        super::reset()
+        restart(Reset::Fault)
     }
 }

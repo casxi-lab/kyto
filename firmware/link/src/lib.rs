@@ -32,7 +32,9 @@ pub use packet::{Answer, Command, Identity, KeyReport, Packet, Reply, State};
 /// The version of the link that this package speaks. A new kind or value gives it
 /// the next number, and so does a change of the form of a frame, of a field, or of
 /// the byte or the meaning of a value: the two ends can be built from different
-/// revisions, and drop a frame with a byte that they do not know.
+/// revisions, and drop a frame with a byte that they do not know. LINK-R04 in
+/// `docs/firmware/requirements.md` says until when version 1 is still open to such
+/// changes.
 pub const VERSION: u8 = 1;
 
 /// How often the host sends a `beat` while a session is open.

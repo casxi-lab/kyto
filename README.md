@@ -141,10 +141,9 @@ Raspberry Pi OS image, packages and settings that measurements of the
 development boards run on, with a program that checks a disk made from them; no
 board has run it yet. A receipt is evidence only when a clean,
 known revision of the tool wrote it on real devices. The firmware in
-`firmware/` has one image, for the key injector of the bench, which so far only
-starts its chip and must not be written to a board yet. What the injector
-decides and the packets of its serial link are written and tested on the host;
-no image uses them yet. Apart from the bench
+`firmware/` has one image, for the key injector of the bench. What the injector
+decides, the packets of its serial link and the code for its chip are tested on
+the host; the image has not run on a chip yet. Apart from the bench
 tool, the board descriptions, the formats of run plans and receipts, the bench
 self-test, the reference environment and this firmware, none of the items above
 exists today. Until a power
@@ -177,10 +176,9 @@ The bench tool, written in Rust, is under `tools/`, with the
 [formats](docs/bench/formats.md) of the files it reads and writes, the
 [requirements](docs/bench/requirements.md) of its rules and their
 [contract](docs/bench/contract.md) under `docs/bench/`. The firmware of the
-microcontrollers, also in Rust, is under `firmware/`; its first image only
-starts the chip of the bench's key injector and must not be written to a board
-yet. [The page of the key injector](docs/firmware/injector.md) describes how
-the bench host will command it; its [requirements](docs/firmware/requirements.md)
+microcontrollers, also in Rust, is under `firmware/`; its first image is that of
+the bench's key injector, which has not run on a chip yet. [The page of the key
+injector](docs/firmware/injector.md) describes how the bench host commands it; its [requirements](docs/firmware/requirements.md)
 and their [contract](docs/firmware/contract.md) are beside it. When work on the
 design starts, the repository will keep:
 

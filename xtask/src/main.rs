@@ -16,6 +16,7 @@ mod kicad;
 mod receipt;
 mod repo;
 mod sexpr;
+mod traces;
 mod uf2;
 mod workflows;
 

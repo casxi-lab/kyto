@@ -66,9 +66,10 @@ fails:
    `secrets` in an expression, an `if` condition or a key, even inside a
    string literal;
 9. `firmware`: two builds of every image of the firmware, in two directories,
-   give the same files, byte for byte. The step writes them with a manifest of
-   their digests and the texts of the licenses to `artifacts/firmware/`, which
-   Git ignores.
+   give the same files, byte for byte, and no image holds a trace of code that
+   writes the one-time programmable memory. The step writes the files with a
+   manifest of their digests and the texts of the licenses to
+   `artifacts/firmware/`, which Git ignores.
 
 The `docs`, `files`, `design-tools` and `workflows` steps read only files that
 Git tracks, so build output and ignored files do not change the result. So does
@@ -95,10 +96,11 @@ CI runs the check as the job `cargo xtask check` of
 `.github/workflows/check.yml` on a GitHub-hosted `ubuntu-24.04-arm` runner,
 for the head commit of every pull request to `main` and for every push to
 `main`. It sets `CHECK_BASE` to the base commit of the pull request or to the
-commit before the push, installs the toolchain of `rust-toolchain.toml` with
-rustup, and uploads the receipt as the artifact
-`check-receipt-<commit>-<attempt>`. When every step passed, it also uploads
-`artifacts/firmware/` as the artifact `firmware-<commit>-<attempt>`.
+commit before the push, and `CHECK_HEAD_REPOSITORY` to the repository that the
+branch of the pull request is in, for the manifest of the firmware. It installs
+the toolchain of `rust-toolchain.toml` with rustup, and uploads the receipt as
+the artifact `check-receipt-<commit>-<attempt>`. When every step passed, it also
+uploads `artifacts/firmware/` as the artifact `firmware-<commit>-<attempt>`.
 
 In the `tools` workspace, Clippy reads `tools/clippy.toml`, which bans
 sleeping and reading the system clock, since every time and wait of a run
@@ -355,19 +357,19 @@ are the images, what they decide and the packets of their serial links:
 
 | Directory | What it holds |
 | --- | --- |
-| [`firmware/injector/`](firmware/injector) | The key injector of the bench, for the RP2350 of a Raspberry Pi Pico 2. So far it only starts the chip and feeds the watchdog; it has no USB code |
-| [`firmware/injector-logic/`](firmware/injector-logic) | What the key injector decides: sessions, reports, time limits and refusals. No image uses it yet |
+| [`firmware/injector/`](firmware/injector) | The image of the bench's key injector, for the RP2350 of a Raspberry Pi Pico 2: it connects the two packages below to the chip and to the libraries |
+| [`firmware/injector-chip/`](firmware/injector-chip) | What the libraries leave out or get wrong on that chip: the watchdog, the reasons of a start, the pull-up, the report that waits, and the keyboard's descriptors. It reaches the registers through a trait, which the tests on the host replace |
+| [`firmware/injector-logic/`](firmware/injector-logic) | What the key injector decides: sessions, reports, time limits and refusals |
 | [`firmware/link/`](firmware/link) | The packets between the bench host and the key injector, for the firmware and the bench tool alike |
 
 [The page of the key injector](docs/firmware/injector.md) describes the packets
 and what the host has to do. The [requirements](docs/firmware/requirements.md)
-state what the decisions must keep to, and the
-[contract](docs/firmware/contract.md) names the tests of each one.
+state what the packets, the decisions and the code for the chip must keep to, and
+the [contract](docs/firmware/contract.md) names the tests of each one.
 
-**No image may be written to a board yet.** The check for code that writes the
-one-time programmable memory of the RP2350 reads only our own sources so far,
-not the images. The manifest of the images says so too, in `for_boards` and
-`why_not`.
+**No image has run on a chip yet.** What the tests on the host cannot show is
+listed in the contract. Before an image is written to a board, the rules under
+[Images for boards](#images-for-boards) have to be met.
 
 - **Code for the chip.** On the host, the program of an image is empty and its
   dependencies are left out, so the format, Clippy and test steps cover the
@@ -410,8 +412,15 @@ not the images. The manifest of the images says so too, in `for_boards` and
   from the sources of the pinned versions; a change of version takes them again.
   The `firmware` step refuses an image whose header for the boot ROM says more
   than the kind of the program, since a version in it can make the boot ROM
-  write this memory. Both find a slip. They cannot show that an image is unable
-  to write it.
+  write this memory. It also reads the finished image and refuses one that holds
+  the code by which the boot ROM finds its function for this memory, or the
+  address of the registers that program it, and a program whose symbols name such
+  a function. Two sample programs that do write
+  it, in `xtask/otp-samples/`, are built each time, and the step fails unless
+  both are refused. The step deletes what it built of them, and they must never be
+  written to a board. All of this finds a slip. It cannot show that an image is
+  unable to write the memory: an address can be put together while the program
+  runs.
 - **Two equal builds.** The `firmware` step builds every image in the working
   copy and in a copy of the tracked files in another directory. The ELF files,
   the UF2 files and the flat images, from the start of the flash to the end that
@@ -420,11 +429,17 @@ not the images. The manifest of the images says so too, in `for_boards` and
 
 ### Images for boards
 
-These rules apply from the first image that may be written to a board.
+The manifest of a run says in `for_boards` whether its images may be written to
+a board, and in `why_not` why they may not. They may when CI built them in this
+repository from a commit on `main` or from a pull request whose branch is in this
+repository. Those of a local build or of a fork may not. That is what the files
+allow, not the authorization to do it.
 
 - **Only images that CI built.** An image from a local build is never written to
   a board. Whoever writes one needs the authorization for it, which is given
-  outside this repository and names the image by its digest.
+  outside this repository. It names the version of the image, its digest and the
+  label on the microcontroller. Another microcontroller needs another one, also for
+  the same image.
   - What a run on a board is to prove needs the files of a run of the check on
     `main`.
   - To look for a fault, the files of a run on the head of a pull request will
@@ -437,30 +452,62 @@ These rules apply from the first image that may be written to a board.
 - **Two digests.** `manifest.json` gives several SHA-256 digests for each image.
   That of the UF2 file, `uf2.sha256`, is compared after the download and before
   anything is written. That of the flat image, `image.sha256`, is the one that
-  the authorization names. An image that may be written to a board reports it
-  over its serial port when it starts, and the report is compared with it after
+  the authorization names. The image works it out over the flash when it starts
+  and gives it in its answer to `identify`, and that is compared with it after
   the writing.
-- **Before writing.** Download the files of a run by its number:
+- **Before writing.** Ask GitHub where the run comes from, and download its
+  files by its number:
 
   ```sh
+  gh api repos/casxi-lab/kyto/actions/runs/<run> --jq \
+    '{event, head_branch, head_sha, conclusion, head: .head_repository.full_name}'
   gh run download <run> --repo casxi-lab/kyto \
     --name firmware-<commit>-<attempt> --dir <directory>
   cd <directory>
   shasum -a 256 injector.uf2
   ```
 
-  Then check that `manifest.json` has `for_boards` and `clean` as `true` and the
-  `commit` and `run` that were asked for, that its `image.sha256` is the one in
-  the authorization, and that the digest printed is its `uf2.sha256`. The
-  receipt of the same run, in the artifact `check-receipt-<commit>-<attempt>`,
-  holds both digests too. The log does not: the digest that it shows is that of
-  the archive that was uploaded. Where there is no `shasum`, `sha256sum` prints
-  the same.
-- **The record of a writing** holds the number of the run, the commit, the name
-  of the file and both digests.
+  GitHub has to name `casxi-lab/kyto` as `head`, the commit as `head_sha`, and
+  `success`. The manifest alone does not show that, since a commit can change what
+  is written into it. For evidence the `event` is `push` and the `head_branch` is
+  `main`; with `pull_request` what is seen is an observation. Then check that
+  `manifest.json` has `for_boards` and `clean` as `true` and the `commit` and
+  `run` that were asked for, that its `image.sha256` is the one in the
+  authorization, and that the digest printed is its `uf2.sha256`. The receipt of
+  the same run, in the artifact `check-receipt-<commit>-<attempt>`, holds both
+  digests too. The log does not: the digest that it shows is that of the archive
+  that was uploaded. Where there is no `shasum`, `sha256sum` prints the same.
+
+  Look at the label on the microcontroller: it is the one in the authorization.
+  Ask the microcontroller for `identify` over the serial line as well, and note
+  the version and the digest of the image that is on it, or that no answer came,
+  as from a new one.
+- **While writing.** Nothing but the computer that writes is plugged into the
+  microcontroller: the boot ROM is a USB device of its own, and it turns the
+  pull-up on without asking the firmware. Hold the BOOTSEL button while plugging
+  it in, and copy the UF2 file to the drive that appears. The ELF file is for
+  reading, since a tool that loads it can leave parts of the flash as they were.
+- **After writing.** Before a board is connected, ask for `identify` over the
+  serial line. The answer has to give the `version` of the image in the manifest,
+  its `image.bytes` as the length and its `image.sha256`, and a state in which the
+  pull-up is off and `faults` is zero. When it does not, or no answer comes, the
+  writing counts as failed, and no board is connected.
+- **`D+` of a key injector.** After each writing and before a board is connected,
+  measure that `D+` is low from the power on, and stays so for at least ten
+  seconds, while nobody gives `attach`: what the injector says of itself does not
+  show a pin that is damaged. When `D+` is not low, no board is connected. For an
+  image that this microcontroller has not had yet, measure all that
+  [its page](docs/firmware/injector.md#what-to-measure-before-a-board-is-connected)
+  says.
+- **The record of a writing** holds the label on the microcontroller, the number of
+  the run, the commit, the name of the file, both digests, what was on it before,
+  what it answered afterwards, and where the measurement of `D+` is.
 - **A copy of every image that was written.** GitHub deletes the files of a run
   after 90 days. Before that, copy all of them, with the manifest and the
   licenses, to a place outside this repository.
+- **The first writing of all** ends the time in which version 1 of the serial link
+  is still open to changes. The next change of this repository takes that sentence
+  out of [LINK-R04](docs/firmware/requirements.md#link-r04) and what points to it.
 
 The files of a run are:
 
@@ -468,7 +515,7 @@ The files of a run are:
 | --- | --- |
 | `<image>.uf2` | What is copied to the drive that the boot ROM of the chip shows |
 | `<image>.elf` | The linked program with its symbols |
-| `manifest.json` | The commit, the run, the compiler, whether the images may be written to a board, and for each image its chip, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
+| `manifest.json` | The commit, the run with its event and its repositories, the compiler, whether the images may be written to a board, and for each image its chip, its USB numbers with their limit, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
 | `licenses.txt` | The license, with its text, of the parts of Rust's own library that every image links and of every package that an image can hold |
 
 ## Measurements and records
@@ -823,9 +870,9 @@ document or comment here uses them. A document states the technical content:
 
 Requirement ids such as `VERD-R01`, `PROV-R01` and `POWER-R01` are labels of
 the requirements of the bench tool in
-[its requirements](docs/bench/requirements.md), and `LINK-R01` and `INJ-R01` of
-those of the firmware in [its own](docs/firmware/requirements.md). They are not
-plan numbers, and documents, comments and tests may use them.
+[its requirements](docs/bench/requirements.md), and `LINK-R01`, `INJ-R01` and
+`CHIP-R01` of those of the firmware in [its own](docs/firmware/requirements.md).
+They are not plan numbers, and documents, comments and tests may use them.
 
 ## License
 

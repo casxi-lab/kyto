@@ -7,9 +7,11 @@ the frames, the commands, the answers, and what a program on the host has to
 do. The [requirements](requirements.md) state what the firmware must do, and the
 [contract](contract.md) names the tests.
 
-The packets are in `firmware/link`, the decisions in `firmware/injector-logic`.
-Both are tested on the host only. No image has these commands yet, and no
-time on this page has been measured on hardware: each is a design value.
+The packets are in `firmware/link`, the decisions in `firmware/injector-logic`
+and what the libraries lack for the chip in `firmware/injector-chip`. These are
+tested on the host. The image in `firmware/injector`, which connects them to the
+chip, has not run on one yet, and no time on this page has been measured on
+hardware: each is a design value.
 
 `tools/kyto-bench` tests the same packets from the host's side. A pull request
 that changes the packets in `firmware/link` changes those tests as well.
@@ -48,6 +50,8 @@ zero in it, and then one zero. It has at most 160 bytes with that zero.
 - `firmware/link/tests/frames.txt` has one frame of each kind.
 - A new kind or value gives the link version the next number, and so does a change
   of the form of a frame, of a field, or of the byte or the meaning of a value.
+  [LINK-R04](requirements.md#link-r04) says until when version 1 is still open to
+  such changes.
 
 ## Commands
 
@@ -128,7 +132,7 @@ from one packet to the next:
 | pull-up | 1 | 1 when its register said at the last look that it is on. The firmware looks after every change, at its start and every few milliseconds |
 | USB | 1 | 0 `detached`, 1 `attached`: an `attach` was accepted, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured`. A board that takes the configuration away or halts the endpoint of the keyboard brings it back to 2. When it ends the halt and the keyboard still has a configuration, it is 3 again |
 | frames | 1 | 0 the bus stands still, 1 it runs, 2 it is suspended |
-| faults | 1 | One bit each: 0 the register of the line states lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller says that its state machine hung |
+| faults | 1 | One bit each: 0 the register of the line states or that of the pull-downs lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller hung, did not leave the endpoint of the keyboard alone in time, or is not as it was set |
 | waiting | 1 | 1 while a report waits to be taken |
 | dropped | 2 | The commands and frames that were dropped, up to 65535 |
 
@@ -184,7 +188,8 @@ answer that did not arrive. After a start and after an `attach` it is 0 again.
 | Answer | 100 ms | After this an answer is overdue. At most four packets go before it, so it takes less than 30 ms on the line |
 | Lapse | 1,000 ms | |
 | Release | 250 ms | Shorter than the watchdog |
-| Watchdog | 500 ms | |
+| Watch on the main loop | 100 ms | When the loop does not run for this long, and 10 ms later at most, the firmware turns the pull-up off and restarts the chip |
+| Watchdog | 500 ms | For a chip on which not even that runs |
 | Pull-up off | 500 ms | The board has to see that the keyboard went away |
 | Interval between two polls | 1 ms | What the keyboard asks of the board (`poll_interval_ns`) |
 
@@ -196,10 +201,35 @@ depends on them:
   first taken as 1 ms, one packet of at most 64 bytes that is on the line
   already, 5.6 ms, the packet with the word itself, and the delay of the serial
   adapter and of the host. Measure it before a latency is judged;
-- `link_timeout_ms` is at least 1,500, and more than the longer of two times. A
-  `detach` that does not arrive while the injector runs: the lapse and the
-  release, 1,250 ms, and the packet. An injector that hangs: the watchdog, and
-  the time from its reset until the pull-up is off, which is not measured yet.
+- `link_timeout_ms` is at least 1,500, and more than the longer of two times,
+  each from the first `detach` on. A `detach` that does not arrive while the
+  injector runs: the lapse and the release, 1,250 ms, and the packet. An injector
+  that hangs after the `detach` arrived, while it still waits for the board to
+  take the release: the packet, the release and the watchdog, 750 ms, and the
+  time from its reset until the firmware has opened the latches of the USB pins,
+  so that its registers hold them again. That is later than its first write to a
+  register. It is not known yet;
+  [measure it](#what-to-measure-before-a-board-is-connected) before a board is
+  connected.
+
+## What the board sees
+
+A USB 2.0 full-speed keyboard with one interface of the boot protocol, one
+interrupt endpoint for reports of 8 bytes, asked every millisecond, and no power
+drawn from the bus. The vendor and product numbers, 0x1209 and 0x0001, are the
+test numbers of pid.codes, for use inside a workshop only: no device with them is
+sold or given away.
+
+A key reaches the board only by a report whose word the host gets. So the
+keyboard refuses two requests that HID 1.11 asks every boot keyboard to support
+(section 7.2 and appendix G): to read a report by GET_REPORT, and to send a report
+again at an interval, by SET_IDLE with another value than zero. Either would give
+the board keys that no word is on. When the driver of a board gives the keyboard up
+because of that, `taken` is `"no"` and the receipt says that the board failed,
+though the fault is this limit of the injector. The host cannot see that this was
+the reason. The keyboard accepts the state of the lock lights and shows it
+nowhere, and it keeps the choice between the boot and the report protocol, whose
+reports are the same.
 
 ## What the host does
 
@@ -232,39 +262,53 @@ depends on them:
    that gets its payload over USB does not run yet then. It counts into the
    `taken_within_ms` of the step, and the report counts as sent when it begins.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
-   When no more than 30 ms are left and no `keys` went out, or the last one was
-   refused, send none any more. Wait for the answer to the command that is under
-   way, or ask `status` one last time when none is. This answer alone counts, and
-   only when it came before the time was over and within 30 ms of its command. The
-   board was too slow when it says that USB is still not `configured`, and shows a
-   healthy injector: the pull-up is on, `faults` is zero and the session is that
-   of the program. Then `taken` is `"no"`. Else nobody can tell, and `taken` is
-   `"unknown"`: the board was ready, but too late to get the report, or a lost or
-   late answer used up its time, or the injector has a fault, or no answer came in
-   time. `usb` is that of this answer, or `null` without one.
-6. **One `keys` for each change** of the keys that are held, and the next one
-   only after the word on the one before. To release every key is a `keys`
-   without keys and modifiers.
+   When fewer than 40 ms are left and no `keys` went out, or the last one was
+   refused, send none any more. Wait for the answer to a command that is still
+   under way, as in step 1, and then ask `status` one last time, before a `beat`
+   that is due. Wait for that answer as in step 1 too, also when the time of the
+   step is over by then: so the step ends 160 ms after its time at the latest.
+   This answer alone counts, however late in these 100 ms it comes. The injector
+   gave it when no report could go out any more, while an earlier one can be
+   from when the board still had time. The board was too slow when it says that
+   USB is still not `configured`, and shows a healthy injector: the pull-up is
+   on, `faults` is zero and the session is that of the program. Then `taken` is
+   `"no"`. Else nobody can tell, and `taken` is `"unknown"`: the board was
+   ready, but too late to get the report, or lost or late answers used up its
+   time, or the injector has a fault, or this answer did not come. `usb` is that
+   of this answer, or `null` without one. So the driver of the injector must not
+   say that a report was not taken just because the time is over: while this
+   answer is to come, it waits for it, and says `"unknown"` when it is overdue.
+6. **One `keys` for each change** of the keys that are held, and the next one only
+   after the word on the one before, or after the end of its time when none came.
+   To release every key is a `keys` without keys and modifiers.
 7. **`detach` before every power off**, whatever the state, also before the first
    one. `detach` as well before the board shuts itself down: its module is then
-   off while the supply is still on. Send no `beat` after it, else a `detach` that
-   gets lost would leave the pull-up on for good. It may be sent again. Then wait
-   for `detached` with the pull-up off, for at most `link_timeout_ms` from the
-   first `detach` on. The one with the sequence number of a `detach` is the
-   answer. When it does not come, any other that came after the last `attach` says
-   as well that the pull-up is off, whatever its cause, but with the time at which
-   that happened. After a `started` send `detach` again, since the injector forgot
-   it. A report that waits gets no word after a `detach`, so wait for its word or
-   for the end of its time first, unless the supply has to go off at once.
+   off while the supply is still on. A receipt has no place for that `detach` yet,
+   so an entry with `inject` steps does not let the board shut itself down. Send
+   no `beat` after a `detach`, else one that gets lost would leave the pull-up on
+   for good. It may be sent again. Then wait for `detached` with the pull-up off,
+   for at most `link_timeout_ms` from the first `detach` on. The one with the
+   sequence number of a `detach` is the answer. When it does not come, any other
+   that came after the last `attach` says as well that the pull-up is off,
+   whatever its cause, but with the time at which that happened. After a `started`
+   send `detach` again, since the injector forgot it. A report that waits gets no
+   word after a `detach`, so wait for its word or for the end of its time first,
+   unless the supply has to go off at once.
 8. **Without that answer** wait the whole time, also when the serial port failed
    at once, because the injector disconnects by itself only then. Then switch the
    supply off all the same, record a bench fault, end the run, and start no other
    one until a person unplugged the injector.
 9. **After the injector went silent** take the voltage on `D+` as unknown until
    the state in a packet says that the pull-up is off, also that of `started`:
-   the pull-up may have stayed on. When the watchdog runs out
-   while the pull-up is on, the manual of the chip does not say whether it goes
-   off before the firmware runs again.
+   the pull-up may have stayed on. When the watchdog runs out while the pull-up
+   is on, it may stay on until the firmware runs again and has opened the latches
+   of the USB pins, which is the first thing that it does. The datasheet does not
+   say what these latches hold after such a reset; the
+   [contract](contract.md#open-obligations) says what it does say. No watchdog runs
+   until then: a chip that hangs before this first step stays silent, with the
+   pull-up as it was. A chip whose boot ROM finds no valid image after a reset
+   turns the pull-up on by itself, as a USB device that waits for one, and stays
+   silent here.
 
 The time in `keys` is how long the injector lets the report wait. The rest of the
 way takes up to 12.7 ms: 1.7 ms for the command, 1 ms to see that the time is
@@ -277,8 +321,9 @@ first: up to 9.7 ms for the command, a packet before the answer and the answer,
 and the same delays. With a short time that is a large part of it, and a good
 board could fail. So a program refuses a plan with a `taken_within_ms` under
 70 ms: 30 ms to ask once, 30 ms for the way of the report, and 10 ms for the
-board. It also refuses one that needs more than the 65,535 ms that fit in the
-field. The 30 ms, the 10 ms and the 70 ms are design values too.
+board. The last two are the 40 ms of step 5, so no report goes out with less than
+10 ms for the board. It also refuses one that needs more than the 65,535 ms that
+fit in the field. The 30 ms, the 10 ms and the 70 ms are design values too.
 
 What the injector says becomes these parts of a [receipt](../bench/formats.md#new-events):
 
@@ -286,8 +331,9 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 | --- | --- |
 | `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
 | `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000. Both are `null` when it is not confirmed |
-| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because USB was not `configured` up to the end (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` other than `not-configured`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
-| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, that of the last answer in step 5. `null` when no such packet came |
+| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent, or the last one refused, because USB was not `configured` up to the end (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` for another reason, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
+| `inject`: `taken_at_ns` | When `taken` arrived, by the clock of the host, else `null` |
+| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, or the last one was refused, that of the answer that counts in step 5. `null` when no such packet came |
 | `inject`: `injector_ns` | The time in `taken`, times 1,000, else `null` |
 | `device_error` | Between the `done` of `attach` and the `detach`: a `started`, a `detached`, or a refused `beat` |
 
@@ -302,10 +348,11 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
   and compared with the clock of the host it looks like a restart.
 - After a fault it connects the keyboard only after its next start. No command
   restarts it; a person has to unplug it from its supply.
-- A board that does not configure the keyboard has failed only when the
-  injector shows no fault of its own: the pull-up is on, `faults` is zero, it
-  did not restart since `attach`, and the cable passed the self-check of the
-  bench. That no fault shows does not prove that the USB controller works.
+- A board that does not configure the keyboard has failed only when the injector
+  shows no fault of its own: the pull-up is on, `faults` is zero, it did not
+  restart since `attach`, and the cable passed the self-check of the bench
+  before the run, since nothing shows a bad cable during it. That no fault shows
+  does not prove that the USB controller works.
 - The injector cannot see that the board lost its power or shut down, since the
   5 V wire of the cable is cut. Only a `detach`, a lapse or a fault of the
   injector takes the pull-up away.
@@ -315,3 +362,68 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 - After a UF2 file was copied the first start says `boot ROM`, not `watchdog`,
   though the chip gives the same reason for both: the firmware tells them apart
   by a mark of its own.
+
+## What to measure before a board is connected
+
+Nobody has seen yet what `D+` does over a reset while the pull-up is on. Look at
+that with no board on the USB cable. The pull-up needs only commands, and a
+resistor from `D+` to ground stands for the board: 15 kΩ, or any between 14.25 and
+24.8 kΩ, since a USB host may have any of these (USB 2.0, section 7.1.5, and its
+change notice on pull-up and pull-down resistors). The pull-up of the chip has
+0.87 to 1.55 kΩ (RP2350 datasheet, release 9, section 14.9.4), so `D+` is at about
+3 V while it is on, and at about 0 V while it is off. USB takes a line above 2.0 V
+as high and one below 0.8 V as low.
+
+The result is recorded as [the page on measurements](../measurement.md) says. What
+an instrument without a valid calibration certificate shows is an observation.
+
+First look at `D+` before any `attach`: it is low from the power on, and stays so
+for at least ten seconds. Then give `open` and `attach`, keep the `beat` going, and
+trigger one reset after the other. None of them needs another image.
+
+| Reset | How to trigger it while the pull-up is on | What the injector says then |
+| --- | --- | --- |
+| Power | Take the supply of the injector away, wait until its 3.3 V is near 0 V, and give it back. The serial adapter and a debugger can keep it up through its pins | `started` with the reset 1, power. The reset 2, brown-out, means that it had not gone down far enough: do it again |
+| The RUN pin | Pull RUN to ground, and let it go | `started` with the reset 3, the RUN pin |
+| The watchdog | With a debugger on the SWD pins, write 1 to WATCHDOG LOAD (0x400D8004) while the firmware runs. The counter is then at its end after a microsecond. Write again if the firmware has fed it in between | `started` with the reset 5, the watchdog ran out |
+| The USB controller alone | With the debugger, set bit 28 of RESETS RESET (0x40020000), and clear it again | `detached` with the cause `fault`, and no `started`: the firmware finds the controller changed. Whether a register can be read while its controller is in the reset is not in the datasheet; if not, `started` with the reset 6, a fault |
+
+**The debugger writes these two registers and nothing else**: no flash, no
+one-time programmable memory, and no other image.
+
+A multimeter is enough for this:
+
+- after each of the four, `D+` stays low until the next `attach`, for at least ten
+  seconds and with the `beat` going on.
+
+It does not show how `D+` got there. That takes an oscilloscope or a logic
+analyzer, and without one it is recorded as not measured:
+
+- the time from the reset until `D+` stays low;
+- whether it stays high until then, or goes low and up again in between.
+
+The host can give a limit for that time without either of them. It takes its clock
+just before it has the debugger write WATCHDOG LOAD, and again when `started` is
+there. The pull-up was turned off before `started` could be sent
+([CHIP-R05](requirements.md#chip-r05)), so it was on for less than the time in
+between. That holds only when the state in `started` says that the pull-up is off.
+The release and the watchdog, 750 ms, the packet with the `detach`, 10 ms with the
+delay of the serial adapter, and the longest such time of ten tries together have
+to be less than `link_timeout_ms`. With 1,500 ms, that time has to be less than
+740 ms.
+
+When the firmware restarts the chip itself, after a fault or because its main loop
+hung, it has turned the pull-up off before. It stays off over the reset whether
+the latches keep what they had or not, since the registers do not ask for it after
+a reset. No reset of the table shows that.
+
+- The main loop does not have to hang for the reset by the watchdog, and that
+  could not be used: the watch on the loop turns the pull-up off before the
+  watchdog runs out.
+- A debugger can write these registers while the processor runs (the same
+  datasheet, sections 3.5.2 and 10.6.2). To halt the processor instead also lets
+  the watchdog run out, since the firmware clears the bits that would pause it. But
+  whether the processor then starts by itself after the reset is not in the
+  datasheet, and until it does the latches stay as they are.
+- Do not connect the debugger under reset. Its request to reset the whole chip
+  clears the latches, and what is seen is then another reset.

@@ -204,6 +204,7 @@ dependencies = [
  "kyto-bench-core",
  "kyto-bench-os",
  "serde",
+ "serde_json",
  "toml",
 ]
 

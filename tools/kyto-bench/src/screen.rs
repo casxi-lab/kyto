@@ -18,6 +18,10 @@ use crate::device::{
 use crate::inputs::Inputs;
 use crate::record;
 
+/// The most frames and changes of the signal that a device gives at once, far
+/// more than any holds: one that gives more never ends.
+const MAX_AT_ONCE: usize = 4096;
+
 /// The open capture device of a cold boot and what it showed.
 pub struct Screen<'a> {
     inputs: &'a Inputs,
@@ -27,8 +31,10 @@ pub struct Screen<'a> {
     pub is_open: bool,
     /// The state of the signal that was recorded last.
     state: Option<SignalSeen>,
-    /// The number and the time of the last frame.
-    last: Option<(u64, Nanos)>,
+    /// The number of the last frame.
+    last: Option<u64>,
+    /// When the last frame or change of the signal came.
+    came: Nanos,
     /// For a device that cannot tell whether it has a signal, when it gave its
     /// last picture or, before the first, was opened.
     pictured: Option<Nanos>,
@@ -51,6 +57,7 @@ impl<'a> Screen<'a> {
             is_open: false,
             state: None,
             last: None,
+            came: Nanos(0),
             pictured: None,
             later: None,
         }
@@ -108,7 +115,8 @@ impl<'a> Screen<'a> {
 
     /// Takes everything that came from `device` by `by`, a time that has
     /// passed; a change of the signal is recorded in `events` after
-    /// `received` bytes.
+    /// `received` bytes. A device that goes back in time, or on and on, has
+    /// failed.
     pub fn take(
         &mut self,
         device: &mut dyn DisplayCapture,
@@ -116,7 +124,7 @@ impl<'a> Screen<'a> {
         events: &mut Vec<Event>,
         received: u64,
     ) -> Result<(), DeviceError> {
-        loop {
+        for _ in 0..MAX_AT_ONCE {
             let next = match self.later.take() {
                 Some(later) => later,
                 None => device.next(by)?,
@@ -126,11 +134,20 @@ impl<'a> Screen<'a> {
                     self.later = Some(next);
                     return self.gives_pictures(by);
                 }
+                Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
+                    if at < self.came =>
+                {
+                    return fault("it gave a frame or a change of its signal out of order");
+                }
                 Captured::Frame(frame) => self.frame(frame, events, received)?,
-                Captured::Signal { at, state } => self.signal(at, state, events, received),
+                Captured::Signal { at, state } => {
+                    self.came = at;
+                    self.signal(at, state, events, received);
+                }
                 Captured::Deadline { .. } => return self.gives_pictures(by),
             }
         }
+        fault("it gave more frames and changes of its signal at once than a device holds")
     }
 
     /// Refuses a device that cannot tell whether it has a signal and by `now`
@@ -167,11 +184,10 @@ impl<'a> Screen<'a> {
         if bytes.len() as u64 != u64::from(capture.width) * u64::from(capture.height) * pixel {
             return fault("it gave a frame of another size than [capture] gives");
         }
-        let after = |(number, last): (u64, Nanos)| sequence > number && at >= last;
-        if !self.last.is_none_or(after) {
+        if self.last.is_some_and(|last| sequence <= last) {
             return fault("it gave a frame out of its order");
         }
-        self.last = Some((sequence, at));
+        (self.last, self.came) = (Some(sequence), at);
         self.pictured = self.pictured.map(|_| at);
         if self.own_picture(&bytes) {
             self.signal(at, SignalSeen::Lost, events, received);

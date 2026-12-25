@@ -89,6 +89,9 @@ pub struct CaptureKnobs {
     pub no_signal: Range<Nanos>,
     /// Every call fails from this time on, as when the device is unplugged.
     pub fails_from: Option<Nanos>,
+    /// From this time on the device gives this of the time at which it is
+    /// asked, whatever came.
+    pub gives: Option<(Nanos, fn(Nanos) -> Captured)>,
 }
 
 fn capture_error(detail: &str) -> DeviceError {
@@ -186,6 +189,10 @@ impl DisplayCapture for SimCapture {
     fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError> {
         let period = self.display.frame_period.0;
         let now = self.world.now();
+        let gives = self.knobs()?.gives.filter(|(from, _)| *from <= now);
+        if let Some((_, gives)) = gives {
+            return Ok(gives(now));
+        }
         loop {
             let knobs = self.knobs()?;
             let (sequence, last) = self.open.ok_or_else(|| capture_error("it is not open"))?;

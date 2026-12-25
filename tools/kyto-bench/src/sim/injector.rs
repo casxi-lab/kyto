@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 use kyto_bench_core::steps::{KEYBOARD_PAGE, MAX_HELD};
 
 use crate::device::{
-    Answer, DeviceError, Doubt, Key, KeyInjector, Link, LinkSaid, Nanos, Report, Role, UsbState,
-    Word,
+    Answer, DeviceError, Doubt, Key, KeyInjector, LinkSaid, Nanos, Report, Role, UsbState, Word,
 };
 
 use super::world::{SimWorld, World};
@@ -44,6 +43,11 @@ pub struct InjectorKnobs {
     /// The injector does not say that it connected or disconnected its
     /// keyboard, though it does.
     pub silent: bool,
+    /// How long it takes to say so.
+    pub says_after: Nanos,
+    /// Disconnecting the keyboard from this time on panics, as an error in a
+    /// driver does.
+    pub panics_from: Option<Nanos>,
     /// The injector starts again at this time: its keyboard is disconnected
     /// and its clock begins at 0.
     pub restarts_at: Option<Nanos>,
@@ -58,6 +62,9 @@ pub struct InjectorKnobs {
 pub(super) struct InjectorState {
     /// Since when the keyboard is connected.
     attached: Option<Nanos>,
+    /// When it was told to connect or disconnect the keyboard last, and what
+    /// it says of it.
+    linked: Option<(Nanos, LinkSaid)>,
     /// The keys of the last report.
     held: BTreeSet<Key>,
     /// The last report and the time the board takes it, if it does.
@@ -114,34 +121,6 @@ impl SimInjector {
         let error = || input_error("the simulated injector failed");
         knobs.fails.then(|| (world.now, error()))
     }
-
-    /// Connects or disconnects the keyboard, with no key held.
-    fn link(&mut self, connect: bool, deadline: Nanos) -> Result<Link, DeviceError> {
-        let world = &mut *self.world.borrow_mut();
-        let sent_at = world.now;
-        if let Some((_, error)) = Self::failure(world, sent_at) {
-            return Err(error);
-        }
-        let state = &mut world.injector;
-        (state.taken, state.last) = (state.taken_by(sent_at), None);
-        state.held.clear();
-        state.attached = connect.then_some(sent_at);
-        if world.knobs.injector.silent {
-            world.now = sent_at.max(deadline);
-            return Ok(Link {
-                sent_at,
-                said: None,
-            });
-        }
-        let said = LinkSaid {
-            starts: 1 + u64::from(restarted(world).is_some()),
-            injector_ns: injector_ns(world, sent_at),
-        };
-        Ok(Link {
-            sent_at,
-            said: Some(said),
-        })
-    }
 }
 
 impl KeyInjector for SimInjector {
@@ -153,12 +132,42 @@ impl KeyInjector for SimInjector {
         }
     }
 
-    fn attach(&mut self, deadline: Nanos) -> Result<Link, DeviceError> {
-        self.link(true, deadline)
+    fn link(&mut self, connect: bool) -> Result<Nanos, DeviceError> {
+        let world = &mut *self.world.borrow_mut();
+        let sent_at = world.now;
+        let panics = world.knobs.injector.panics_from;
+        if !connect && panics.is_some_and(|from| from <= sent_at) {
+            panic!("an error of the simulated injector's driver");
+        }
+        if let Some((_, error)) = Self::failure(world, sent_at) {
+            return Err(error);
+        }
+        let said = LinkSaid {
+            starts: 1 + u64::from(restarted(world).is_some()),
+            injector_ns: injector_ns(world, sent_at),
+        };
+        let state = &mut world.injector;
+        (state.taken, state.last) = (state.taken_by(sent_at), None);
+        state.held.clear();
+        state.attached = connect.then_some(sent_at);
+        state.linked = Some((sent_at, said));
+        Ok(sent_at)
     }
 
-    fn detach(&mut self, deadline: Nanos) -> Result<Link, DeviceError> {
-        self.link(false, deadline)
+    fn linked(&mut self, deadline: Nanos) -> Result<Option<LinkSaid>, DeviceError> {
+        let world = &mut *self.world.borrow_mut();
+        let limit = deadline.max(world.now);
+        let knobs = &world.knobs.injector;
+        let said = world.injector.linked.filter(|_| !knobs.silent);
+        let said = said.map(|(sent_at, said)| (sent_at.saturating_add(knobs.says_after), said));
+        let said = said.filter(|(at, _)| *at <= limit);
+        let end = said.map_or(limit, |(at, _)| at).max(world.now);
+        if let Some((at, error)) = Self::failure(world, end) {
+            world.now = at;
+            return Err(error);
+        }
+        world.now = end;
+        Ok(said.map(|(_, said)| said))
     }
 
     fn send(&mut self, report: Report) -> Result<Nanos, DeviceError> {
@@ -259,8 +268,15 @@ mod tests {
         let world = SimWorld::new();
         SimRelay::new(&world).command(PowerState::On).unwrap();
         let mut injector = SimInjector::new(&world);
-        assert!(injector.attach(ms(0)).unwrap().said.is_some());
+        assert!(told(&mut injector, true, 0).1.is_some());
         (world, injector)
+    }
+
+    /// When the injector was told to connect its keyboard, or to disconnect
+    /// it, and what it said of it by `deadline` ms.
+    fn told(injector: &mut SimInjector, connect: bool, deadline: u64) -> (Nanos, Option<LinkSaid>) {
+        let sent_at = injector.link(connect).unwrap();
+        (sent_at, injector.linked(ms(deadline)).unwrap())
     }
 
     /// What a report that the board took at `at` ms gives.
@@ -330,7 +346,7 @@ mod tests {
         SimRelay::new(&world).command(PowerState::Off).unwrap();
         injector.send(Report::ReleaseAll).unwrap();
         assert_eq!(injector.taken(ms(160)), untaken(UsbState::Attached));
-        assert!(injector.detach(ms(200)).unwrap().said.is_some());
+        assert!(told(&mut injector, false, 200).1.is_some());
         injector.send(Report::ReleaseAll).unwrap();
         assert_eq!(injector.taken(ms(170)), untaken(UsbState::Detached));
         assert_eq!(world.key_reports().len(), 2);
@@ -346,17 +362,20 @@ mod tests {
                 injector_ns: ms(at).0,
             })
         };
-        assert_eq!(injector.attach(ms(60)).unwrap().said, said(1, 50));
+        assert_eq!(told(&mut injector, true, 60), (ms(50), said(1, 50)));
         world.knobs().injector.restarts_at = Some(ms(70));
         world.wait_until(ms(75));
         injector.send(Report::Press(key(0x04))).unwrap();
         assert_eq!(injector.taken(ms(80)), untaken(UsbState::Detached));
-        let link = injector.detach(ms(90)).unwrap();
-        assert_eq!((link.sent_at, link.said), (ms(80), said(2, 10)));
+        assert_eq!(told(&mut injector, false, 90), (ms(80), said(2, 10)));
+        // One that takes its time is asked again.
+        world.knobs().injector.says_after = ms(5);
+        assert_eq!(told(&mut injector, false, 84), (ms(80), None));
+        assert_eq!(injector.linked(ms(90)), Ok(said(2, 10)));
+        assert_eq!(world.now(), ms(85));
         // One that does not say so did it all the same.
         world.knobs().injector.silent = true;
-        let link = injector.attach(ms(95)).unwrap();
-        assert_eq!((link.sent_at, link.said), (ms(80), None));
+        assert_eq!(told(&mut injector, true, 95), (ms(85), None));
         assert_eq!(world.now(), ms(95));
         injector.send(Report::Press(key(0x04))).unwrap();
         let answer = injector.taken(ms(100)).unwrap();
@@ -401,7 +420,7 @@ mod tests {
         assert_eq!((error.role, world.now()), (Role::Input, ms(60)));
         // Once it is broken, every command says so at once.
         assert!(injector.send(a).is_err());
-        assert!(injector.detach(ms(100)).is_err());
+        assert!(injector.link(false).is_err() && injector.linked(ms(100)).is_err());
         assert_eq!(world.now(), ms(60));
         // The board can have taken the report all the same.
         world.wait_until(ms(70));
@@ -410,7 +429,7 @@ mod tests {
             fails: true,
             ..Default::default()
         };
-        let error = injector.attach(ms(100)).unwrap_err();
+        let error = injector.link(true).unwrap_err();
         assert!(error.detail.contains("failed"), "{error}");
     }
 

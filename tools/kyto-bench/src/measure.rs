@@ -20,12 +20,18 @@ pub type SamplesFile = (String, String);
 pub struct Measuring<'a>(Vec<Stretch<'a>>);
 
 impl<'a> Measuring<'a> {
-    /// The stretches of `entry` on a bench with `meters`, before the cold
-    /// boot. The plan was checked: the bench has every meter that it names.
-    pub fn new(entry: &'a Entry, meters: &'a [Meter]) -> Self {
+    /// The stretches of `entry` on `bench`, whose instance configuration has
+    /// `meters`, before the cold boot. The plan was checked: the configuration
+    /// has every meter that it names. One that the bench did not find has
+    /// failed from the start.
+    pub fn new(entry: &'a Entry, meters: &'a [Meter], bench: &Bench) -> Self {
         let stretch = |planned: &'a Measure| {
             let named = |meter: &&Meter| meter.name == planned.meter;
-            Some(Stretch::new(planned, meters.iter().find(named)?))
+            let mut stretch = Stretch::new(planned, meters.iter().find(named)?);
+            if !bench.meters.contains_key(&planned.meter) {
+                stretch.fail("the bench did not find this meter");
+            }
+            Some(stretch)
         };
         Self(entry.measure.iter().filter_map(stretch).collect())
     }
@@ -46,12 +52,13 @@ impl<'a> Measuring<'a> {
     pub fn sample(&mut self, bench: &mut Bench, now: Nanos) {
         let due = |stretch: &&mut Stretch<'_>| stretch.due().is_some_and(|due| due <= now.0);
         for stretch in self.0.iter_mut().filter(due) {
-            match bench.meters.get_mut(&stretch.planned().meter) {
-                Some(meter) => match meter.sample() {
-                    Ok(sample) => stretch.take(sample),
-                    Err(detail) => stretch.fail(&detail),
-                },
-                None => stretch.fail("the bench did not find this meter"),
+            // A meter that is not there has failed: none of its samples is due.
+            let Some(meter) = bench.meters.get_mut(&stretch.planned().meter) else {
+                continue;
+            };
+            match meter.sample() {
+                Ok(sample) => stretch.take(sample),
+                Err(detail) => stretch.fail(&detail),
             }
         }
     }

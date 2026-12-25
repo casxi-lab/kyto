@@ -99,8 +99,8 @@ const SOURCES: [(&str, &str); 69] = sources![
 /// The number of requirements of each prefix, of rows of the requirement
 /// tests and of rule names. A change that adds or removes a requirement, a
 /// row or a rule changes these in the same change.
-const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 8), ("VERD", 14)];
-const REQUIREMENT_TEST_ROWS: usize = 166;
+const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 9), ("VERD", 14)];
+const REQUIREMENT_TEST_ROWS: usize = 175;
 const RULE_ROWS: usize = 42;
 
 /// The constructors that name a rule as their first argument, called in
@@ -1138,7 +1138,7 @@ fn the_contract_lists_every_requirement_and_rule() {
     assert_finds(&found, "payload::check_staged is not of kyto-bench");
     let found = contract(
         "| `PROV-R02`, `PROV-R04` |\n",
-        "| `PROV-R02`, `PROV-R09` |\n",
+        "| `PROV-R02`, `PROV-R10` |\n",
     );
     assert_finds(&found, "the requirements of `payload::check_staged`");
 }
@@ -1175,7 +1175,7 @@ fn the_contract_check_finds_ids_tables_and_cells_out_of_form() {
     // function, and a rule that the code gives two results.
     let rule =
         "| `payload.source_digest` | `PROV-R01`, `PROV-R04` | refusal | `payload::check_entry` |";
-    let found = contract(rule, &rule.replace("PROV-R04", "PROV-R09"));
+    let found = contract(rule, &rule.replace("PROV-R04", "PROV-R10"));
     assert_finds(
         &found,
         "the group of payload.source_digest is not requirements",

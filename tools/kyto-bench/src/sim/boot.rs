@@ -53,6 +53,8 @@ pub struct SimUsbLoader {
     world: SimWorld,
     /// When the board asked for the first file.
     asked_at: Option<Nanos>,
+    /// Whether it handed the payload over since it was stopped last.
+    complete: bool,
 }
 
 /// Faults of the loader and of the board that it serves.
@@ -62,15 +64,21 @@ pub struct LoaderKnobs {
     pub no_board: bool,
     /// How long it takes to hand the payload over.
     pub takes: Nanos,
-    /// Every call fails.
+    /// Every hand-over fails.
     pub fails: bool,
+    /// It does not stop.
+    pub stop_fails: bool,
 }
 
 impl SimUsbLoader {
     /// The loader of `world`.
     pub fn new(world: &SimWorld) -> Self {
-        let (world, asked_at) = (world.clone(), None);
-        Self { world, asked_at }
+        let (world, asked_at, complete) = (world.clone(), None, false);
+        Self {
+            world,
+            asked_at,
+            complete,
+        }
     }
 }
 
@@ -81,6 +89,9 @@ impl UsbLoader for SimUsbLoader {
         if knobs.fails {
             let detail = "the simulated loader failed";
             return Err(DeviceError::new(Role::UsbLoader, detail));
+        }
+        if self.complete {
+            return Ok(Loading::Complete);
         }
         let until = until.max(world.now);
         if knobs.no_board || !world.supply_on() {
@@ -95,13 +106,20 @@ impl UsbLoader for SimUsbLoader {
         }
         world.now = world.now.max(done);
         world.loaded.push((done, *generation));
-        self.asked_at = None;
+        self.complete = true;
         Ok(Loading::Complete)
     }
 
     fn stop(&mut self) -> Result<(), DeviceError> {
-        self.asked_at = None;
-        Ok(())
+        (self.asked_at, self.complete) = (None, false);
+        let world = self.world.borrow();
+        match world.knobs.loader.stop_fails {
+            true => Err(DeviceError::new(
+                Role::UsbLoader,
+                "the simulated loader does not stop",
+            )),
+            false => Ok(()),
+        }
     }
 }
 
@@ -150,7 +168,10 @@ mod tests {
             (world.now(), world.loaded()),
             (ms(17), vec![(ms(17), generation)])
         );
-        // One that was stopped begins again.
+        // It stays complete until it is stopped, and then begins again.
+        assert_eq!(loader.load(&generation, ms(20)), Ok(Loading::Complete));
+        assert_eq!((world.now(), world.loaded().len()), (ms(17), 1));
+        assert_eq!(loader.stop(), Ok(()));
         assert_eq!(loader.load(&generation, ms(20)), Ok(Loading::Underway));
         assert_eq!(loader.stop(), Ok(()));
         assert_eq!(loader.load(&generation, ms(25)), Ok(Loading::Underway));

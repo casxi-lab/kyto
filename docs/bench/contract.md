@@ -52,6 +52,7 @@ functions on a receipt.
 | `evidence::eligibility` | `kyto-bench-core` | `assemble::start`; `rejudge::rejudge` | `PROV-R07` |
 | `receipt::Receipt::parse` | `kyto-bench-core` | readers of a receipt | `VERD-R03`, `VERD-R09`, `VERD-R10`, `PROV-R07` |
 | `rejudge::rejudge` | `kyto-bench-core` | readers of a receipt | `VERD-R04`, `VERD-R12`, `PROV-R04` |
+| `inputs::Inputs::read`, `inputs::Inputs::part_after` | `kyto-bench` | `cli::run_plan`, `cli::series` | `PROV-R09` |
 | `run::run` | `kyto-bench` | `cli::run_plan` | `VERD-R04`, `VERD-R06`, `VERD-R09`, `PROV-R01`, `PROV-R02`, `POWER-R02`, `POWER-R04`, `POWER-R05`, `POWER-R07` |
 | `run::switch_confirmed`, `run::power_off_confirmed`, `run::readings_confirm` | `kyto-bench` | the flow of `run::run`; `commands::power_off`; `commands::publish` | `POWER-R01`, `POWER-R02` |
 | `commands::power_off`, `commands::publish` | `kyto-bench` | `cli::run` | `POWER-R01`, `POWER-R02`, `POWER-R06`, `POWER-R07`, `PROV-R01`, `PROV-R02`, `PROV-R03` |
@@ -126,22 +127,27 @@ are not part of this contract.
 
 A run makes every check that can refuse it before its first power command:
 
-1. it reads the source files of every entry's payload and makes the first
+1. it reads the run plan, the instance configuration, the pictures of the
+   plan and the receipt that `--after` names, and checks each picture against
+   its size and SHA-256 in the plan (`inputs::Inputs::read`) and the receipt
+   against the run plan (`inputs::Inputs::part_after`); one that does not
+   agree is an input error;
+2. it reads the source files of every entry's payload and makes the first
    step of the [payload checks](formats.md#payload-checks) before it opens
    the bench (`run::check_sources`);
-2. it opens the bench, checks that the injector can send every key that the
+3. it opens the bench, checks that the injector can send every key that the
    plan names, an input error when it cannot, and, for each entry, stages the
    payload through the write gate of the entry, reads the staged copy back and
    checks it (`run::prepare_entry`);
-3. only then does it send its first power command, the power off before the
+4. only then does it send its first power command, the power off before the
    first entry, after it told an injector to disconnect its keyboard.
 
-A refusal at either step ends the run there, so a refused run has sent no
-power command. The write gate refuses to stage a file that the entry's
-enables do not permit, so a payload reaches the board's directory only
-through the checked path. The copy that the board is served is checked
-after the switch to the entry's generation, which comes only once readings
-confirmed the supply off, and before the supply is switched on for the
+An input error or a refusal at any of the first three steps ends the run there,
+so such a run has sent no power command. The write gate refuses to stage a file
+that the entry's enables do not permit, so a payload reaches the board's
+directory only through the checked path. The copy that the board is served is
+checked after the switch to the entry's generation, which comes only once
+readings confirmed the supply off, and before the supply is switched on for the
 entry's first cold boot; a copy of another digest is a fault, and that cold
 boot is not powered.
 
@@ -179,7 +185,10 @@ boot is not powered.
 - What the steps of a cold boot saw on the display is kept in at most 65536
   looks with at most 16 MiB of pixels, for which every step that looks counts
   the whole of its region; a look that does not fit ends the cold boot and
-  fails `display.look_limit`. No whole frame is kept but the newest.
+  fails `display.look_limit`. No whole frame is kept but the newest. A capture
+  device that gives more than 4096 frames and changes of its signal at once, or
+  one stamped earlier than the one before it, has failed; the changes that a
+  receipt holds are thus bounded by the frame rate and the boot timeout.
 - A receipt of version 2 has each step of a cold boot once, with at most two
   reports and one request for the record after it, so the limits above bound
   the work of judging it again too.
@@ -189,9 +198,17 @@ boot is not powered.
   ready, that the injector may take to connect or disconnect its keyboard,
   and the off interval are each at most one hour, counted on the bench clock.
   A confirmation takes a reading every `poll_ms` until readings confirm the
-  command or its timeout has passed. A cold boot is one loop, which waits for
-  one device at a time and for at most 4 ms while it has another to watch
-  (`boot::Boot::run`).
+  command or its timeout has passed. After the power on, the waits for the
+  injector end at the boot timeout too, but for the one in which it disconnects
+  its keyboard before the power off. A call of a device that is given no time by
+  which to return has to do so within a second, which its driver sees to
+  (`device`).
+- A cold boot is one loop, which waits for one device at a time and for at most
+  4 ms while it has another to watch (`boot::Boot::run`), also while the
+  injector connects and while the board takes a report. Only a send to the
+  console, which returns once the text is out, keeps it longer from the others,
+  and so does, once the board is no longer watched, the wait for the injector to
+  disconnect.
 - A stretch of the supply has at most one sample for each `period_ms`, which
   is at least 10 ms, and its file one line for each.
 
@@ -391,6 +408,7 @@ it.
 | [VERD-R06](requirements.md#verd-r06) | `a_deadline_that_the_console_reports_early_ends_no_cold_boot` | `tools/kyto-bench/tests/run.rs` | positive |
 | [VERD-R06](requirements.md#verd-r06) | `a_chunk_held_from_before_a_passed_deadline_is_read` | `tools/kyto-bench/tests/run.rs` | positive |
 | [VERD-R06](requirements.md#verd-r06) | `a_step_armed_after_the_boot_deadline_is_not_sent` | `tools/kyto-bench/tests/run.rs` | negative |
+| [VERD-R06](requirements.md#verd-r06) | `no_wait_for_the_injector_goes_past_the_boot_timeout` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `firmware_versions_and_segments_are_those_of_the_entry` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `a_firmware_version_other_than_expected_fails` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `the_checks_of_the_example_runs_are_fixed` | `tools/kyto-bench/tests/run.rs` | positive |
@@ -435,6 +453,7 @@ it.
 | [VERD-R13](requirements.md#verd-r13) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_board_does_not_take_fails_its_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `a_record_that_does_not_come_ends_a_cold_boot_that_goes_on_after_a_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
 | [VERD-R14](requirements.md#verd-r14) | `a_region_shows_what_its_key_did_and_in_time` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `frames_that_the_capture_device_lost_are_no_failure_of_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
@@ -479,6 +498,9 @@ it.
 | [PROV-R08](requirements.md#prov-r08) | `the_build_script_runs_on_every_build_and_gives_both_values` | `tools/kyto-bench/src/provenance.rs` | positive |
 | [PROV-R08](requirements.md#prov-r08) | `provenance_embeds_the_commit_and_clean_flag` | `tools/kyto-bench/src/provenance.rs` | positive |
 | [PROV-R08](requirements.md#prov-r08) | `build_values_are_read_strictly` | `tools/kyto-bench/src/provenance.rs` | negative |
+| [PROV-R09](requirements.md#prov-r09) | `inputs_that_the_bench_cannot_use_are_errors_before_anything_is_powered` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [PROV-R09](requirements.md#prov-r09) | `reading_checks_what_ties_the_new_keys_together` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [PROV-R09](requirements.md#prov-r09) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [POWER-R01](requirements.md#power-r01) | `readings_in_a_row_beyond_the_threshold_confirm_a_command_by_its_timeout` | `tools/kyto-bench-core/src/power.rs` | negative |
 | [POWER-R01](requirements.md#power-r01) | `a_reading_at_a_threshold_or_at_the_deadline_confirms_its_command` | `tools/kyto-bench-core/src/power.rs` | negative |
 | [POWER-R01](requirements.md#power-r01) | `a_command_is_confirmed_by_the_readings_before_the_next_command` | `tools/kyto-bench-core/src/power.rs` | negative |
@@ -514,10 +536,13 @@ it.
 | [POWER-R03](requirements.md#power-r03) | `a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_fail` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_device_that_is_not_ready_before_the_power_on_keeps_the_supply_off` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_same` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `a_fault_that_leaves_the_supply_unconfirmed_switches_it_off_again` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `residual_voltage_above_the_off_threshold_is_not_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `say_to_writes_one_line_after_the_tool_name` | `tools/kyto-bench/src/env.rs` | positive |
 | [POWER-R05](requirements.md#power-r05) | `a_run_that_panics_switches_the_supply_off_and_leaves_no_output` | `tools/kyto-bench/tests/run.rs` | negative |
+| [POWER-R05](requirements.md#power-r05) | `a_driver_of_the_injector_that_panics_does_not_keep_the_supply_on` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R05](requirements.md#power-r05) | `say_to_writes_one_line_after_the_tool_name` | `tools/kyto-bench/src/env.rs` | positive |
 | [POWER-R06](requirements.md#power-r06) | `each_result_has_the_exit_status_of_its_own` | `tools/kyto-bench/src/cli.rs` | positive |
 | [POWER-R06](requirements.md#power-r06) | `the_command_line_has_its_three_commands` | `tools/kyto-bench/src/cli.rs` | negative |
@@ -534,6 +559,7 @@ it.
 | [POWER-R06](requirements.md#power-r06) | `an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_same` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `an_interrupted_run_switches_the_supply_off_and_leaves_no_output` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `an_interrupt_before_the_first_power_command_sends_none` | `tools/kyto-bench/tests/run.rs` | negative |
+| [POWER-R07](requirements.md#power-r07) | `a_run_watches_its_other_devices_while_the_injector_connects` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `the_publish_command_switches_only_while_readings_confirm_the_supply_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `the_power_off_command_finishes_when_interrupted` | `tools/kyto-bench/tests/run.rs` | positive |
 

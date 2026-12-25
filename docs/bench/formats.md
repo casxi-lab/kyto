@@ -2342,10 +2342,10 @@ which presses a key and releases it `hold_ms` after the press was sent, or
   and the keyboard page `0x07` when left out; `"release_all"` has neither. A
   page or a usage that the injector cannot send is an input error;
 - `taken_within_ms`, the longest wait for the board to take a report, at most
-  `hold_ms` for a `"hold"`. A report that is not taken in time fails the step.
-  When that is the press of a `"hold"` and the cold boot goes on, its release
-  is sent all the same, `hold_ms` after the press, so that the key does not
-  stay held;
+  `hold_ms` for a `"hold"`; the boot timeout ends it too. A report that is not
+  taken in time fails the step. When that is the press of a `"hold"` and the
+  cold boot goes on, its release is sent all the same, `hold_ms` after the
+  press, so that the key does not stay held;
 - `label`, optional, a name for the step other than `none`, distinct in the
   entry, that says what it is for, such as `cancel`;
 - `trace`, optional, a line pattern with the group `value`, the number under
@@ -2544,7 +2544,7 @@ recorded. `bench.simulated` counts every one of these devices.
 | `display_signal` | `state`: `"locked"`, `"lost"` or `"unknown"` | The state of the signal from the board, once after `capture_ready` and then at each change. A device that cannot tell gives `"unknown"` until its first picture, then `"lost"` from a picture of `no_signal` on and `"locked"` from the next frame that is none |
 | `delivery_ready` | none | The run asked whether the TFTP server answers, and it does. A server that does not is a `device_error` of the role `delivery`. Either is among the events of the cold boot: before its power on or, when the run asks once more, after its power off. A run asks only for a boot method that delivers over TFTP, and without either it did not ask |
 | `usb_load` | `result`: `"complete"` or `"no_board"` | The loader sent every file that the board asked for, or found no board that waited for one until the boot timeout, at which the cold boot ends. A loader that failed is a `device_error` of its role |
-| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms` that it did; how often it has started since it was powered; and the time on its own clock when it got the command, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. An injector serves the role `input` only when its own clock, with the time that a command takes to reach it, loses less than a second against that of the bench in the longest cold boot. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
+| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms`, and for `attach` by the boot timeout, that it did; how often it has started since it was powered; and the time on its own clock when it got the command, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. An injector serves the role `input` only when its own clock, with the time that a command takes to reach it, loses less than a second against that of the bench in the longest cold boot. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
 | `inject` | `step`, `action`, `page`, `usage`, `taken`, `taken_at_ns`, `usb`, `injector_ns` | A [report was sent](#key-reports-in-a-receipt), at `at_ns` |
 | `await_region` | `step` | The `expect_region` step started; its `timeout_ms` counts from `at_ns` |
 | `log_request` | `after_step`, `bytes_base64` | The text of `system_log` was sent to the console after this step, the last one that was done; its `timeout_ms` counts from `at_ns` |
@@ -2555,15 +2555,16 @@ failed before its time was up, such as one whose region matched in the
 baseline already. `"look_limit"` ends one whose
 [`display`](#the-display-in-a-receipt) is full. A report that was not taken, a
 region that did not match and a record whose last line did not come in time
-end it with `"step_timeout"`.
+end it with `"step_timeout"`, or with `"boot_timeout"` when that came first.
 
 On a bench with the role `input`, the run tells the injector to disconnect
 before every power off, connected or not: also before the first one, in
 `start.events`, and before one that is sent once more after a fault, as
-`power-off` does too. When the injector does not say so in time, the supply is
-switched off all the same. The run connects it only for an entry with `inject`
-steps, once readings confirmed the supply on. It opens the capture device
-only for an entry with `expect_region` steps.
+`power-off` does too. When the injector fails or does not say so in time, the
+supply is switched off all the same, also when the failure is a panic in its
+driver, which is a `device_error` here. The run connects it only for an entry
+with `inject` steps, once readings confirmed the supply on. It opens the
+capture device only for an entry with `expect_region` steps.
 
 When a step before the power on fails, the supply is not switched on. An
 `attach` that was not confirmed ends the cold boot with `"device_error"`
@@ -2594,21 +2595,22 @@ whatever happened while the run waited for its report to be taken. The
 `action` is `"press"`, `"release"` or `"release_all"`, for which `page` and
 `usage` are `null`; a step `"hold"` gives two events. `taken` is `"yes"`, when
 the word that the board took the report came within `taken_within_ms`; `"no"`,
-when none had come by then; or `"unknown"`, only when the injector failed
-before it said, could not tell whether the board took it, or said what cannot
-be so, such as that the board took it before it was sent or while the keyboard
-was not connected. A `device_error` of the role `input` then follows, whose
-`detail` says why. `taken_at_ns` is when that word reached the host, else
-`null`. `usb` is how far the board had got with the keyboard by then:
-`"detached"`, the injector had not connected it; `"attached"`, it had, and the
-board did nothing; `"reset"`, the board reset it; `"configured"`, the board
-recognized it; or `null` when that is not known. When the injector cannot tell
-because the board reset the bus meanwhile, `usb` is `"reset"` or the later
-state that the board has got to since, never `null`, and the `detail` of the
-`device_error` says that a bus reset came: a board that recognized the keyboard
-again does not show it in `usb`. `injector_ns` is the time of the taking on the
-injector's own clock, or `null`. An injector that can never tell whether a
-report was taken does not serve the role `input`.
+when none had come by then, or by the boot timeout when that came first; or
+`"unknown"`, only when the injector failed before it said, could not tell
+whether the board took it, or said what cannot be so, such as that the board
+took it before it was sent or while the keyboard was not connected. A
+`device_error` of the role `input` then follows, whose `detail` says why.
+`taken_at_ns` is when that word reached the host, else `null`. `usb` is how far
+the board had got with the keyboard by then: `"detached"`, the injector had not
+connected it; `"attached"`, it had, and the board did nothing; `"reset"`, the
+board reset it; `"configured"`, the board recognized it; or `null` when that is
+not known. When the injector cannot tell because the board reset the bus
+meanwhile, `usb` is `"reset"` or the later state that the board has got to
+since, never `null`, and the `detail` of the `device_error` says that a bus
+reset came: a board that recognized the keyboard again does not show it in
+`usb`. `injector_ns` is the time of the taking on the injector's own clock, or
+`null`. An injector that can never tell whether a report was taken does not
+serve the role `input`.
 
 A report that was not taken is a failure of the board only when the injector
 had its keyboard connected, has not started again since and reported no fault
@@ -2708,7 +2710,7 @@ every cold boot, a failed one included:
 | `meter` | The name of the meter |
 | `from_ns`, `to_ns` | The stretch: from the power on, or the first line of `from`, to the `end` event, or the first line of `to` that starts after that. As for steps, only a complete line counts. Each `null` when the cold boot has no such event or line, and `to_ns` when `from_ns` is |
 | `samples`, `lost`, `saturated` | How many periods have a sample, how many have none, and how many samples hold a value whose magnitude is at or above its range |
-| `failure` | `null`, or a line of text that says why the meter stopped, and names no value of the instance configuration. The failure of a meter gives no `device_error` event |
+| `failure` | `null`, or a line of text that says why the meter stopped, or that the bench did not find it, whether or not the stretch started, and names no value of the instance configuration. The failure of a meter gives no `device_error` event |
 | `voltage`, `current` | Each `{ mean_micro, min_micro, max_micro }`, or `null` |
 | `energy_micro` | The energy of the samples in microjoules, or `null` |
 | `file`, `file_sha256` | The name of the file of the samples and its SHA-256, or `null` without a sample |

@@ -1619,6 +1619,10 @@ fn reading_checks_what_ties_the_new_keys_together() {
         ("/series/previous_sha256".into(), |r| {
             r.series.as_mut().unwrap().previous_sha256 = None
         }),
+        // The first part comes after none.
+        ("/series/previous_sha256".into(), |r| {
+            r.series.as_mut().unwrap().index = 0
+        }),
         ("/bench/devices".into(), |r| r.bench.devices.swap(0, 1)),
         ("/bench/devices".into(), |r| {
             r.bench
@@ -1675,6 +1679,9 @@ fn reading_checks_what_ties_the_new_keys_together() {
         (at("measurements/0/voltage"), |r| {
             let seen = &mut boot(r).measurements[0];
             (seen.samples, seen.lost) = (8, 1);
+        }),
+        (at("measurements/0/file_sha256"), |r| {
+            boot(r).measurements[0].file_sha256 = None
         }),
         (at("measurements/0/file"), |r| {
             boot(r).measurements[0].file = Some("supply-0-0-1.txt".into())

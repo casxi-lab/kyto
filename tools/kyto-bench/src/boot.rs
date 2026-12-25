@@ -27,7 +27,9 @@ use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, KeyAction, T
 use kyto_bench_core::records::Measurement;
 use kyto_bench_core::steps::{Action, InjectStep, Keys, RegionStep};
 
-use crate::device::{Answer, DeviceError, Doubt, Loading, Nanos, Report, Role, UsbState, Word};
+use crate::device::{
+    Answer, DeviceError, Doubt, LinkSaid, Loading, Nanos, Report, Role, UsbState, Word,
+};
 use crate::env::Bench;
 use crate::inputs::Inputs;
 use crate::measure::{Measuring, SamplesFile};
@@ -48,39 +50,64 @@ fn device<T: ?Sized>(slot: &mut Option<Box<T>>, role: Role) -> Result<&mut T, De
     slot.as_deref_mut().ok_or_else(missing)
 }
 
+/// What the run does at a time of a wait for one of its devices; whether it
+/// goes on waiting.
+pub type Meanwhile<'w> = &'w mut dyn FnMut(&mut Bench, &mut Vec<Event>, Nanos) -> bool;
+
 /// Tells the injector of `bench` to connect its keyboard to the board, or to
-/// disconnect it, and records in `events`, after `received` bytes, what it
-/// said within the time of `parameters`; whether it said that it did.
+/// disconnect it, and waits for it to say that it did, for the time of
+/// `parameters` and until `by` at the latest, with `meanwhile` every few
+/// milliseconds. The command and what the injector said of it are recorded in
+/// `events` after `received` bytes; whether it said that it did.
 pub fn link(
     bench: &mut Bench,
     connect: bool,
     parameters: &Parameters,
+    by: Nanos,
     events: &mut Vec<Event>,
     received: u64,
+    meanwhile: Meanwhile<'_>,
 ) -> bool {
     let timeout = parameters
         .input
         .as_ref()
         .map_or(0, |input| input.link_timeout_ms);
-    let deadline = bench
-        .clock
-        .now()
-        .saturating_add(Nanos::from_millis(timeout));
-    let told = device(&mut bench.input, Role::Input).and_then(|input| match connect {
-        true => input.attach(deadline),
-        false => input.detach(deadline),
-    });
-    let link = match told {
-        Ok(link) => link,
+    let sent_at = match device(&mut bench.input, Role::Input).and_then(|input| input.link(connect))
+    {
+        Ok(at) => at,
         Err(error) => {
             record::failed(events, bench.clock.now(), received, &error);
             return false;
         }
     };
-    let confirmed = link.said.is_some();
-    let starts = link.said.map(|said| said.starts);
-    let injector_ns = link.said.map(|said| said.injector_ns);
-    let event = match connect {
+    let index = record::add(events, sent_at, received, linked(connect, None));
+    let limit = by.min(sent_at.saturating_add(Nanos::from_millis(timeout)));
+    loop {
+        let until = limit.min(bench.clock.now().saturating_add(SLICE));
+        let said = device(&mut bench.input, Role::Input).and_then(|input| input.linked(until));
+        let now = bench.clock.now();
+        match said {
+            Ok(None) if now < limit && meanwhile(bench, events, now) => {}
+            Ok(None) => return false,
+            Ok(said) => {
+                events[index].event = linked(connect, said);
+                return true;
+            }
+            Err(error) => {
+                record::failed(events, now, received, &error);
+                return false;
+            }
+        }
+    }
+}
+
+/// The event of a command to connect the keyboard, or to disconnect it, of
+/// which the injector `said` this in time.
+fn linked(connect: bool, said: Option<LinkSaid>) -> EventKind {
+    let confirmed = said.is_some();
+    let starts = said.map(|said| said.starts);
+    let injector_ns = said.map(|said| said.injector_ns);
+    match connect {
         true => EventKind::Attach {
             confirmed,
             starts,
@@ -91,9 +118,7 @@ pub fn link(
             starts,
             injector_ns,
         },
-    };
-    record::add(events, link.sent_at, received, event);
-    confirmed
+    }
 }
 
 /// What a cold boot does beside reading its console: it looks at the display
@@ -196,7 +221,7 @@ impl<'a> Boot<'a> {
             capture: Capture::new(matcher, entry.max_capture_bytes, clock),
             beside: Beside {
                 screen: shown.map(|capture| Screen::new(inputs, entry, capture)),
-                measuring: Measuring::new(entry, &parameters.meters),
+                measuring: Measuring::new(entry, &parameters.meters, bench),
                 failed: false,
             },
             release_at: None,
@@ -306,8 +331,19 @@ impl<'a> Boot<'a> {
         let steps = self.entry.steps();
         if steps.iter().any(|step| step.inject().is_some()) {
             let received = self.capture.received();
-            let events = &mut self.capture.events;
-            if !link(bench, true, self.parameters, events, received) {
+            let (parameters, beside) = (self.parameters, &mut self.beside);
+            let Capture {
+                matcher, events, ..
+            } = &mut self.capture;
+            let meanwhile: Meanwhile<'_> = &mut |bench, events, now| {
+                beside.tend(bench, matcher, events, now);
+                !bench.interrupt.caught()
+            };
+            let linked = link(bench, true, parameters, boot, events, received, meanwhile);
+            if bench.interrupt.caught() {
+                return None;
+            }
+            if !linked {
                 return Some(EndReason::DeviceError);
             }
         }
@@ -351,19 +387,24 @@ impl<'a> Boot<'a> {
         let mut waited = false;
         let ended = loop {
             if bench.interrupt.caught() {
-                break None;
+                break Err(None);
             }
             let now = bench.clock.now();
             if let Some(reason) = self.tend(bench, now) {
-                break Some(reason);
+                break Err(Some(reason));
             }
-            match self.capture.receive_held(&mut *bench.console, now) {
+            let console = &mut *bench.console;
+            let got = match now < boot {
+                true => self.capture.receive(console, now),
+                false => self.capture.receive_held(console, boot),
+            };
+            match got {
                 Ok(Got::Bytes) => continue,
                 Ok(Got::Deadline) => {}
-                Ok(Got::End(reason)) => break Some(reason),
+                Ok(Got::End(reason)) => break Err(Some(reason)),
                 Err(error) => {
                     self.capture.failed(&error);
-                    break Some(EndReason::DeviceError);
+                    break failed;
                 }
             }
             if now >= boot {
@@ -371,7 +412,7 @@ impl<'a> Boot<'a> {
                     let result = UsbLoad::NoBoard;
                     self.capture.event(EventKind::UsbLoad { result });
                 }
-                break Some(EndReason::BootTimeout);
+                break Err(Some(EndReason::BootTimeout));
             }
             let until = boot.min(now.saturating_add(SLICE));
             let loaded = device(&mut bench.loader, Role::UsbLoader)
@@ -381,21 +422,22 @@ impl<'a> Boot<'a> {
                     let result = UsbLoad::Complete;
                     self.capture.event(EventKind::UsbLoad { result });
                     let released = self.needs.released.clone();
-                    return match self.set(bench, released) {
+                    break match self.set(bench, released) {
                         true => Ok(()),
                         false => failed,
                     };
                 }
                 Some(Loading::NoBoard) => {}
                 Some(Loading::Underway) => waited = true,
-                None => break Some(EndReason::DeviceError),
+                None => break failed,
             }
         };
-        if let Some(loader) = &mut bench.loader {
-            let stopped = loader.stop();
-            self.passed(stopped);
+        // Complete or not: the hand-over of the next cold boot begins again.
+        let stopped = device(&mut bench.loader, Role::UsbLoader).and_then(|loader| loader.stop());
+        match self.passed(stopped) {
+            Some(()) => ended,
+            None => ended.and(failed),
         }
-        Err(ended)
     }
 
     /// What `read` makes of how far the steps are.
@@ -446,7 +488,7 @@ impl<'a> Boot<'a> {
             let got = match starts {
                 Some(at) if at <= now && now <= boot => {
                     match self.capture.receive_held(console, now) {
-                        Ok(Got::Deadline) => self.act(bench, &mut turn, now),
+                        Ok(Got::Deadline) => self.act(bench, &mut turn, now, boot),
                         got => got,
                     }
                 }
@@ -488,7 +530,7 @@ impl<'a> Boot<'a> {
     fn done(&mut self, turn: Turn, asks: impl Fn(usize) -> bool) -> Turn {
         match turn {
             Turn::Step(step) => {
-                (self.release_at, self.looks_until) = (None, Nanos(0));
+                self.looks_until = Nanos(0);
                 if let Some(screen) = &mut self.beside.screen {
                     screen.settle(step, &self.capture.events);
                 }
@@ -502,8 +544,15 @@ impl<'a> Boot<'a> {
         }
     }
 
-    /// Takes `turn`, which is due at `now`.
-    fn act(&mut self, bench: &mut Bench, turn: &mut Turn, now: Nanos) -> Result<Got, DeviceError> {
+    /// Takes `turn`, which is due at `now`, in a cold boot that ends at `boot`
+    /// at the latest.
+    fn act(
+        &mut self,
+        bench: &mut Bench,
+        turn: &mut Turn,
+        now: Nanos,
+        boot: Nanos,
+    ) -> Result<Got, DeviceError> {
         let received = self.capture.received();
         match *turn {
             Turn::Step(step) => {
@@ -515,7 +564,7 @@ impl<'a> Boot<'a> {
                         let at = self.write(bench, send.send.as_bytes())?;
                         self.capture.sent(step, send.send.as_bytes(), at);
                     }
-                    Action::Inject(inject) => return self.inject(bench, step, inject),
+                    Action::Inject(inject) => return self.inject(bench, step, inject, boot),
                     Action::ExpectRegion(expect) => self.await_region(step, expect, now),
                 }
             }
@@ -556,14 +605,16 @@ impl<'a> Boot<'a> {
     }
 
     /// Sends the next report of `step` and waits for the board to take it,
-    /// while it takes the frames that arrive. The end of the cold boot when
-    /// the press of a hold was not taken, which leaves its release unsent. An
-    /// injector that cannot tell whether the board took it is one that failed.
+    /// until `boot` at the latest, while it takes the frames that arrive. The
+    /// end of the cold boot when the press of a hold was not taken, which
+    /// leaves its release unsent. An injector that cannot tell whether the
+    /// board took it is one that failed.
     fn inject(
         &mut self,
         bench: &mut Bench,
         step: usize,
         inject: &InjectStep,
+        boot: Nanos,
     ) -> Result<Got, DeviceError> {
         let releases = self.release_at.take().is_some();
         let press = |key| (Report::Press(key), KeyAction::Press, Some(key));
@@ -594,7 +645,8 @@ impl<'a> Boot<'a> {
         {
             screen.watcher.key_sent(step, sent_at.0);
         }
-        let limit = sent_at.saturating_add(Nanos::from_millis(inject.taken_within_ms));
+        let within = Nanos::from_millis(inject.taken_within_ms);
+        let limit = boot.min(sent_at.saturating_add(within));
         let answer = loop {
             let until = limit.min(bench.clock.now().saturating_add(SLICE));
             let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
@@ -630,7 +682,10 @@ impl<'a> Boot<'a> {
         }
         if let (Keys::Hold { ms, .. }, KeyAction::Press) = (inject.keys, action) {
             if at.is_none() && self.entry.after_failed_step == AfterFailedStep::End {
-                return Ok(Got::End(EndReason::StepTimeout));
+                return Ok(Got::End(match limit < boot {
+                    true => EndReason::StepTimeout,
+                    false => EndReason::BootTimeout,
+                }));
             }
             self.release_at = Some(sent_at.saturating_add(Nanos::from_millis(ms)));
         }

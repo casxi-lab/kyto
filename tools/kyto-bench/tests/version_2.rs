@@ -6,13 +6,15 @@
 //! display that a key changes. Every time is one of the bench clock.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use kyto_bench::cli;
-use kyto_bench::device::{Answer, Nanos, PixelFormat, PowerState, SignalSeen, Word};
-use kyto_bench::env::{self, Bench, Env};
+use kyto_bench::device::{Answer, Captured, Nanos, PixelFormat, PowerState, SignalSeen, Word};
+use kyto_bench::env::{self, Bench, Env, Interrupt};
 use kyto_bench::sim::{
     Knobs, ON_CURRENT_MICRO, ON_MICRO, Picture, Responder, Script, ScriptProvider, SimCapture,
     SimWorld,
@@ -27,6 +29,7 @@ use kyto_bench_core::receipt::{
 };
 use kyto_bench_core::records::BoundBy;
 use kyto_bench_core::rejudge::rejudge;
+use serde_json::Value as Json;
 
 const BOARD: &str = include_str!("data/version-2/board.toml");
 const INSTANCE: &str = include_str!("data/version-2/instance.toml");
@@ -50,11 +53,13 @@ const PICTURE: u8 = 203;
 const ONE: u16 = 0x1E;
 const DRAWS: u64 = 40 * MS;
 
-/// An entry that boots over the network, for the set of documents.
+/// An entry that boots over the network and is measured, for the set of
+/// documents.
 const NETWORK: &str = "\n[[entries]]\nname = \"net\"\npayload_dir = \"keys\"\n\
     payload = [{ name = \"board-b.dtb\", sha256 = \"PAYLOAD\" }]\ncold_boots = 1\n\
     boot_timeout_ms = 1000\nend = { marker = \"board.handoff\" }\nsends = false\n\
-    expect = [{ marker = \"board.net\", count = 1 }]\n";
+    expect = [{ marker = \"board.net\", count = 1 }]\n\
+    measure = [{ meter = \"running\", period_ms = 100 }]\n";
 
 /// The payload of the entries.
 const PAYLOAD: &[u8] = b"a device tree";
@@ -143,11 +148,15 @@ fn script() -> ScriptProvider {
     })
 }
 
+/// What a test changes on a bench.
+type Change = Box<dyn FnOnce(&mut Bench)>;
+
 /// Surroundings whose bench has a simulated device for each role and meter of
-/// the instance configuration, on `world`.
+/// the instance configuration, on `world`, but for what `change` changes.
 struct TestEnv {
     world: SimWorld,
     script: RefCell<Option<ScriptProvider>>,
+    change: RefCell<Option<Change>>,
     said: RefCell<Vec<String>>,
 }
 
@@ -160,6 +169,7 @@ impl TestEnv {
         Self {
             world,
             script: RefCell::new(Some(script())),
+            change: RefCell::default(),
             said: RefCell::default(),
         }
     }
@@ -169,7 +179,11 @@ impl Env for TestEnv {
     fn open_bench(&self, _: &Board, instance: &Instance, _: &Path) -> Result<Bench, String> {
         let script = self.script.borrow_mut().take().ok_or("the bench is open")?;
         let picture = picture(&self.world);
-        Ok(env::simulated_as(&self.world, script, instance, picture))
+        let mut bench = env::simulated_as(&self.world, script, instance, picture);
+        if let Some(change) = self.change.borrow_mut().take() {
+            change(&mut bench);
+        }
+        Ok(bench)
     }
 
     fn boards(&self) -> &[&'static str] {
@@ -319,17 +333,79 @@ fn names(events: &[Event]) -> Vec<String> {
     events.iter().map(kind).map(name).collect()
 }
 
+fn is_power_on(event: &Event) -> bool {
+    matches!(
+        event.event,
+        EventKind::Power {
+            command: Command::On,
+            ..
+        }
+    )
+}
+
 fn powered(cold_boot: &ColdBootRecord) -> bool {
-    let on = |event: &Event| {
-        matches!(
-            event.event,
-            EventKind::Power {
-                command: Command::On,
-                ..
+    cold_boot.events.iter().any(is_power_on)
+}
+
+/// How long after the power on `cold_boot` ended.
+fn lasted(cold_boot: &ColdBootRecord) -> u64 {
+    let at = |is: fn(&Event) -> bool| cold_boot.events.iter().find(|event| is(event));
+    let end = at(|event| matches!(event.event, EventKind::End { .. }));
+    end.unwrap().at_ns - at(is_power_on).unwrap().at_ns
+}
+
+/// The devices of `cold_boot` that failed and what the receipt says of it.
+fn broken(cold_boot: &ColdBootRecord) -> Vec<(Role, &str)> {
+    let events = cold_boot.events.iter();
+    let failed = events.filter_map(|event| match &event.event {
+        EventKind::DeviceError { role, detail } => Some((*role, &detail[..])),
+        _ => None,
+    });
+    failed.collect()
+}
+
+/// The keys of a receipt that only version 2 has, and the events.
+const NEW_KEYS: [&str; 19] = [
+    "series",
+    "bench.capabilities",
+    "bench.inventory_sha256",
+    "bench.devices",
+    "inputs.pictures",
+    "inputs.instance.format_version",
+    "inputs.instance.parameters.board_state",
+    "inputs.instance.parameters.meters",
+    "inputs.instance.parameters.capture",
+    "inputs.instance.parameters.input",
+    "start.events",
+    "entries.cold_boots.boot_method",
+    "entries.cold_boots.display",
+    "entries.cold_boots.measurements",
+    "entries.cold_boots.events",
+    "entries.cold_boots.observations.steps.inject_events",
+    "entries.cold_boots.observations.steps.trace",
+    "entries.cold_boots.observations.steps.region",
+    "entries.cold_boots.observations.system_logs",
+];
+
+/// Adds the path of each key in `value` to the first set when it holds
+/// nothing, and to the second when it does; a list stands for its items.
+fn sort_keys(value: &Json, path: &str, seen: &mut [BTreeSet<String>; 2]) {
+    match value {
+        Json::Object(map) => {
+            for (key, value) in map {
+                let path = match path {
+                    "" => key.clone(),
+                    path => format!("{path}.{key}"),
+                };
+                let holds =
+                    !value.is_null() && value.as_array().is_none_or(|list| !list.is_empty());
+                sort_keys(value, &path, seen);
+                seen[usize::from(holds)].insert(path);
             }
-        )
-    };
-    cold_boot.events.iter().any(on)
+        }
+        Json::Array(list) => list.iter().for_each(|item| sort_keys(item, path, seen)),
+        _ => {}
+    }
 }
 
 #[test]
@@ -342,7 +418,13 @@ fn a_run_with_every_new_key_filled_passes_and_writes_its_samples() {
         &["--series", "endurance", "--count", "3"],
         &TestEnv::new(answers),
     );
-    let env = TestEnv::new(answers);
+    // The meter stops while the board boots over the network.
+    let on = first.receipt().entries[1].cold_boots[0].events.clone();
+    let on = on.iter().position(is_power_on).map(|index| on[index].at_ns);
+    let env = TestEnv::new(|knobs| {
+        answers(knobs);
+        knobs.meter.stops_at = on.map(|on| Nanos(on + 150 * MS));
+    });
     let before = files.dir.join("0/receipt.json");
     let options = ["--after", before.to_str().unwrap(), "--unrecorded", "1"];
     let ran = files.run("1", &options, &env);
@@ -379,6 +461,23 @@ fn a_run_with_every_new_key_filled_passes_and_writes_its_samples() {
     let bound: Vec<BoundBy> = bound.collect();
     assert!(bound.contains(&BoundBy::UsbSerial) && bound.contains(&BoundBy::UsbPort));
     assert_eq!(receipt.inputs.pictures[0].pixels_base64.0, field(PICTURE));
+
+    // Every new key, and every key of an event but the relay of a simulated
+    // switch, holds something somewhere.
+    let text = fs::read(ran.out.join("receipt.json")).unwrap();
+    let mut seen = [BTreeSet::new(), BTreeSet::new()];
+    sort_keys(&serde_json::from_slice(&text).unwrap(), "", &mut seen);
+    let [empty, filled] = &seen;
+    let new = |path: &&String| {
+        let mut keys = NEW_KEYS.iter().filter_map(|key| path.strip_prefix(*key));
+        let below = keys.any(|rest| rest.is_empty() || rest.starts_with('.'));
+        below && !path.ends_with(".relay")
+    };
+    let never: Vec<&String> = empty.difference(filled).filter(new).collect();
+    assert!(never.is_empty(), "{never:?}");
+    for key in NEW_KEYS {
+        assert!(filled.contains(key), "{key}");
+    }
 
     // Every new event is there.
     let entries = &receipt.entries;
@@ -466,8 +565,13 @@ fn a_run_with_every_new_key_filled_passes_and_writes_its_samples() {
             seen.samples
         );
     }
-    assert!(cold_boots[1].display.is_none() && cold_boots[1].measurements.is_empty());
-    assert_eq!(fs::read_dir(&ran.out).unwrap().count(), 4);
+    assert!(cold_boots[1].display.is_none());
+    let [stopped] = &cold_boots[1].measurements[..] else {
+        panic!("one stretch");
+    };
+    assert_eq!((stopped.samples, stopped.voltage), (2, None));
+    assert!(stopped.failure.is_some());
+    assert_eq!(fs::read_dir(&ran.out).unwrap().count(), 5);
 }
 
 /// The example plan and instance configuration, of version 1, and the same
@@ -561,10 +665,12 @@ fn says(at: Nanos, usb: UsbState) -> Answer {
     }
 }
 
-/// A plan that holds one key and waits for nothing after it.
-fn holding() -> String {
-    let hold = "{ after = \"ready\", inject = \"hold\", usage = 0x1E, hold_ms = 500, taken_within_ms = 100 },\n";
-    let plan = plan_of(hold).replace("boot_timeout_ms = 60000", "boot_timeout_ms = 1500");
+/// A step that holds one key once the board is ready.
+const HOLD: &str = "{ after = \"ready\", inject = \"hold\", usage = 0x1E, hold_ms = 500, taken_within_ms = 100 },\n";
+
+/// A plan of the one step `step`, which looks at no region.
+fn alone(step: &str) -> String {
+    let plan = plan_of(step).replace("boot_timeout_ms = 60000", "boot_timeout_ms = 1500");
     let regions = plan.find("regions = [").unwrap();
     let steps = plan.find("steps = [").unwrap();
     [&plan[..regions], &plan[steps..]].concat()
@@ -651,7 +757,7 @@ fn a_key_that_the_board_does_not_take_fails_its_step() {
     );
 
     // Without that, the cold boot ends at the press of a hold.
-    let (cold_boot, ..) = boot("untaken-hold", &holding(), &instance(), untaken);
+    let (cold_boot, ..) = boot("untaken-hold", &alone(HOLD), &instance(), untaken);
     assert_eq!(end(&cold_boot), Some(EndReason::StepTimeout));
     assert_eq!(cold_boot.observations.steps[0].inject_events.len(), 1);
     assert!(failures(&cold_boot).contains(&("step.taken", "0", Outcome::Fail)));
@@ -721,6 +827,8 @@ fn a_capture_device_without_frames_is_a_fault_and_a_board_without_a_signal_can_f
         (cold_boots.len(), cold_boots[0].verdict),
         (2, Verdict::Pass)
     );
+    // Each of the two got the payload.
+    assert_eq!(env.world.loaded().len(), 2);
     let failed = failures(&cold_boots[1]);
     assert!(
         failed.contains(&("display.no_signal", "capture", Outcome::Fail)),
@@ -818,39 +926,51 @@ fn a_picture_of_the_capture_device_itself_is_no_frame_of_the_board() {
 #[test]
 fn a_device_that_is_not_ready_before_the_power_on_keeps_the_supply_off() {
     type Break = fn(&mut Knobs);
-    let set: [(&str, Break, &str); 6] = [
+    let set: [(&str, Break, &str, Role, &str); 6] = [
         (
             "closed",
             |knobs| knobs.capture.open_fails = true,
             "capture.not_ready",
+            Role::Capture,
+            "could not be opened",
         ),
         (
             "late",
             |knobs| knobs.capture.ready_after = ms(5_001),
             "capture.not_ready",
+            Role::Capture,
+            "was not ready by the deadline",
         ),
         (
             "format",
             |knobs| knobs.capture.delivers = Some(PixelFormat::Rgb32),
             "capture.not_ready",
+            Role::Capture,
+            "it delivers another format",
         ),
         (
             "lossy",
             |knobs| knobs.capture.lossy = true,
             "capture.not_ready",
+            Role::Capture,
+            "it is lossy",
         ),
         (
             "signal",
             |knobs| knobs.signals.fails_from = Some(0),
             "signal.not_set",
+            Role::BootControl,
+            "could not send the command",
         ),
         (
             "console",
             |knobs| knobs.console.open_fails = true,
             "console.not_ready",
+            Role::Console,
+            "could not be opened",
         ),
     ];
-    for (name, knobs, rule) in set {
+    for (name, knobs, rule, role, detail) in set {
         let (cold_boot, _, status) = boot(name, &pressing(), &instance(), knobs);
         assert_eq!(
             (status, end(&cold_boot)),
@@ -858,6 +978,10 @@ fn a_device_that_is_not_ready_before_the_power_on_keeps_the_supply_off() {
             "{name}"
         );
         assert!(!powered(&cold_boot), "{name}");
+        let [(failed, said)] = broken(&cold_boot)[..] else {
+            panic!("{name}: one device failed");
+        };
+        assert!(failed == role && said.contains(detail), "{name}: {said}");
         let failed = failures(&cold_boot);
         assert!(
             failed.iter().any(|check| check.0 == rule),
@@ -908,6 +1032,27 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
         (status, end(&cold_boot)),
         (cli::BENCH_FAULT, Some(EndReason::DeviceError))
     );
+    // It does not stop once the board has all of it.
+    let stuck = |knobs: &mut Knobs| knobs.loader.stop_fails = true;
+    let (cold_boot, _, status) = boot("stuck-loader", &pressing(), &instance(), stuck);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+    assert_eq!(loads(&cold_boot), [UsbLoad::Complete]);
+    // The console closes meanwhile: the bench failed, not the board.
+    let gone = Nanos(moment("gone-at", "Power") + 400 * MS);
+    let gone = |knobs: &mut Knobs| {
+        slow(knobs);
+        knobs.console.closes_at = Some(gone);
+    };
+    let (cold_boot, _, status) = boot("gone", &pressing(), &instance(), gone);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+    assert_eq!(broken(&cold_boot), [(Role::Console, "the console closed")]);
+    assert!(lasted(&cold_boot) < 410 * MS);
     // The signal that is held for the boot cannot be released after it.
     let held = |knobs: &mut Knobs| knobs.signals.fails_from = Some(1);
     let (cold_boot, _, status) = boot("held", &pressing(), &instance(), held);
@@ -979,6 +1124,142 @@ fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_s
         failed.contains(&("input.link", "detach", Outcome::Fault)),
         "{failed:?}"
     );
+}
+
+#[test]
+fn a_run_watches_its_other_devices_while_the_injector_connects() {
+    let slow = |knobs: &mut Knobs| knobs.injector.says_after = ms(400);
+    let (cold_boot, _, status) = boot("slow-link", &pressing(), &instance(), slow);
+    assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
+    let display = cold_boot.display.as_ref().unwrap();
+    assert!(display.frames > 20 && display.lost == 0);
+    let running = &cold_boot.measurements[0];
+    assert!(running.samples >= 4 && running.lost == 0, "{running:?}");
+    assert!(running.voltage.is_some());
+
+    // An interrupt that comes meanwhile stops the wait.
+    static FLAG: AtomicI32 = AtomicI32::new(0);
+    let env = TestEnv::new(slow);
+    let catches = |bench: &mut Bench| bench.interrupt = Interrupt::of(&FLAG);
+    env.change.replace(Some(Box::new(catches)));
+    let mut inner = script();
+    let interrupts: ScriptProvider = Box::new(move |power_on, files| {
+        FLAG.store(2, Ordering::SeqCst);
+        inner(power_on, files)
+    });
+    env.script.replace(Some(interrupts));
+    let ran = Files::new("interrupted-link", &pressing(), &instance()).run("out", &[], &env);
+    assert_eq!(ran.status, cli::INTERRUPTED);
+    let commands = env.world.power_commands();
+    let [
+        (_, PowerState::Off),
+        (on, PowerState::On),
+        (off, PowerState::Off),
+        ..,
+    ] = commands[..]
+    else {
+        panic!("{commands:?}");
+    };
+    // Only the wait for the keyboard to be disconnected is left.
+    assert!(off.0 - on.0 < 600 * MS, "{commands:?}");
+}
+
+#[test]
+fn no_wait_for_the_injector_goes_past_the_boot_timeout() {
+    // The board would take the key two seconds after it was sent.
+    let late = |knobs: &mut Knobs| knobs.injector.taken_after = ms(2_000);
+    for (name, step) in [("press", PRESS), ("hold", HOLD)] {
+        let step = edited(step, "taken_within_ms = 100", "taken_within_ms = 3000");
+        let plan = edited(
+            &alone(&step),
+            "end = { marker = \"halted\" }",
+            "end = { marker = \"ready\" }",
+        );
+        let (cold_boot, _, status) = boot(&format!("late-{name}"), &plan, &instance(), late);
+        assert_eq!(
+            (status, end(&cold_boot), lasted(&cold_boot)),
+            (cli::FAIL, Some(EndReason::BootTimeout), 1_500 * MS),
+            "{name}"
+        );
+        let untaken = [(Taken::No, Some(UsbState::Configured))];
+        assert_eq!(reports(&cold_boot), untaken, "{name}");
+        assert_eq!(failures(&cold_boot), [("step.taken", "0", Outcome::Fail)]);
+    }
+    // The injector would say after two seconds that it connected.
+    let patient = edited(
+        &instance(),
+        "link_timeout_ms = 500",
+        "link_timeout_ms = 5000",
+    );
+    let slow = |knobs: &mut Knobs| knobs.injector.says_after = ms(2_000);
+    let (cold_boot, _, status) = boot("late-link", &pressing(), &patient, slow);
+    assert_eq!(
+        (status, end(&cold_boot), lasted(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError), 1_500 * MS)
+    );
+}
+
+#[test]
+fn a_driver_of_the_injector_that_panics_does_not_keep_the_supply_on() {
+    let attached = Nanos(moment("panics-at", "Attach"));
+    let env = TestEnv::new(|knobs| knobs.injector.panics_from = Some(attached));
+    let files = Files::new("panics", &pressing(), &instance());
+    let ran = files.run("out", &[], &env);
+    assert_eq!(ran.status, cli::BENCH_FAULT);
+    let commands = env.world.power_commands();
+    assert!(
+        matches!(commands[..], [_, (_, PowerState::On), (_, PowerState::Off)]),
+        "{commands:?}"
+    );
+    let receipt = ran.receipt();
+    assert_eq!(
+        broken(&receipt.entries[0].cold_boots[0]),
+        [(Role::Input, "its driver stopped with an error of the tool")]
+    );
+    // So it is with the command `power-off`.
+    let env = TestEnv::new(|knobs| knobs.injector.panics_from = Some(Nanos(0)));
+    let line = [
+        OsString::from("kyto-bench"),
+        "power-off".into(),
+        "--instance".into(),
+        files.dir.join("instance.toml").into(),
+    ];
+    assert_eq!(cli::run(line, &env), cli::BENCH_FAULT);
+    assert_eq!(env.world.power_commands().len(), 1);
+}
+
+#[test]
+fn a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault() {
+    let from = Nanos(moment("gives-from", "Attach"));
+    let state = SignalSeen::Lost;
+    let again: fn(Nanos) -> Captured = |_| Captured::Signal {
+        at: Nanos(1),
+        state: SignalSeen::Lost,
+    };
+    let forever: fn(Nanos) -> Captured = |at| Captured::Signal {
+        at,
+        state: SignalSeen::Lost,
+    };
+    for (dir, gives, detail) in [
+        ("again", again, "out of order"),
+        ("forever", forever, "at once than a device holds"),
+    ] {
+        let set = |knobs: &mut Knobs| knobs.capture.gives = Some((from, gives));
+        let (cold_boot, _, status) = boot(dir, &pressing(), &instance(), set);
+        assert_eq!(
+            (status, end(&cold_boot)),
+            (cli::BENCH_FAULT, Some(EndReason::DeviceError)),
+            "{dir}"
+        );
+        let [(Role::Capture, said)] = broken(&cold_boot)[..] else {
+            panic!("{dir}: the capture device failed once");
+        };
+        assert!(said.contains(detail), "{dir}: {said}");
+        // The state that it gave is there once at the most.
+        let lost = EventKind::DisplaySignal { state };
+        let times = cold_boot.events.iter().filter(|event| event.event == lost);
+        assert!(times.count() <= 2, "{dir}");
+    }
 }
 
 #[test]
@@ -1054,7 +1335,7 @@ fn a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench() {
     }
     // The cold boot ends at once, so a key that was to be held has no release.
     let set: Set = |knobs| knobs.injector.says = Some(|at| says(at, UsbState::Detached));
-    let (cold_boot, ..) = boot("held-while-disconnected", &holding(), &instance(), set);
+    let (cold_boot, ..) = boot("held-while-disconnected", &alone(HOLD), &instance(), set);
     let pressed = [(Taken::Unknown, Some(UsbState::Detached))];
     assert_eq!(reports(&cold_boot), pressed);
 }
@@ -1089,6 +1370,21 @@ fn a_meter_that_stops_costs_its_numbers_and_no_verdict() {
         running.failure.as_deref(),
         Some("the simulated meter stopped")
     );
+    // One that the bench did not find has failed also when its stretch never
+    // started.
+    let plan = edited(&pressing(), "from = \"ready\", to", "from = \"record\", to");
+    let env = TestEnv::new(|_| {});
+    let lacks = |bench: &mut Bench| assert!(bench.meters.remove("core").is_some());
+    env.change.replace(Some(Box::new(lacks)));
+    let ran = Files::new("no-meter", &plan, &instance()).run("out", &[], &env);
+    assert_eq!(ran.status, cli::PASS);
+    let receipt = ran.receipt();
+    let absent = &receipt.entries[0].cold_boots[0].measurements[1];
+    assert_eq!((absent.from_ns, absent.samples), (None, 0));
+    assert_eq!(
+        absent.failure.as_deref(),
+        Some("the bench did not find this meter")
+    );
 }
 
 #[test]
@@ -1099,11 +1395,8 @@ fn looks_that_do_not_fit_end_the_cold_boot() {
     let region = region.replace("DIGEST", Sha256::of(b"").as_str());
     let press = PRESS.replace("taken_within_ms", "label = \"one\", taken_within_ms");
     let plan = plan_of(&(press + &region.repeat(22)));
-    let plan = edited(
-        &plan,
-        "regions = [\n",
-        "regions = [\n  { name = \"most\", x = 0, y = 0, width = 640, height = 409 },\n",
-    );
+    let most = "regions = [\n  { name = \"most\", x = 0, y = 0, width = 640, height = 409 },\n";
+    let plan = edited(&plan, "regions = [\n", most);
     let (cold_boot, _, status) = boot("look-limit", &plan, &instance(), |_| {});
     assert_eq!(
         (status, end(&cold_boot)),
@@ -1114,6 +1407,35 @@ fn looks_that_do_not_fit_end_the_cold_boot() {
         failed.contains(&("display.look_limit", "capture", Outcome::Fail)),
         "{failed:?}"
     );
+    // One after the other fit, however many: a step that is done with a match
+    // holds no pixels.
+    let seen = Sha256::of(&frame(OLD)[..3 * 640 * 409]);
+    let looks = edited(&region, Sha256::of(b"").as_str(), seen.as_str());
+    let looks = edited(&looks, "since = \"one\"", "since = \"none\"");
+    let first = edited(&looks, "{ expect", "{ after = \"ready\", expect");
+    let plan = plan_of(&(first + &looks.repeat(24)));
+    let plan = edited(&plan, "regions = [\n", most);
+    let plan = edited(
+        &plan,
+        "end = { marker = \"halted\" }",
+        "end = { marker = \"ready\" }",
+    );
+    let (cold_boot, _, status) = boot("looks-fit", &plan, &instance(), |_| {});
+    assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
+    assert_eq!(cold_boot.observations.steps.len(), 25);
+}
+
+#[test]
+fn a_record_that_does_not_come_ends_a_cold_boot_that_goes_on_after_a_step() {
+    // The board does not know the text that asks for it.
+    let plan = edited(&plan(), "send = \"record\\r\"", "send = \"records\\r\"");
+    let (cold_boot, _, status) = boot("no-record", &plan, &instance(), |_| {});
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::FAIL, Some(EndReason::StepTimeout))
+    );
+    let mut failed = failures(&cold_boot).into_iter().map(|check| check.0);
+    assert!(failed.any(|rule| rule == "system_log.incomplete"));
 }
 
 #[test]

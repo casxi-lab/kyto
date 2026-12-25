@@ -9,6 +9,11 @@
 //! devices are driven and recorded the same way. No method takes or returns
 //! an address, a relay channel, a port path or any other value of a bench's
 //! instance configuration; those stay inside the driver of each device.
+//!
+//! A method that waits takes the time until which it does, and returns by
+//! then. Any other returns as soon as its device took the command or gave
+//! what it holds, and fails when that takes longer than a second, so that no
+//! device keeps the run from the others, or from the power off.
 
 use std::fmt;
 
@@ -184,7 +189,7 @@ pub trait UsbLoader {
     /// Begins to hand `generation` over, or goes on with it, until every file
     /// that the board asked for was sent or `until` has come, so that the run
     /// can read the console in between. An `until` that has passed does not
-    /// wait.
+    /// wait. The run stops the loader after every hand-over.
     fn load(&mut self, generation: &GenerationName, until: Nanos) -> Result<Loading, DeviceError>;
     /// Stops, complete or not; the next [`UsbLoader::load`] begins again.
     fn stop(&mut self) -> Result<(), DeviceError>;
@@ -221,12 +226,14 @@ pub enum Report {
 pub trait KeyInjector {
     /// Whether it can send a report with `key`.
     fn sends(&self, key: Key) -> bool;
-    /// Connects its keyboard to the board, with no key held, and waits until
-    /// `deadline` for the injector to say that it did.
-    fn attach(&mut self, deadline: Nanos) -> Result<Link, DeviceError>;
-    /// Disconnects the keyboard, connected or not, and waits as
-    /// [`KeyInjector::attach`] does. The board then holds no key.
-    fn detach(&mut self, deadline: Nanos) -> Result<Link, DeviceError>;
+    /// Tells it to connect its keyboard to the board, with no key held, or to
+    /// disconnect it, connected or not, which leaves the board with no key;
+    /// returns the time the command was sent.
+    fn link(&mut self, connect: bool) -> Result<Nanos, DeviceError>;
+    /// Waits until `deadline` for the injector to say that it did what
+    /// [`KeyInjector::link`] told it last; `None` when it has not by then, and
+    /// it can be asked again.
+    fn linked(&mut self, deadline: Nanos) -> Result<Option<LinkSaid>, DeviceError>;
     /// Sends one report, of every key that is held after the change; returns
     /// the time it was sent. When the board had not taken the report before,
     /// this one may replace it or come after it.
@@ -235,15 +242,6 @@ pub trait KeyInjector {
     /// report sent, or that this cannot be told; that it now took an earlier
     /// one does not count.
     fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError>;
-}
-
-/// What came of [`KeyInjector::attach`] or [`KeyInjector::detach`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Link {
-    /// When the command was sent.
-    pub sent_at: Nanos,
-    /// What the injector said, when it said in time that it did it.
-    pub said: Option<LinkSaid>,
 }
 
 /// What an injector says once it connected or disconnected its keyboard.
@@ -311,7 +309,8 @@ pub trait DisplayCapture {
     /// the device holds already comes at once, even when it arrived after a
     /// `deadline` that has passed. The device holds at least its newest 8
     /// frames: one that it dropped before this call shows as a gap in their
-    /// numbers.
+    /// numbers. Each comes once, and none is stamped earlier than the one
+    /// before it: a device that breaks this has failed.
     fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError>;
     /// Closes the device; what it still holds is discarded.
     fn close(&mut self) -> Result<(), DeviceError>;
@@ -375,8 +374,10 @@ pub struct Frame {
 /// An instrument that measures a stretch of the board's supply. It has no
 /// role: its failure is that of the measurement, not of the bench.
 pub trait SupplyMeter {
-    /// Takes one sample. The error is a line of text that names no value of
-    /// the instance configuration.
+    /// Takes one sample: the newest values that the instrument has, without a
+    /// wait for the next ones, stamped with the time at which the last of them
+    /// arrived. A sample that it gave before is the same sample. The error is
+    /// a line of text that names no value of the instance configuration.
     fn sample(&mut self) -> Result<Sample, String>;
 }
 

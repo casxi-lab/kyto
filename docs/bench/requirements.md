@@ -122,6 +122,10 @@ and a chunk stamped at that time or later ends the cold boot as the time
 does. A chunk stamped exactly at a deadline is thus kept only when the run
 was already waiting for it before its bench clock reached that deadline.
 
+On a bench of version 2, the waits for a board to take a report of a key and
+for the injector to connect its keyboard end at the boot timeout too, whatever
+their own timeouts are.
+
 **Evidence.** A unit test of an end marker that comes late, never comes or
 has no LF, and of an entry that ends at the timeout; runs on simulated
 devices whose end marker has no LF or never comes, which end at the boot
@@ -132,7 +136,9 @@ on a console that hands a chunk stamped after a boot timeout that has
 passed, which ends the cold boot at its boot timeout; and a run on a
 console that hands the line that arms a step, stamped before the boot
 timeout, once the boot timeout has passed, which sends no step and ends
-the cold boot at its boot timeout.
+the cold boot at its boot timeout; and runs whose board takes a key, or whose
+injector says that it connected, only after the boot timeout but within the
+timeout of its own, which end at the boot timeout and do not pass.
 
 ### VERD-R07
 
@@ -275,15 +281,16 @@ not come in time, or when a key was pressed after the last request.
 
 **Evidence.** Receipts of version 2 built in code: reports not taken with the
 keyboard configured, in an unknown state and detached, one of which the
-injector lost track, and one taken while it was detached; one taken in the
-last millisecond of its time, one a millisecond later and one before it was
-sent; a step without its report, a hold with one of its two and one released a
+injector lost track, and one taken while it was detached; one taken in the last
+millisecond of its time, one a millisecond later and one before it was sent; a
+step without its report, a hold with one of its two and one released a
 millisecond early; a key that was sent before the step before it was done,
 before its wait was over, before its line or in the middle of it; and a record
-without its last line, without a request, and with a key pressed after the
-only request; and runs on simulated devices whose board takes every key, which
-pass, and takes none, which fail, and whose injector cannot tell whether the
-board took one or says what cannot be so, which is `BENCH FAULT`.
+without its last line, without a request, and with a key pressed after the only
+request; and runs on simulated devices whose board takes every key, which pass,
+and takes none, which fail, whose injector cannot tell whether the board took
+one or says what cannot be so, which is `BENCH FAULT`, and whose board does not
+answer the request for its record, which ends the cold boot and fails.
 
 ### VERD-R14
 
@@ -462,6 +469,27 @@ embedded; a test that a build in a Git checkout embeds both values; and a
 test that a commit or a clean flag that is empty or of another form is
 unknown.
 
+### PROV-R09
+
+**The digests of version 2 tie a run to its pictures, to the run before it
+and to its samples.** A picture of the run plan whose file has another size or
+SHA-256 than the plan gives, and a receipt given to `--after` that is of another
+run plan or of no part of a series, are input errors before the bench is opened,
+so no power command is sent. `series.previous_sha256` is the SHA-256 of that
+receipt as it was read, and `null` only for the first part.
+`measurements[].file_sha256` is the SHA-256 of the file of samples that the run
+writes beside the receipt, and `null` only without a file. Reading a receipt
+refuses one whose pictures are not those of its run plan, whose first part names
+a receipt before it or whose later part names none, or whose file of samples has
+no digest.
+
+**Evidence.** Runs on simulated devices whose picture is missing, has another
+content or another size, or whose `--after` names no receipt, one of a run that
+is no part of a series or one of another run plan, each an input error without
+a power command; a test in which reading refuses a receipt changed in each of
+the ways above; and a run in two parts on simulated devices with a picture and
+samples, whose digests are those of the files.
+
 ## Power off and reporting
 
 ### POWER-R01
@@ -523,7 +551,9 @@ one never, is a failure of the board instead, unless that last case holds. A
 cold boot or an entry with a fault is `BENCH FAULT`, and so is the run,
 whatever the other checks give; the checks of the board and its payload are
 still made and recorded, and the failures that they record in such a cold boot
-do not make it `FAIL`.
+do not make it `FAIL`. A capture device that gives a frame or a change of its
+signal out of order, or more of them at once than a device holds, and a console
+that closes while the payload is handed over USB have failed as well.
 
 **Evidence.** Unit tests of each fault and of a cold boot whose console output
 came while the supply was off, which is `BENCH FAULT` while its end marker
@@ -535,9 +565,10 @@ RUN`, or whose power device fails. Receipts of version 2 built in code, one
 for each fault of its devices, signals set after the power on among them, and
 one whose second cold boot has no signal after the first had it; and runs on
 simulated devices in which each of these comes about: a capture device that
-does not open, is late or delivers another format, or stops, a signal that
-cannot be set, and an injector that does not answer, whose supply is switched
-off all the same.
+does not open, is late or delivers another format, stops, goes back in time or
+gives changes of its signal without end, a signal that cannot be set, a loader
+that fails or does not stop, a console that closes during the hand-over, and an
+injector that does not answer, whose supply is switched off all the same.
 
 ### POWER-R04
 
@@ -561,12 +592,17 @@ its entries, the tool switches the supply off once more and says on
 standard error whether readings confirmed it. A panic before then, while
 the payloads are checked and staged or the bench is opened, sends no power
 command and leaves the supply as it was. Any panic removes the output
-directory, leaves no receipt and exits with status 101.
+directory, leaves no receipt and exits with status 101. A panic in the driver
+of an injector that is told to disconnect its keyboard before a power off is a
+failure of that device instead: the power off is sent all the same, and the
+receipt is written.
 
 **Evidence.** A run on simulated devices that panics after the first power
 on: the power off sent again, a supply at 0 V, the message on standard
-error, and no output directory; and a unit test of the exact bytes of a
-message on standard error.
+error, and no output directory; a run and the power-off command on simulated
+devices whose injector's driver panics when it is told to disconnect, which send
+the power off and exit with 3; and a unit test of the exact bytes of a message
+on standard error.
 
 ### POWER-R06
 
@@ -624,10 +660,11 @@ interrupt without catching a signal: an interrupt after the first power on,
 after which the capture stops at once, the cold boot is switched off and the
 supply once more, also when the power off of the cold boot sticks, with no
 output directory and the message on standard error; one during the power off
-before the first entry, after which no cold boot starts; one during the
-power off that follows a fault of the last cold boot, after the run's last
-check of the flag; one before the first power command, after which none is
-sent, also when staging then refuses the run; a publication that an
-interrupt stops before its switch, which serves nothing new, also when the
-supply is on or the staged copy differs; and the power-off command, which
-finishes when an interrupt came first.
+before the first entry, after which no cold boot starts; one while the injector
+connects its keyboard, which ends that wait; one during the power off that
+follows a fault of the last cold boot, after the run's last check of the flag;
+one before the first power command, after which none is sent, also when staging
+then refuses the run; a publication that an interrupt stops before its switch,
+which serves nothing new, also when the supply is on or the staged copy
+differs; and the power-off command, which finishes when an interrupt came
+first.

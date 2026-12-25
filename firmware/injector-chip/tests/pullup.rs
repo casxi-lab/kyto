@@ -255,14 +255,12 @@ fn only_the_controller_leaves_its_reset() {
 #[test]
 fn the_clock_is_left_as_it_was() {
     // After a reset, and with what another program left.
-    for (clock, divider) in [(0, 1 << 16), (1 << 5, 3 << 16)] {
+    for clock in [0, 1 << 5] {
         let chip = Chip::default();
         chip.reset();
         chip.set(UsbClock, clock);
-        chip.set(UsbClockDivider, divider);
         pullup::off(&chip);
         assert_eq!(chip.get(UsbClock), clock);
-        assert_eq!(chip.get(UsbClockDivider), divider);
     }
 }
 
@@ -282,6 +280,42 @@ fn it_does_not_wait_forever() {
     assert!(pullup::is_on(&chip));
 }
 
+/// Stops the clock of the controller and the source that `off` would give it.
+fn stop_the_clocks(chip: &Chip) {
+    chip.write(UsbClock, 0);
+    chip.wait(1000);
+    chip.phy.stopped.set(Some(RING));
+}
+
+#[test]
+fn without_a_clock_it_stays_on_and_counts_as_on() {
+    let chip = attached();
+    stop_the_clocks(&chip);
+    let before = chip.waited();
+    pullup::off(&chip);
+    // The controller left its reset long ago.
+    assert_eq!(chip.waited() - before, 3 * pullup::SETTLE);
+    assert!(chip.is_pulled_up() && pullup::is_on(&chip));
+    // The clock of the library carries what `off` wrote.
+    library_init(&chip);
+    chip.wait(1000);
+    assert!(!chip.is_pulled_up() && !pullup::is_on(&chip));
+}
+
+#[test]
+fn without_a_clock_the_latches_stay_closed() {
+    // Before them is still the pull-up that was asked for.
+    let chip = ready();
+    chip.write(MainControl, CLOSED);
+    chip.wait(1000);
+    chip.write(SerialControl, STARTED);
+    chip.wait(1000);
+    stop_the_clocks(&chip);
+    pullup::off(&chip);
+    assert!(!chip.is_pulled_up() && pullup::is_on(&chip));
+    assert_eq!(chip.rises(), 0);
+}
+
 // What is said of it.
 
 #[test]
@@ -295,6 +329,8 @@ fn what_cannot_be_told_counts_as_on() {
         (MainControl, CLOSED | RUNS),
         (SerialControl, PULL_UP),
         (SerialControl, DIRECT),
+        (UsbClock, ASKED_TO_RUN),
+        (Muxing, TO_PHY & !1),
         // Another than the controller has a say.
         (Muxing, AS_GPIO | TO_PHY),
     ] {

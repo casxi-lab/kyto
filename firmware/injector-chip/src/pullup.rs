@@ -41,9 +41,15 @@ const ENABLE: u32 = 1 << 11;
 const RING: u32 = 2 << 5;
 
 /// Section 8.1.7, CLK_USB_DIV: a quarter of the ring oscillator, which the boot
-/// ROM leaves at up to 96 MHz (section 8.3.1). The controller is made for
-/// 48 MHz.
+/// ROM leaves at up to 96 MHz (section 8.3.1). A half could be all of the 48 MHz
+/// that the controller is made for.
 const QUARTER: u32 = 4 << 16;
+
+/// What [`off`] leaves in CLK_USB_DIV when the clock that it started carried the
+/// registers to the latches, before it stopped it again. Nothing else leaves
+/// this: a reset sets 1, and the library sets 4 at most, before it starts the
+/// clock (`src/clocks.rs`, lines 1226 and 1242).
+const CARRIED: u32 = 5 << 16;
 
 /// How often to look whether the controller left its reset, and the cycles of
 /// the processor between two looks.
@@ -53,7 +59,10 @@ const BETWEEN_LOOKS: u32 = 100;
 /// How long to wait, in cycles of the processor, until the clock of the
 /// controller started or stopped, or carried a register to the latches. Two
 /// cycles of it are enough (sections 8.1.3.2 and 12.7.3.9). At 150 MHz this is
-/// seven cycles of the slowest clock that is started here: a quarter of 4.6 MHz.
+/// more than three cycles of the slowest clock that is started here, a quarter
+/// of 2.3 MHz: the ring oscillator gives at least 4.6 MHz with the divider of
+/// its reset, 8 (sections 8.3.1 and 8.3.7), and the library's `init` sets 16
+/// (`src/clocks.rs`, line 353).
 pub const SETTLE: u32 = 1000;
 
 /// Turns the pull-up off, whatever ran before and however it ended. It can be
@@ -61,8 +70,10 @@ pub const SETTLE: u32 = 1000;
 /// clocks, while the USB device runs, and in an exception. The device does not
 /// work afterwards, but the library may go on with it.
 ///
-/// It waits for no more than 13,000 cycles of the processor, as
-/// [`Registers::wait`] counts them. [`is_on`] says whether it worked.
+/// It asks [`Registers::wait`] for 13,000 cycles of the processor at most. On the
+/// chip they are three times as many, 0.26 ms at 150 MHz, since a turn of the
+/// loop that waits takes three cycles and not one (section 3.7.4.9.7). [`is_on`]
+/// says whether it worked.
 pub fn off(registers: &impl Registers) {
     let resets = registers.read(Register::Reset);
     if resets & CONTROLLER == 0 {
@@ -86,17 +97,19 @@ pub fn off(registers: &impl Registers) {
     // that (`src/clocks.rs`, lines 1244 to 1247). The ring oscillator runs from
     // the reset on (section 8.3.1). The source and the divider change while the
     // clock stands still (section 8.1.3.2).
-    let divider = registers.read(Register::UsbClockDivider);
     registers.write(Register::UsbClock, RING);
     registers.write(Register::UsbClockDivider, QUARTER);
     registers.write(Register::UsbClock, RING | ENABLE);
-    open_latches(registers);
-    // Back to what was there. The library sets the source and starts the clock
-    // with one write (`src/clocks.rs`, lines 1227 to 1231), which is safe only
-    // when the clock stands still (section 8.1.3.2).
+    let carried = open_latches(registers);
+    // Back to what was there, but for the divider, which the library sets first.
+    // It sets the source and starts the clock with one write (`src/clocks.rs`,
+    // lines 1226 to 1231), which is safe only when the clock stands still
+    // (section 8.1.3.2).
     registers.write(Register::UsbClock, RING);
     registers.wait(SETTLE);
-    registers.write(Register::UsbClockDivider, divider);
+    if carried {
+        registers.write(Register::UsbClockDivider, CARRIED);
+    }
     registers.write(Register::UsbClock, clock);
 }
 
@@ -118,8 +131,9 @@ fn ask_for_none(registers: &impl Registers) {
     registers.write(Register::Muxing, TO_PHY | SOFTCON);
 }
 
-/// Lets the registers through to the resistor. The clock has to run.
-fn open_latches(registers: &impl Registers) {
+/// Lets the registers through to the resistor, and says whether the clock ran.
+/// Without it nothing gets there.
+fn open_latches(registers: &impl Registers) -> bool {
     for _ in 0..LOOKS {
         if registers.read(Register::ResetDone) & CONTROLLER != 0 {
             break;
@@ -128,23 +142,33 @@ fn open_latches(registers: &impl Registers) {
     }
     // The latches must not open on what the registers said before.
     registers.wait(SETTLE);
-    // Section 12.7.5, MAIN_CTRL, PHY_ISO. A controller that runs goes on, as
-    // when somebody pulls the cable: stopped amid a packet, it could look as if
-    // it hung.
-    let control = registers.read(Register::MainControl);
-    registers.write(Register::MainControl, control & !CLOSED);
+    let carried = registers.read(Register::UsbClock) & RUNS != 0;
+    if carried {
+        // Section 12.7.5, MAIN_CTRL, PHY_ISO. A controller that runs goes on, as
+        // when somebody pulls the cable: stopped amid a packet, it could look as
+        // if it hung.
+        let control = registers.read(Register::MainControl);
+        registers.write(Register::MainControl, control & !CLOSED);
+    }
     registers.wait(SETTLE);
+    carried
 }
 
 /// Whether the pull-up is on, or could be: `false` only when the registers of
-/// the controller reach the resistor and none of them asks for it.
+/// the controller reach the resistor and none of them asks for it. It cannot see
+/// that the source of a clock has stopped while the clock says that it runs.
 pub fn is_on(registers: &impl Registers) -> bool {
     let has = |register, bits| registers.read(register) & bits != 0;
-    !has(Register::ResetDone, CONTROLLER)
+    // A clock that stands still carries nothing, but may have done so in `off`.
+    let carried =
+        has(Register::UsbClock, RUNS) || registers.read(Register::UsbClockDivider) == CARRIED;
+    !carried
+        || !has(Register::ResetDone, CONTROLLER)
         || has(Register::MainControl, CLOSED)
         || has(Register::SerialControl, PULL_UP | DIRECT)
         || has(Register::PhyOverride, OVERRIDES)
         || has(Register::Muxing, AS_GPIO)
+        || !has(Register::Muxing, TO_PHY)
 }
 
 /// The library's driver, with the [`Bus`] and the [`Control`] of this package.

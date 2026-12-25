@@ -219,12 +219,13 @@ test numbers of pid.codes, for use inside a workshop only: no device with them i
 sold or given away.
 
 A key reaches the board only by a report whose word the host gets. So the
-keyboard refuses two requests that HID 1.11 asks of every boot keyboard (section
-7.2 and appendix G): to read a report by GET_REPORT, and to send a report again at
-an interval, by SET_IDLE with another value than zero. The driver of the board
-cannot rely on them here. One that gives the keyboard up because it refuses them
-has not failed: this injector cannot test it, and the host does not see that this
-was the reason. The keyboard accepts the state of the lock lights and shows it
+keyboard refuses two requests that HID 1.11 asks every boot keyboard to support
+(section 7.2 and appendix G): to read a report by GET_REPORT, and to send a report
+again at an interval, by SET_IDLE with another value than zero. Either would give
+the board keys that no word is on. When the driver of a board gives the keyboard up
+because of that, `taken` is `"no"` and the receipt says that the board failed,
+though the fault is this limit of the injector. The host cannot see that this was
+the reason. The keyboard accepts the state of the lock lights and shows it
 nowhere, and it keeps the choice between the boot and the report protocol, whose
 reports are the same.
 

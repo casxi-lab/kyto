@@ -16,10 +16,14 @@ const CONTROLLER: u32 = 1 << 28;
 /// CLK_USB_CTRL (section 8.1.7).
 const RUNS: u32 = 1 << 28;
 const ENABLE: u32 = 1 << 11;
+/// Its source: the ring oscillator. The others stand for the PLL.
+const RING: u32 = 2;
 
-/// The cycles of the processor until a register is at the latches, or the clock
-/// stopped: three cycles of the slowest clock that the package starts.
-const LATE: u32 = 400;
+/// Two cycles of each source in cycles of the processor at 150 MHz. The ring
+/// oscillator is at 2.3 MHz at least: half of the 4.6 MHz of section 8.3.1, since
+/// the library doubles its divider. The PLL is at 48 MHz.
+const TWO_OF_RING: u32 = 131;
+const TWO_OF_PLL: u32 = 7;
 
 /// The cycles of the processor until the controller left its reset.
 const RELEASED: u32 = 3000;
@@ -32,6 +36,7 @@ pub struct Phy {
     pub slow_latches: Cell<bool>,
     /// The source in CLK_USB_CTRL that was stopped.
     pub stopped: Cell<Option<u32>>,
+    started: Cell<u32>,
     released: Cell<u32>,
     coming: RefCell<Vec<Step>>,
     asked: Cell<bool>,
@@ -45,6 +50,11 @@ pub struct Phy {
 enum Step {
     Asked(bool),
     Closed(bool),
+}
+
+/// AUXSRC in CLK_USB_CTRL.
+fn source(clock: u32) -> u32 {
+    clock >> 5 & 0b111
 }
 
 #[allow(dead_code, reason = "each test file uses a part")]
@@ -98,22 +108,20 @@ impl Chip {
     }
 
     /// What CLK_USB_CTRL holds after a write. The source must not change while
-    /// the clock runs (section 8.1.3.2), and the ring oscillator is at 96 MHz.
+    /// the clock runs or stays enabled (section 8.1.3.2). The ring oscillator is
+    /// at up to 96 MHz, and the controller must get less than 48 MHz from it.
     pub(super) fn clock(&self, value: u32) -> u32 {
-        let source = |control: u32| control >> 5 & 0b111;
         let old = self.get(UsbClock);
         let value = value & !RUNS;
-        assert!(old & RUNS == 0 || source(old) == source(value), "a glitch");
+        let goes_on = old & RUNS | old & value & ENABLE != 0;
+        assert!(!goes_on || source(old) == source(value), "a glitch");
         if value & ENABLE == 0 {
-            return value | old & RUNS;
-        }
-        let ring = source(value) == 2;
-        assert!(!ring || self.get(UsbClockDivider) >> 16 != 1, "too fast");
-        if self.phy.stopped.get() == Some(source(value)) {
-            value
+            self.phy.started.set(0);
         } else {
-            value | RUNS
+            let ring = source(value) == RING;
+            assert!(!ring || self.get(UsbClockDivider) >> 16 > 2, "too fast");
         }
+        value | old & RUNS
     }
 
     /// To be called when one of the registers was written.
@@ -168,14 +176,32 @@ impl Chip {
         }
     }
 
+    /// The cycles of the processor until a register is at the latches, or the
+    /// clock started or stopped: two cycles of the clock, behind its divider
+    /// (sections 8.1.3.2 and 12.7.3.9).
+    fn late(&self) -> u32 {
+        let ring = source(self.get(UsbClock)) == RING;
+        let two = if ring { TWO_OF_RING } else { TWO_OF_PLL };
+        two * (self.get(UsbClockDivider) >> 16)
+    }
+
     /// To be called when this many cycles of the processor went by.
     pub(super) fn clock_goes_on(&self, cycles: u32) {
-        let clock = self.get(UsbClock);
+        let late = self.late();
+        let mut clock = self.get(UsbClock);
+        if clock & (RUNS | ENABLE) == ENABLE && self.phy.stopped.get() != Some(source(clock)) {
+            let started = self.phy.started.get() + cycles;
+            self.phy.started.set(started);
+            if started >= late {
+                clock |= RUNS;
+                self.set(UsbClock, clock);
+            }
+        }
         if clock & RUNS == 0 {
             return;
         }
         if clock & ENABLE == 0 {
-            if cycles >= LATE {
+            if cycles >= late {
                 self.set(UsbClock, clock & !RUNS);
             }
             return;
@@ -187,7 +213,7 @@ impl Chip {
                 self.set(ResetDone, CONTROLLER);
             }
         }
-        if cycles >= LATE {
+        if cycles >= late {
             for step in self.phy.coming.take() {
                 self.step(step);
             }

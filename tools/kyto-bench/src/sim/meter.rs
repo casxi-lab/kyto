@@ -66,7 +66,7 @@ impl SupplyMeter for SimSupplyMeter {
             voltage_micro: Some(voltage),
             current_micro: Some(current),
         };
-        Ok(Some(sample).filter(|_| world.knobs.meter.starts_at <= world.now))
+        Ok((world.knobs.meter.starts_at <= world.now).then_some(sample))
     }
 }
 

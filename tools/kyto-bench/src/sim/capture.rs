@@ -19,6 +19,9 @@ const HELD: u64 = 8;
 /// board took by that time.
 pub type Picture = Box<dyn FnMut(u64, Nanos) -> Vec<u8>>;
 
+/// What a device that breaks its contract gives when it is asked at a time.
+pub type Gives = fn(Nanos) -> Captured;
+
 /// What the simulated board shows on its display, and how the device gives
 /// it.
 pub struct SimDisplay {
@@ -91,7 +94,7 @@ pub struct CaptureKnobs {
     pub fails_from: Option<Nanos>,
     /// From this time on the device gives this of the time at which it is
     /// asked, whatever came.
-    pub gives: Option<(Nanos, fn(Nanos) -> Captured)>,
+    pub gives: Option<(Nanos, Gives)>,
 }
 
 fn capture_error(detail: &str) -> DeviceError {

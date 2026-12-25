@@ -179,7 +179,9 @@ fn series(args: &ArgMatches, inputs: &Inputs) -> Result<Option<Series>, String> 
     let unrecorded = number("unrecorded").unwrap_or(0);
     if let Some(id) = args.get_one::<String>("series") {
         let first = Series::first(id, number("count"), unrecorded);
-        return first.map(Some).map_err(|error| error.to_string());
+        return first.map(Some).map_err(|_| {
+            "--series is a name such as run-7, and --count, when given, at least 1".to_string()
+        });
     }
     let after = args.get_one::<PathBuf>("after");
     after

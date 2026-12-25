@@ -317,6 +317,8 @@ fn switch(
         }
     };
     let relay = bench.relay.clone();
+    // What came before the command, and before each reading, stands before it.
+    wait(bench, events, sent);
     record::add(events, sent, received, EventKind::Power { command, relay });
     confirm(bench, confirmation, command, sent, events, received, wait).then_some(sent)
 }
@@ -366,6 +368,7 @@ fn confirm(
             }
         };
         let (quantity, micro) = (bench.confirm.quantity(), reading.micro);
+        wait(bench, events, reading.at);
         let kind = EventKind::Reading { quantity, micro };
         record::add(events, reading.at, received, kind);
         if confirming.read(confirmation, quantity, micro, reading.at.0) {

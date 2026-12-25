@@ -114,6 +114,9 @@ impl Inputs {
                 "the parts of a series are runs of one run plan",
             ));
         }
+        if series.count == Some(series.index.saturating_add(1)) {
+            return Err(at(receipt, "this run is the last part of its series"));
+        }
         let next = series.next(Sha256::of(&bytes), unrecorded);
         next.map_err(|error| at(receipt, error))
     }

@@ -24,6 +24,8 @@ pub struct MeterKnobs {
     /// Every reading that confirms the supply gives this value, whatever the
     /// supply.
     pub stuck_micro: Option<i64>,
+    /// The meter has no sample of a stretch of the supply before this time.
+    pub starts_at: Nanos,
     /// The meter gives no more samples of a stretch of the supply from this
     /// time on.
     pub stops_at: Option<Nanos>,
@@ -53,17 +55,18 @@ fn supply(world: &World) -> (i64, i64) {
 }
 
 impl SupplyMeter for SimSupplyMeter {
-    fn sample(&mut self) -> Result<Sample, String> {
+    fn sample(&mut self) -> Result<Option<Sample>, String> {
         let world = self.world.borrow();
         if world.knobs.meter.stops_at.is_some_and(|at| at <= world.now) {
             return Err("the simulated meter stopped".into());
         }
         let (voltage, current) = supply(&world);
-        Ok(Sample {
+        let sample = Sample {
             at_ns: world.now.0,
             voltage_micro: Some(voltage),
             current_micro: Some(current),
-        })
+        };
+        Ok(Some(sample).filter(|_| world.knobs.meter.starts_at <= world.now))
     }
 }
 
@@ -146,12 +149,15 @@ mod tests {
         let (world, mut relay, _) = bench();
         let mut meter = SimSupplyMeter::of(&world, Quantity::SupplyCurrent);
         let sample = |at_ns, voltage, current| {
-            Ok(Sample {
+            Ok(Some(Sample {
                 at_ns,
                 voltage_micro: Some(voltage),
                 current_micro: Some(current),
-            })
+            }))
         };
+        world.knobs().meter.starts_at = Nanos(1);
+        assert_eq!(SupplyMeter::sample(&mut meter), Ok(None));
+        world.knobs().meter.starts_at = Nanos(0);
         assert_eq!(SupplyMeter::sample(&mut meter), sample(0, 0, 0));
         relay.command(PowerState::On).unwrap();
         world.wait_until(Nanos(5));

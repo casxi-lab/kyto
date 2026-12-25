@@ -119,7 +119,8 @@ const FELL_BEHIND_NS: u64 = 1_000_000_000;
 pub struct Needs {
     /// An open capture device.
     pub capture: bool,
-    /// The level of each signal that the tool sets, before the power on.
+    /// The level of each signal that the tool sets, before the power on, in the
+    /// order of the board description.
     pub signals: Vec<(String, Option<Level>)>,
     /// The level of each of them that is released after a boot over USB.
     pub released: Vec<(String, Level)>,
@@ -128,10 +129,14 @@ pub struct Needs {
 impl Needs {
     /// What a cold boot of `entry` needs of a bench with `parameters`.
     pub fn of(board: &Board, entry: &Entry, parameters: &Parameters) -> Self {
-        let set = parameters.board_state.iter();
-        let set = set.filter(|state| state.set_by == SetBy::Tool);
+        let by_tool = |name: &str| {
+            let mut states = parameters.board_state.iter();
+            states.any(|state| state.signal == name && state.set_by == SetBy::Tool)
+        };
+        let names = board.signals.iter().map(|signal| &signal.name);
+        let set = names.filter(|name| by_tool(name));
         let signals: Vec<_> = set
-            .map(|state| (state.signal.clone(), entry.level(board, &state.signal)))
+            .map(|name| (name.clone(), entry.level(board, name)))
             .collect();
         let method = board.boot_method(&entry.boot_method);
         let release = method.map_or(&[][..], |method| &method.release);

@@ -33,8 +33,9 @@ pub struct Screen<'a> {
     state: Option<SignalSeen>,
     /// The number of the last frame.
     last: Option<u64>,
-    /// When the last frame or change of the signal came.
-    came: Nanos,
+    /// The time from which the next frame or change of the signal can be: that
+    /// of the last one, and later than any until which all were taken.
+    from: Nanos,
     /// For a device that cannot tell whether it has a signal, when it gave its
     /// last picture or, before the first, was opened.
     pictured: Option<Nanos>,
@@ -57,7 +58,7 @@ impl<'a> Screen<'a> {
             is_open: false,
             state: None,
             last: None,
-            came: Nanos(0),
+            from: Nanos(0),
             pictured: None,
             later: None,
         }
@@ -115,8 +116,9 @@ impl<'a> Screen<'a> {
 
     /// Takes everything that came from `device` by `by`, a time that has
     /// passed; a change of the signal is recorded in `events` after
-    /// `received` bytes. A device that goes back in time, or on and on, has
-    /// failed.
+    /// `received` bytes. No event of a later time is there yet: the run takes
+    /// what came by the time of an event before it records the event. A device
+    /// that goes back in time, or on and on, has failed.
     pub fn take(
         &mut self,
         device: &mut dyn DisplayCapture,
@@ -132,30 +134,32 @@ impl<'a> Screen<'a> {
             match next {
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. } if at > by => {
                     self.later = Some(next);
-                    return self.gives_pictures(by);
+                    return self.took_all(by);
                 }
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
-                    if at < self.came =>
+                    if at < self.from =>
                 {
                     return fault("it gave a frame or a change of its signal out of order");
                 }
                 Captured::Frame(frame) => self.frame(frame, events, received)?,
                 Captured::Signal { at, state } => {
-                    self.came = at;
+                    self.from = at;
                     self.signal(at, state, events, received);
                 }
-                Captured::Deadline { .. } => return self.gives_pictures(by),
+                Captured::Deadline { .. } => return self.took_all(by),
             }
         }
         fault("it gave more frames and changes of its signal at once than a device holds")
     }
 
-    /// Refuses a device that cannot tell whether it has a signal and by `now`
-    /// gave no picture for as long as it may take to be ready: it always gives
-    /// one, of the board or its own.
-    fn gives_pictures(&self, now: Nanos) -> Result<(), DeviceError> {
+    /// Notes that everything that came by `by` was taken. Refuses a device that
+    /// cannot tell whether it has a signal and by then gave no picture for as
+    /// long as it may take to be ready: it always gives one, of the board or its
+    /// own.
+    fn took_all(&mut self, by: Nanos) -> Result<(), DeviceError> {
+        self.from = self.from.max(by.saturating_add(Nanos(1)));
         let longest = Nanos::from_millis(self.capture.ready_timeout_ms);
-        let silent = |last: Nanos| last.saturating_add(longest) <= now;
+        let silent = |last: Nanos| last.saturating_add(longest) <= by;
         if self.pictured.is_some_and(silent) {
             return fault("it gave no picture for ready_timeout_ms, not even one of its own");
         }
@@ -187,7 +191,7 @@ impl<'a> Screen<'a> {
         if self.last.is_some_and(|last| sequence <= last) {
             return fault("it gave a frame out of its order");
         }
-        (self.last, self.came) = (Some(sequence), at);
+        (self.last, self.from) = (Some(sequence), at);
         self.pictured = self.pictured.map(|_| at);
         if self.own_picture(&bytes) {
             self.signal(at, SignalSeen::Lost, events, received);
@@ -220,9 +224,6 @@ impl<'a> Screen<'a> {
         if state != SignalSeen::Locked {
             self.watcher.signal_lost();
         }
-        // An event that the run recorded meanwhile stays before this one.
-        let last = events.last().map_or(0, |event| event.at_ns);
-        let at = Nanos(at.0.max(last));
         record::add(events, at, received, EventKind::DisplaySignal { state });
     }
 

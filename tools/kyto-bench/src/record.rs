@@ -102,17 +102,11 @@ impl<'a> Capture<'a> {
         failed(&mut self.events, now, received, error);
     }
 
-    /// Opens `console`, ready by `deadline`; whether it is ready.
-    pub fn open(&mut self, console: &mut dyn Console, deadline: Nanos) -> bool {
-        match console.open(deadline) {
-            Ok(at) => {
-                self.open = true;
-                let received = self.received();
-                add(&mut self.events, at, received, EventKind::ConsoleReady {});
-            }
-            Err(error) => self.failed(&error),
-        }
-        self.open
+    /// Opens `console`, ready by `deadline`; when it was ready, if it was.
+    pub fn open(&mut self, console: &mut dyn Console, deadline: Nanos) -> Option<Nanos> {
+        let ready = console.open(deadline);
+        self.open = ready.is_ok();
+        ready.map_err(|error| self.failed(&error)).ok()
     }
 
     /// Receives from `console` by `deadline`. A chunk is kept as far as the
@@ -254,7 +248,8 @@ mod tests {
         let mut console = SimConsole::new(&world, Box::new(move |_, _| script.clone()));
         let matcher = Matcher::new(&board, entry, &tftp, entry.files(&[]).unwrap());
         let mut capture = Capture::new(matcher, 9, Rc::new(world.clone()));
-        assert!(capture.open(&mut console, Nanos(0)));
+        let ready = capture.open(&mut console, Nanos(0)).unwrap();
+        add(&mut capture.events, ready, 0, EventKind::ConsoleReady {});
         SimRelay::new(&world).command(PowerState::On).unwrap();
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
         assert_eq!(progress(&capture).starts(0, MS), Some(MS));
@@ -355,7 +350,8 @@ mod tests {
         let mut console = SimConsole::new(&world, Box::new(move |_, _| script.clone()));
         let matcher = Matcher::new(&board, entry, &tftp, entry.files(&[]).unwrap());
         let mut capture = Capture::new(matcher, entry.max_capture_bytes, Rc::new(world.clone()));
-        assert!(capture.open(&mut console, Nanos(0)));
+        let ready = capture.open(&mut console, Nanos(0)).unwrap();
+        add(&mut capture.events, ready, 0, EventKind::ConsoleReady {});
         SimRelay::new(&world).command(PowerState::On).unwrap();
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
         let limit = Ok(Got::End(EndReason::ByteLimit));

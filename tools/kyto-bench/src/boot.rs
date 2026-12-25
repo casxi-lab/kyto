@@ -56,8 +56,8 @@ pub type Meanwhile<'w> = &'w mut dyn FnMut(&mut Bench, &mut Vec<Event>, Nanos) -
 
 /// Tells the injector of `bench` to connect its keyboard to the board, or to
 /// disconnect it, and waits for it to say that it did, for the time of
-/// `parameters` and until `by` at the latest, with `meanwhile` every few
-/// milliseconds. The command and what the injector said of it are recorded in
+/// `parameters` and until `by` at the latest, with `meanwhile` at the time of
+/// the command and every few milliseconds after it. The command and what the injector said of it are recorded in
 /// `events` after `received` bytes; whether it said that it did.
 pub fn link(
     bench: &mut Bench,
@@ -80,6 +80,7 @@ pub fn link(
             return false;
         }
     };
+    meanwhile(bench, events, sent_at);
     let index = record::add(events, sent_at, received, linked(connect, None));
     let limit = by.min(sent_at.saturating_add(Nanos::from_millis(timeout)));
     loop {
@@ -142,7 +143,10 @@ impl Beside<'_> {
         now: Nanos,
     ) {
         let received = matcher.received();
-        if let Some(screen) = self.screen.as_mut().filter(|_| !self.failed) {
+        let open = |screen: &&mut Screen<'_>| screen.is_open;
+        if let Some(screen) = self.screen.as_mut().filter(open)
+            && !self.failed
+        {
             let taken = device(&mut bench.capture, Role::Capture)
                 .and_then(|capture| screen.take(capture, now, events, received));
             if let Err(error) = taken {
@@ -250,7 +254,18 @@ impl<'a> Boot<'a> {
         }
         let ready = Nanos::from_millis(self.parameters.console.ready_timeout_ms);
         let deadline = bench.clock.now().saturating_add(ready);
-        self.capture.open(&mut *bench.console, deadline)
+        let ready = self.capture.open(&mut *bench.console, deadline);
+        ready.is_some_and(|at| self.event(bench, at, EventKind::ConsoleReady {}))
+    }
+
+    /// Records `event`, which came at `at`, a time that has passed, after the
+    /// frames and the samples that came by then; whether the capture device
+    /// still works.
+    fn event(&mut self, bench: &mut Bench, at: Nanos, event: EventKind) -> bool {
+        self.tend(bench, at);
+        let received = self.capture.received();
+        record::add(&mut self.capture.events, at, received, event);
+        !self.beside.failed
     }
 
     /// Sets each signal that the tool sets to the level that the entry needs;
@@ -267,12 +282,7 @@ impl<'a> Boot<'a> {
             let sent = device(&mut bench.signals, Role::BootControl)
                 .and_then(|signals| signals.set(&signal, level));
             let sent = self.passed(sent);
-            sent.is_some_and(|at| {
-                let received = self.capture.received();
-                let event = EventKind::SetSignal { signal, level };
-                record::add(&mut self.capture.events, at, received, event);
-                true
-            })
+            sent.is_some_and(|at| self.event(bench, at, EventKind::SetSignal { signal, level }))
         })
     }
 
@@ -282,18 +292,15 @@ impl<'a> Boot<'a> {
         if self.delivery != DeliveryMethod::Tftp {
             return true;
         }
-        let answered = self.passed(bench.delivery.answers());
-        if let Some(Some(at)) = answered {
-            let received = self.capture.received();
-            let event = EventKind::DeliveryReady {};
-            record::add(&mut self.capture.events, at, received, event);
+        match self.passed(bench.delivery.answers()) {
+            Some(Some(at)) => self.event(bench, at, EventKind::DeliveryReady {}),
+            asked => asked.is_some(),
         }
-        answered.is_some()
     }
 
     /// Gives `act` the events of the cold boot and a way to wait in which the
-    /// frames and the samples are taken that come meanwhile, for the time
-    /// before the console is read.
+    /// frames and the samples are taken that come until the end of the wait, for
+    /// the time before the console is read.
     pub fn with_waits<T>(
         &mut self,
         bench: &mut Bench,
@@ -306,7 +313,7 @@ impl<'a> Boot<'a> {
             &mut capture.events,
             &mut |bench, events, until| loop {
                 let now = bench.clock.now();
-                beside.tend(bench, matcher, events, now);
+                beside.tend(bench, matcher, events, now.min(until));
                 let wake = beside.wake(now).map_or(until, |wake| wake.min(until));
                 let now = bench.clock.wait_until(wake);
                 if now >= until {
@@ -328,6 +335,13 @@ impl<'a> Boot<'a> {
     ) -> Option<EndReason> {
         let timeout = Nanos::from_millis(self.entry.boot_timeout_ms);
         let boot = on.saturating_add(timeout);
+        if bench.interrupt.caught() {
+            return None;
+        }
+        let now = bench.clock.now();
+        if let Some(reason) = self.tend(bench, now) {
+            return Some(reason);
+        }
         let steps = self.entry.steps();
         if steps.iter().any(|step| step.inject().is_some()) {
             let received = self.capture.received();
@@ -337,7 +351,7 @@ impl<'a> Boot<'a> {
             } = &mut self.capture;
             let meanwhile: Meanwhile<'_> = &mut |bench, events, now| {
                 beside.tend(bench, matcher, events, now);
-                !bench.interrupt.caught()
+                !beside.failed && !bench.interrupt.caught()
             };
             let linked = link(bench, true, parameters, boot, events, received, meanwhile);
             if bench.interrupt.caught() {
@@ -384,7 +398,8 @@ impl<'a> Boot<'a> {
         let Some(generation) = generation else {
             return failed;
         };
-        let mut waited = false;
+        // Whether the board waited for it, once the loader was asked.
+        let mut waited: Option<bool> = None;
         let ended = loop {
             if bench.interrupt.caught() {
                 break Err(None);
@@ -407,10 +422,10 @@ impl<'a> Boot<'a> {
                     break failed;
                 }
             }
-            if now >= boot {
+            if let Some(waited) = waited.filter(|_| now >= boot) {
                 if !waited {
                     let result = UsbLoad::NoBoard;
-                    self.capture.event(EventKind::UsbLoad { result });
+                    self.event(bench, now, EventKind::UsbLoad { result });
                 }
                 break Err(Some(EndReason::BootTimeout));
             }
@@ -420,15 +435,16 @@ impl<'a> Boot<'a> {
             match self.passed(loaded) {
                 Some(Loading::Complete) => {
                     let result = UsbLoad::Complete;
-                    self.capture.event(EventKind::UsbLoad { result });
+                    let now = bench.clock.now();
+                    self.event(bench, now, EventKind::UsbLoad { result });
                     let released = self.needs.released.clone();
                     break match self.set(bench, released) {
                         true => Ok(()),
                         false => failed,
                     };
                 }
-                Some(Loading::NoBoard) => {}
-                Some(Loading::Underway) => waited = true,
+                Some(Loading::NoBoard) => waited = waited.or(Some(false)),
+                Some(Loading::Underway) => waited = Some(true),
                 None => break failed,
             }
         };
@@ -729,7 +745,7 @@ impl<'a> Boot<'a> {
 
 /// What an injector said by the end of `wait`, which began when the report was
 /// sent. Its word that the board took the report is no word when that cannot
-/// be so.
+/// be so, and after a bus reset the board has got at least that far.
 fn possible(answer: Answer, wait: RangeInclusive<Nanos>) -> Answer {
     let detail = match answer.word {
         Word::Taken(at) if !wait.contains(&at) => {
@@ -737,6 +753,10 @@ fn possible(answer: Answer, wait: RangeInclusive<Nanos>) -> Answer {
         }
         Word::Taken(_) if answer.usb == Some(UsbState::Detached) => {
             "the injector says that the board took the report while the keyboard was disconnected"
+        }
+        Word::Unknown(Doubt::BusReset) if answer.usb != Some(UsbState::Configured) => {
+            let usb = Some(UsbState::Reset);
+            return Answer { usb, ..answer };
         }
         _ => return answer,
     };

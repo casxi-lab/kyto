@@ -13,7 +13,11 @@
 //! A method that waits takes the time until which it does, and returns by
 //! then. Any other returns as soon as its device took the command or gave
 //! what it holds, and fails when that takes longer than a second, so that no
-//! device keeps the run from the others, or from the power off.
+//! device keeps the run from the others, or from the power off. While such a
+//! call of one device lasts, the run looks at no other. When the run panics, it
+//! calls nothing but the power switch, the injector and the power confirmation:
+//! what a driver started, such as another process, has to end when the driver is
+//! dropped.
 
 use std::fmt;
 
@@ -176,10 +180,13 @@ pub trait Delivery {
 }
 
 /// Sets signals of the board. Success means only that the command was sent:
-/// no device reads a level back.
+/// no device reads a level back. A level stays until it is set again, also
+/// after a cold boot that failed and after the run.
 pub trait SignalControl {
     /// Sets `signal`, which the board description names, to `level`; returns
-    /// the time the command was sent.
+    /// the time the command was sent. The run calls it before the power on, and
+    /// after a payload was handed over USB, while the board starts and the
+    /// capture device holds only its newest frames.
     fn set(&mut self, signal: &str, level: Level) -> Result<Nanos, DeviceError>;
 }
 
@@ -189,7 +196,9 @@ pub trait UsbLoader {
     /// Begins to hand `generation` over, or goes on with it, until every file
     /// that the board asked for was sent or `until` has come, so that the run
     /// can read the console in between. An `until` that has passed does not
-    /// wait. The run stops the loader after every hand-over.
+    /// wait. The run stops the loader after every hand-over. The files are those
+    /// that the device of the role `delivery` staged, in the place that the
+    /// settings of the loader name.
     fn load(&mut self, generation: &GenerationName, until: Nanos) -> Result<Loading, DeviceError>;
     /// Stops, complete or not; the next [`UsbLoader::load`] begins again.
     fn stop(&mut self) -> Result<(), DeviceError>;
@@ -240,7 +249,10 @@ pub trait KeyInjector {
     fn send(&mut self, report: Report) -> Result<Nanos, DeviceError>;
     /// Waits until `deadline` for the word that the board took the last
     /// report sent, or that this cannot be told; that it now took an earlier
-    /// one does not count.
+    /// one does not count. The run asks again every few milliseconds, also with a
+    /// `deadline` that has passed: the driver then does not wait, and still gives
+    /// a word that has come. The word is stamped when it reaches the host, not
+    /// when the run asks for it.
     fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError>;
 }
 
@@ -269,7 +281,8 @@ pub enum Word {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Doubt {
     /// The board reset the bus meanwhile. How far it has got with the keyboard
-    /// since is known.
+    /// since is known: `usb` is [`UsbState::Reset`] or
+    /// [`UsbState::Configured`], and the run takes any other for the former.
     BusReset,
     /// Another reason, which it gives.
     Other(String),
@@ -310,7 +323,10 @@ pub trait DisplayCapture {
     /// `deadline` that has passed. The device holds at least its newest 8
     /// frames: one that it dropped before this call shows as a gap in their
     /// numbers. Each comes once, and none is stamped earlier than the one
-    /// before it: a device that breaks this has failed.
+    /// before it. Once this method returned [`Captured::Deadline`], or one that
+    /// came after `deadline`, nothing that came by `deadline` may follow, so a
+    /// driver that takes time to copy a frame holds that answer back until it
+    /// did. A device that breaks this has failed.
     fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError>;
     /// Closes the device; what it still holds is discarded.
     fn close(&mut self) -> Result<(), DeviceError>;
@@ -374,11 +390,13 @@ pub struct Frame {
 /// An instrument that measures a stretch of the board's supply. It has no
 /// role: its failure is that of the measurement, not of the bench.
 pub trait SupplyMeter {
-    /// Takes one sample: the newest values that the instrument has, without a
-    /// wait for the next ones, stamped with the time at which the last of them
-    /// arrived. A sample that it gave before is the same sample. The error is
-    /// a line of text that names no value of the instance configuration.
-    fn sample(&mut self) -> Result<Sample, String>;
+    /// The newest sample that the instrument has, without a wait for the next
+    /// one, or `None` before the first: the run then asks again. It is stamped
+    /// with the time on the clock of the bench at which the last of its values
+    /// arrived, and one that was given before is the same sample. An error ends
+    /// the measurement; it is a line of text that names no value of the
+    /// instance configuration.
+    fn sample(&mut self) -> Result<Option<Sample>, String>;
 }
 
 /// Why [`crate::gate::WriteGate::stage`] wrote nothing.

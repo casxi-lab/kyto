@@ -623,16 +623,17 @@ impl<'a> Watcher<'a> {
         self.newest = Some((frame, bytes));
     }
 
-    /// Takes `frame` as the baseline of each step whose key was sent after it
-    /// arrived, when the capture device gave it only then. Frames come in the
-    /// order in which they arrived, so the step has looked at none after it.
+    /// Takes `frame` as the baseline of each step whose key was not sent before
+    /// it arrived, when the capture device gave it only then. Frames come in the
+    /// order in which they arrived, so the step has looked at none that arrived
+    /// later.
     fn renew_baselines(&mut self, frame: FrameSeen, bytes: &[u8]) {
         if self.full {
             return;
         }
         let steps = self.entry.steps();
         let late = |(step, watch): &(&usize, &mut Watch)| {
-            frame.at_ns < watch.from && !watch.settled && key_of(steps, **step).is_some()
+            frame.at_ns <= watch.from && !watch.settled && key_of(steps, **step).is_some()
         };
         let late = self.watches.iter_mut().filter(late);
         let mut renewed = Vec::new();
@@ -923,5 +924,11 @@ mod tests {
         watcher.settle(3, &plan.pictures, parameters, &[]);
         watcher.frame(3, 7, frame());
         assert_eq!(seen(&watcher), ([2, 3], 2));
+        // One that arrived just when the key was sent did before the board
+        // could take it; the next one is no baseline.
+        watcher.frame(4, 10, frame());
+        assert_eq!(seen(&watcher), ([2, 4], 2));
+        watcher.frame(5, 11, frame());
+        assert_eq!(seen(&watcher), ([2, 4], 3));
     }
 }

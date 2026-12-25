@@ -205,10 +205,12 @@ boot is not powered.
   (`device`).
 - A cold boot is one loop, which waits for one device at a time and for at most
   4 ms while it has another to watch (`boot::Boot::run`), also while the
-  injector connects and while the board takes a report. Only a send to the
-  console, which returns once the text is out, keeps it longer from the others,
-  and so does, once the board is no longer watched, the wait for the injector to
-  disconnect.
+  injector connects and while the board takes a report. Only a call that does
+  not wait can keep it longer from the others, as long as the call takes: a
+  send to the console, which returns once the text is out, or a signal that is
+  set after a boot over USB. The run then takes the frames that came by the
+  time of an event before it records the event. The wait for the injector to
+  disconnect comes once the board is no longer watched.
 - A stretch of the supply has at most one sample for each `period_ms`, which
   is at least 10 ms, and its file one line for each.
 

@@ -57,7 +57,8 @@ impl<'a> Measuring<'a> {
                 continue;
             };
             match meter.sample() {
-                Ok(sample) => stretch.take(sample),
+                Ok(Some(sample)) => stretch.take(sample),
+                Ok(None) => {}
                 Err(detail) => stretch.fail(&detail),
             }
         }

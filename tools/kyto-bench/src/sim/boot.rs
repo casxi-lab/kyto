@@ -21,6 +21,8 @@ pub struct SignalKnobs {
     /// Every command from this one on, counted from 0, fails before it is
     /// sent.
     pub fails_from: Option<usize>,
+    /// How long it takes to send a command.
+    pub takes: Nanos,
 }
 
 impl SimSignals {
@@ -41,9 +43,10 @@ impl SignalControl for SimSignals {
                 "the simulated device could not send the command",
             ));
         }
-        let now = world.now;
-        world.signals.push((now, signal.into(), level));
-        Ok(now)
+        let at = world.now.saturating_add(world.knobs.signals.takes);
+        world.now = at;
+        world.signals.push((at, signal.into(), level));
+        Ok(at)
     }
 }
 

@@ -5,8 +5,8 @@ mod common;
 
 use common::{answers, commands};
 use kyto_link::{
-    Answer, Command, CommandKind, Faults, FrameError, KeyReport, MAX_FRAME, Packet, Reason,
-    Receiver, Reply, decode, encode,
+    Answer, Cause, Chip, Command, CommandKind, Faults, FrameError, Frames, KeyReport, MAX_FRAME,
+    Packet, Product, Reason, Receiver, Release, Reply, Reset, Usb, VERSION, Why, decode, encode,
 };
 
 /// Example frames, which the bench tool reads too.
@@ -227,6 +227,42 @@ fn a_wrong_frame_is_dropped_with_its_reason() {
         assert!(!fault.contains(both));
         assert!(all.state.faults.contains(both));
     }
+}
+
+#[test]
+fn every_value_has_the_byte_of_the_interface_page() {
+    // Another revision of the package has to mean the same by them.
+    assert_eq!(VERSION, 1);
+    // The values in the order of their table, whose bytes count up.
+    macro_rules! counts {
+        ($name:ident from $first:literal: $($value:ident)+) => {
+            assert_eq!($name::ALL, [$($name::$value),+]);
+            for (value, byte) in $name::ALL.iter().zip($first..) {
+                assert_eq!(value.code(), byte, "{value:?}");
+            }
+        };
+    }
+    counts!(CommandKind from 1: Identify Status Open Attach Keys Beat Detach);
+    counts!(Reason from 1: NoSession OtherSession Attached Detached NotConfigured
+        Busy BadKeys Releasing Fault BadSession TooSoon);
+    counts!(Why from 0: NotAsked BusReset Reconfigured BusStopped ControllerFault
+        Unacknowledged);
+    counts!(Cause from 1: Asked Lapse Fault);
+    counts!(Release from 0: NoneHeld Confirmed NotConfirmed);
+    counts!(Usb from 0: Detached Attached Reset Configured);
+    counts!(Frames from 0: Stopped Running Suspended);
+    counts!(Reset from 0: Unknown PowerOn BrownOut RunPin Debugger Watchdog Fault
+        BootRom Hang);
+    counts!(Product from 1: KeyInjector);
+    counts!(Chip from 1: Rp2040 Rp2350);
+    let faults = [
+        Faults::LINE_STATE,
+        Faults::WATCHDOG_SCOPE,
+        Faults::WATCHDOG_PAUSE,
+        Faults::PULL_UP,
+        Faults::CONTROLLER,
+    ];
+    assert_eq!(faults.map(Faults::code), [1, 2, 4, 8, 16]);
 }
 
 #[test]

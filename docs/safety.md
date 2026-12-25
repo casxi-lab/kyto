@@ -18,7 +18,7 @@ gives a device to somebody else has duties beyond this page.
 
 | No. | Subject | Forms | State | Evidence |
 | --- | --- | --- | --- | --- |
-| 1 | [Battery protection](#1-battery-protection) | both | not designed; one gap is known | — |
+| 1 | [Battery protection](#1-battery-protection) | both | not designed; two gaps are known, see there | — |
 | 2 | [Polarity and overcurrent](#2-polarity-and-overcurrent) | both | not designed | — |
 | 3 | [Battery compartment](#3-battery-compartment) | both | not designed | — |
 | 4 | [Disconnecting and replacing the battery](#4-disconnecting-and-replacing-the-battery) | both | not designed | — |
@@ -32,15 +32,25 @@ gives a device to somebody else has duties beyond this page.
 | 12 | [Drop and hinge](#12-drop-and-hinge) | drop: both; hinge: clamshell | not designed | — |
 
 The state of a requirement on the hardware is one of `not designed`, `not
-measured`, `design checked`, `met` and `not met`. Numbers 9 to 11 are rules of
-work; their state is `not used yet` or `followed`. Whoever changes a state links
-the record that shows it, in the same change. A requirement is not removed
-because a design does not meet it.
+measured`, `design checked`, `met` and `not met`; a few words may follow it.
+Numbers 9 to 11 are rules of work, whose state is `not used yet` or `followed`.
+Where the forms, the kinds of battery or the boards differ, the cell names each.
+A requirement that was measured and cannot be judged keeps its state, and the
+evidence links the record. Whoever changes a state links the record that shows
+it, in the same change. The table is what counts if another sentence on this
+page says otherwise. A requirement is not removed because a design does not meet
+it.
 
 What is measured follows the page on [measurements](measurement.md): the limit
-is registered first, and a reading of an instrument without a valid calibration
-certificate, or a check on the spot that the page allows in its place, is an
-observation. An observation does not turn a state into `met`.
+is registered first. A reading is only an observation when its instrument has
+neither a valid calibration certificate nor one of the checks on the spot that
+the page allows in its place, and an observation does not turn a state into
+`met`.
+
+**A test that reverses a supply, triggers a protection or puts a fault into a
+circuit is a safety test**, and number 11 holds for it. It is made with a
+battery simulator or a supply with a current limit, on a board to which no
+module, no screen and no battery is connected. Number 1 names the one exception.
 
 ### 1. Battery protection
 
@@ -54,23 +64,37 @@ from the schematic and the datasheets, then each one triggered with a battery
 simulator in place of the battery, with no system running. For protection
 inside a bought battery: the trip points from its specification, and `unknown`
 for one that is not given. The simulator does not test that protection, and a
-real battery is not short-circuited or overcharged to test it (number 11).
+real battery is not short-circuited or overcharged to test it (number 11). What
+happens when one of two joined packs drops out under load is tried only by the
+written rules for handling cells, with somebody watching and the current
+limited.
 
-**Known gap.** For the battery of two pouch packs, the parts considered so far
-have no hardware that cuts off a discharge at too high a temperature; only the
-system could react to the sensor. Until a design closes the gap, or the project
-decides otherwise and says why, this requirement cannot be met with that
-battery.
+**Known gaps.** Both concern the battery of two pouch packs, with the parts
+considered so far:
+
+- **Discharge at too high a temperature.** No hardware cuts it off; only the
+  system could react to the sensor.
+- **One of the two packs drops out.** The other then carries about 7.7 A when
+  the battery is nearly empty (calculated). The makers of the two candidates
+  allow 6.0 A and 4.8 A, and their specifications do not promise that the
+  protection trips below 15 A and 10 A. If it does not trip, the pack stays
+  overloaded; if it does, the 5 V supply is gone at once. If a test shows that
+  it does not trip, the design needs a further protection.
+
+Until a design closes both, this requirement cannot be met with that battery. If
+the project accepts a gap, the state is `not met` and links the reason.
 
 ### 2. Polarity and overcurrent
 
 **Requirement.** Connecting the battery, a charger or a device the wrong way
 round, as far as the connector lets one, damages nothing and heats nothing.
-Every output that leaves a board has an overcurrent limit.
+The path of the battery, the charging input and every output that leaves a board
+each have their own overcurrent protection.
 
 **Verification.** Each connector is looked at for its keying and its order of
 pins; then a supply with a current limit is connected in reverse once, and the
-limit of each output is triggered once.
+overcurrent protection of each path is triggered once. The protection inside a
+bought battery is left to number 1.
 
 ### 3. Battery compartment
 
@@ -85,11 +109,14 @@ No real battery is pressed or pierced.
 ### 4. Disconnecting and replacing the battery
 
 **Requirement.** A fitted battery can be disconnected. It is replaced only with
-tools, with the device off and the charger unplugged, and always as the whole
-set; it is not hot-swappable.
+tools, only without power, and always as the whole set: shut the device down,
+unplug the charger, disconnect the battery, and only then take it out. **A
+shutdown alone leaves the 5 V supply on.** The battery is not hot-swappable.
 
-**Verification.** After disconnecting, the voltage and the current left at the
-battery's connector; the steps of a replacement done once with a dummy block.
+**Verification.** After disconnecting, the voltage of the 5 V output and the
+voltage behind the point of disconnection are measured, and the current that the
+battery still gives. The steps of a replacement are done once with a dummy
+block.
 
 ### 5. Surface temperature
 
@@ -100,17 +127,18 @@ in a technical brief by UL about the first edition of IEC 62368-1 (2010), and
 that standard is in its fourth edition. So temperatures are recorded, and
 nothing passes or fails by this figure.
 
-**Verification.** Thermocouples on the surface at a
-[steady temperature](measurement.md#steady-temperature). On the landscape
-handheld: the back and both grips. On the clamshell: the palm rest, the key
-tops and the underside. A bare junction is insulated from every part that
+**Verification.** Thermocouples on the surface at a [steady
+temperature](measurement.md#steady-temperature). On the landscape handheld: at
+least the back, both grips and the keys. On the clamshell: the palm rest, the
+key tops and the underside. A bare junction is insulated from every part that
 carries a voltage. A thermal camera only finds the hottest spot.
 
 ### 6. Pins of a module that is off
 
 **Requirement.** While the Compute Module 5 is powered down or off, no pin has
-an external voltage, apart from the 5 V input and `VBAT`. That includes the
-state after an orderly shutdown in which the 5 V supply stays on. Its datasheet
+an external voltage, apart from the 5 V input and `VBAT`, which keeps the clock
+running (table 3 in section 2.12.2, page 14 of its datasheet). That includes the
+state after an orderly shutdown in which the 5 V supply stays on. The datasheet
 says "when CM5 is powered-down or off, there must be no external voltage applied
 to any pin, otherwise CM5 might not power up again" (RP-008180-DS-9, release 5
 of 2026-12-17, section 4.2.1, page 23).
@@ -119,8 +147,12 @@ of 2026-12-17, section 4.2.1, page 23).
 after a shutdown, every line that leaves the module is measured, with everything
 connected that will be connected in use. The 3.3 V and 1.8 V rails stay at or
 below 200 mV; the datasheet gives this figure for these two rails with `PMIC_EN`
-held low (section 5.1, page 28), and it is used for no other pin. On every other
-line the reading is recorded; a limit for one is set before the measurement.
+held low (section 5.1, page 28), and it is used for no other pin. After a
+shutdown it is used only if the bootloader's `POWER_OFF_ON_HALT` is 1, the
+default on this module: the module then
+[switches the outputs of its power management chip off](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#POWER_OFF_ON_HALT).
+The record gives the setting. On every other line the reading is recorded; a
+limit for one is set before the measurement.
 
 ### 7. Highest voltage on the 5 V input
 
@@ -128,30 +160,36 @@ line the reading is recorded; a limit for one is set before the measurement.
 absolute maximum (RP-008180-DS-9, release 5, table 7 in section 4.3.1, page 25),
 not even for a moment: not at power-up, not when a load is removed, and not when
 the converter before it fails. A separate cut-off, which does not depend on that
-converter, sees to the last case. A bench supply has none: before it feeds a
-module directly, its overvoltage protection is set to 5.5 V and its output is
-measured without the module, and the output is off while the module is
-connected. That protection is too slow to count as the cut-off.
+converter, sees to the last case.
 
-**Verification.** Without a module: an oscilloscope, first compared with a bench
-multimeter at the same point and range, takes the peak at power-up, at the
-removal of a load and at power-down; then the input of the cut-off gets the
-worst voltage that a failed converter can pass on, and the peak behind it is
-taken. The ground clip of a probe goes to the ground of the board and nowhere
-else. The reading must leave room for the error of the oscilloscope: with the
-one that the project has chosen, a peak of 5.94 V or more counts as not met, and
-another one gets a limit of its own before it is used. The trip point of the
-cut-off is measured too; the design of the supply sets its value.
+A bench supply has no such cut-off, and its overvoltage protection is too slow
+to count as one. Before it feeds a module directly, that protection is set to
+5.5 V and the output is measured without the module: it must be between 4.75 V
+and 5.25 V. The output is switched off before a module is connected or removed,
+and on again only afterwards. If it gave more than 5.5 V at any time in a
+session, it feeds no module in that session.
+
+**Verification.** Without a module: an oscilloscope takes the peak at power-up,
+at the removal of a load and at power-down; then the input of the cut-off gets
+the worst voltage that a failed converter can pass on, and the peak behind it is
+taken. The oscilloscope is first compared with a bench multimeter that has a
+valid certificate, at the same point, range and offset; without that, nothing is
+judged by it. The ground clip of a probe goes to the ground of the board and
+nowhere else. The reading must leave room for the error of the oscilloscope:
+with a Rigol DHO814, a peak of 5.94 V or more counts as not met, and another
+model gets a limit of its own before it is used. The trip point of the cut-off
+is measured too; the design of the supply sets its value.
 
 ### 8. Limited power on the 5 V rail
 
-**Requirement.** Raspberry Pi asks that a supply for the Compute Module 5 is "a
-limited power source or PS2 power source per IEC 62368-1" (product brief
-RP-008181-DS-13). In the device the module is fed by an internal 5 V rail, so
-the description of every power board says either that it adopts this, with what
-limits the power and at which value, or that it does not, with the reason. The
-values in the standard have not been read, and the description says so until
-they have.
+**Requirement.** Raspberry Pi requires any external supply for the Compute
+Module 5 to be "a limited power source or PS2 power source per IEC 62368-1"
+(product brief RP-008181-DS-13). In the device the module is fed by an internal
+5 V rail, so the description of every power board says either that it adopts
+this, with what limits the power, the value and where the value comes from, or
+that it does not, with the reason. The values in the standard have not been
+read. Until they have, the description says so, and what is measured is recorded
+and not judged.
 
 **Verification.** The limits of current and power in the schematic; then the
 highest output with a single fault in the circuit.
@@ -159,15 +197,17 @@ highest output with a single fault in the circuit.
 ### 9. First power-up of a board
 
 **Rule.** A new board is first inspected and its resistances measured without
-power. It is then powered from a supply with a current limit, one stage at a
-time, and nothing further is connected until the readings of the stage are
-right and the person responsible releases it. In one session only one board
-with a connector for the Compute Module 5 gets power for the first time. The
-first connection of a battery has a session of its own. A serial console is
-connected only through an isolator that has been measured.
+power. It is then powered from a supply with a current limit, first without a
+module, a screen or a battery, one stage at a time, and nothing further is
+connected until the readings of the stage are right and the person responsible
+releases it. In one session only one board with a connector for the Compute
+Module 5 gets power for the first time. The first connection of a battery has a
+session of its own. A serial console is connected only through an isolator that
+has been measured.
 
-**Verification.** The list of steps with a signed reading for each. After a step
-that failed, the work stops.
+**Verification.** The list of steps, with the reading and the release of each;
+the copy in this repository gives roles and no names. After a step that failed,
+the work stops.
 
 ### 10. Charging and attendance
 
@@ -208,8 +248,8 @@ on its kind than on the form.
 For both forms:
 
 - The supply of the module is within 4.75 V and 5.25 V in normal use.
-- The charger circuit charges safely with the settings it has at power-up, with
-  no system running.
+- With no system running, the charger circuit either charges within the limits
+  of the battery's specification or does not charge.
 - Charging stops outside the temperature range that the battery's specification
   gives, and also when the sensor is open or shorted.
 - The connector of a battery cannot be put in the wrong way round, and polarity
@@ -220,32 +260,49 @@ For both forms:
 | | Two pouch packs in parallel | Two cylindrical cells in series |
 | --- | --- | --- |
 | Protection | inside each pack; its limits cannot be changed | one circuit on kyto's battery board, whose limits are written and read back before cells are connected |
-| Matching | the same type, batch and voltage before they are joined | matched cells, each voltage watched, balancing confirmed |
-| When one half drops out | the other carries the whole load; whether it can is measured before the design is used | does not arise |
+| Matching | the same type, batch and voltage before they are joined; the rules for handling cells say how close the voltages must be. Before the first time, their maker agrees in writing to joining them, or the project accepts in writing that there is no answer | matched cells, each voltage watched, balancing confirmed |
+| When one half drops out | the other carries the whole load, which by calculation is more than its maker allows; see the known gaps of [number 1](#1-battery-protection) | does not arise |
 | Charge current | set for one pack, because the other may have dropped out | set for one cell |
 | Fuse | one for each pack | in the battery board |
-| Danger for the 5 V rail | the raised voltage exceeds its limit | the battery's voltage, up to 8.4 V, passes through a failed converter |
+| Danger for the 5 V rail | the raised voltage exceeds its limit | the voltage before the converter passes through when it fails: up to 8.4 V from the battery, about 8.8 V with a charger connected |
 | In the compartment | room to swell, an even support, no bending | vents point away from the user and the module; the joint between the cells is insulated |
 
-| | Landscape handheld | Clamshell |
-| --- | --- | --- |
-| Total load on the 5 V rail | no limit of its own yet | with pouch packs, about 21 W; calculated, and the measured sharing between the packs may lower it |
-| Charging temperature | the range of the battery fitted | the range of the battery fitted; one candidate must not be charged below +10 °C |
-| Where hands touch | the back and both grips | the palm rest, the key tops, the underside |
-| Special to the form | a drop on the open screen, twisting | the hinge, wires through it, a drop while closed |
+### Landscape handheld
+
+- The total load on the 5 V rail has no limit of its own yet.
+- The battery is charged within the temperature range of the one that is fitted.
+- Hands touch the back, both grips and the keys.
+- A drop on the open screen and twisting are part of the tests.
+
+### Clamshell
+
+- With pouch packs, the total load on the 5 V rail stays below about 21 W. This
+  is calculated, and the measured sharing between the packs may lower it.
+- The battery is charged within the temperature range of the one that is fitted;
+  one candidate must not be charged below +10 °C.
+- Hands touch the palm rest, the key tops and the underside.
+- The hinge, the wires through it and a drop while closed are part of the tests.
 
 ## The charger
 
 The device comes without a charger. The least that one must offer:
 
 - USB-C with USB Power Delivery, and both **5 V at 3 A and 9 V at 3 A**, 27 W.
-- A USB-C to USB-C cable rated for 3 A. A cable from USB-A carries less.
-- It complies with the safety rules for such chargers where it is used.
+- Both on the port that is used, also while the other ports of the charger are
+  in use: many chargers share their power. What counts is the output that is
+  printed on the charger, not its total power; a charger of 20 W or 25 W does
+  not reach 3 A at 9 V.
+- A USB-C to USB-C cable rated for 3 A. A cable from USB-A does not do, even one
+  rated for 3 A: it cannot negotiate USB Power Delivery and announces only the
+  default current.
+- It complies with the safety standard for such chargers where it is used,
+  normally IEC 62368-1 or the national standard made from it.
 
 **The 27 W are calculated and provisional; nothing was measured.** The load that
 the supply is designed for is about 21 W on the 5 V rail. A charger of 15 W
-cannot carry it whatever the losses are, and the next step of USB Power Delivery
-is 27 W. The figure is looked at again after the measurements on the bench.
+cannot carry it whatever the losses are, and 27 W is the smallest rating at
+which USB Power Delivery requires both 5 V at 3 A and 9 V at 3 A. The figure is
+looked at again after the measurements on the bench.
 
 What to expect:
 
@@ -253,9 +310,11 @@ What to expect:
   pouch packs it probably loses charge under full load with any charger,
   because the charging current is set for one pack; this is an inference and has
   to be measured.
-- A charger with only 5 V at 3 A charges the device while it is off or lightly
-  loaded.
-- The port of a computer charges it very slowly.
+- A charger with only 5 V at 3 A charges the device while it is lightly loaded,
+  and while it is off if the design charges with no system running. For the
+  pouch packs that is not decided.
+- A port that offers only the default USB current, as on many computers, charges
+  it very slowly.
 
 Never connect a supply that puts more than 5 V on USB-C without negotiating it,
 or any charger to another connector than the charging port.
@@ -269,26 +328,38 @@ None has been tested, so the table is empty.
 
 ## Sending and flying
 
-These are general rules as read in December 2026. They change every year, so
-look up the rules in force and ask the carrier or the airline each time.
+These are general rules as read in December 2026, by air in the edition for
+2026. They change every year, so look up the rules in force and ask the carrier
+or the airline each time.
 
 - A type of cell or battery travels only if it has passed the tests of UN 38.3,
   and its maker can give the test summary. A battery made of tested cells is a
   type of its own and needs its own test.
-- **Until that is shown for the battery fitted, a device with a battery is not
-  sent and not taken on an aircraft.** Taking it along in one's own car is not
-  covered by these transport rules; handing it to a carrier is.
-- In the United States, cells up to 20 Wh and batteries up to 100 Wh go by road
-  with simplified papers
-  ([49 CFR 173.185](https://www.ecfr.gov/current/title-49/section-173.185)).
-  Above that, and for prototypes that have not passed the tests, stricter rules
-  apply; ask first.
+- **Two packs that were tested one by one are not thereby tested as a pair.**
+  When a device joins them, that counts as not shown until their maker confirms
+  in writing that the test covers them joined, or the joined battery has been
+  tested.
+- **Until the tests are shown for the battery that is fitted, neither that
+  battery nor a device with it is sent or taken on an aircraft.** In the United
+  States, taking it along in one's own car for private purposes is not covered
+  by the transport rules; handing it to a carrier is. The law has stricter rules
+  for prototypes that were not tested. Using them is an exception that the
+  person responsible decides, after asking the carrier.
+- In the United States, cells of up to 20 Wh and batteries of up to 100 Wh are
+  exempt from most of the papers, but not from the rules on packing and marking
+  ([49 CFR 173.185](https://www.ecfr.gov/current/title-49/section-173.185)). **A
+  pack with a single cell counts as a cell, whatever it is called.** By road or
+  rail only, the limits are 60 Wh and 300 Wh, with an extra mark on the package.
 - By air, batteries that are sent alone or beside a device are charged to at
   most 30 %
   ([IATA guidance](https://www.iata.org/contentassets/05e6d8742b0047259bf3a700bc9d42b9/lithium-battery-guidance-document.pdf)).
 - A passenger may take batteries of up to 100 Wh each. Spare ones go in the
-  cabin with their contacts covered. A device in checked baggage is completely
-  switched off and protected against starting by itself
-  ([49 CFR 175.10](https://www.ecfr.gov/current/title-49/section-175.10)). Its
-  alarm clock must not be able to start it; better, take it into the cabin.
+  cabin with their contacts covered. A device in checked baggage must be
+  completely switched off, which sleep and hibernation are not, and protected
+  against starting by itself
+  ([49 CFR 175.10](https://www.ecfr.gov/current/title-49/section-175.10)). The
+  everyday shutdown of this device is a standby, from which its alarm clock can
+  start it, and does not count. **Take it into the cabin.** If it has to be
+  checked, stop the alarm clock and disconnect the battery first; a battery that
+  was taken out goes into the cabin as a spare one.
 - The energy in watt-hours is written on the battery.

@@ -96,7 +96,10 @@
   `firmware/allowed-crates.toml` lists. Unsafe code stays in the modules that
   an image names for it, each place with a `SAFETY` comment, and code that
   writes registers names the section of the datasheet or the line of the
-  library that it relies on. The firmware, the checks and the bench tool never
+  library that it relies on. What decides an order, a time limit or a refusal is
+  no part of an image but of a package that the host tests in full, with
+  requirements and a contract in `docs/firmware/`. The firmware, the checks and
+  the bench tool never
   write the one-time programmable memory of an RP2350. Before taking a file
   from another project, even only to read it, look up the license that its
   repository states; do not read sources under a license of the GPL family or
@@ -116,8 +119,9 @@
   coordination records outside this repository. Documents here state the
   technical content: the rule, the condition that lifts a limit, or the part
   or module that will hold a planned item. Requirement ids of the bench
-  tool, such as `VERD-R01`, `PROV-R01` and `POWER-R01`, are labels defined
-  in `docs/bench/requirements.md`, not plan numbers, and documents, comments
+  tool, such as `VERD-R01`, `PROV-R01` and `POWER-R01`, and of the firmware,
+  such as `INJ-R01`, are labels defined in `docs/bench/requirements.md` and
+  `docs/firmware/requirements.md`, not plan numbers, and documents, comments
   and tests may use them.
 - kyto uses two licenses, chosen by path. Every file under `tools/`,
   `xtask/`, `firmware/`, `.githooks/`, `.github/` and `.cargo/`, and

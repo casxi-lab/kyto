@@ -2,9 +2,10 @@
 # the repository tasks in `xtask/` and the bench tool in `tools/`, with its own
 # `Cargo.lock`. Each image is a member whose code for the chip is compiled only
 # for the chip, so that the format, Clippy and test steps can cover the
-# workspace on the host.
+# workspace on the host. What an image decides, and the packets of its serial
+# link, are members of their own that the host compiles and tests in full.
 [workspace]
-members = ["injector"]
+members = ["injector", "injector-logic", "link"]
 resolver = "3"
 
 [workspace.package]
@@ -41,6 +42,11 @@ embassy-time = { version = "=0.5.2", default-features = false }
 # lifts that, with the reason beside it.
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# Without this the fuzz tests take ten times as long. The checks for overflows
+# stay on.
+[profile.test]
+opt-level = 1
 
 # An image is built with this profile only.
 [profile.release]

@@ -1257,7 +1257,10 @@ mod tests {
             ),
             ("THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE", false),
             ("Copyright (c) <year> <copyright holders>", false),
-            ("Copyright (c) [year] [fullname]", false),
+            // Each of the blanks alone.
+            ("Copyright (c) <year> A Person", false),
+            ("Copyright (c) [year] A Person", false),
+            ("Copyright (c) 2024 [fullname]", false),
             ("Copyright (c) YYYY A Person", false),
             ("Copyright (c) 2024 <copyright holders>", false),
             ("Copyright (c) 2024", false),
@@ -1297,6 +1300,10 @@ mod tests {
             .filter(|(path, _)| path.starts_with("firmware/licenses/"))
             .collect();
         files.push((TOOLCHAIN, "[toolchain]\nchannel = \"1.99.0\"\n"));
+        files.push((
+            "firmware/licenses/exception.txt",
+            "LLVM Exceptions to the Apache 2.0 License",
+        ));
         let tree = Tree::from_files(&files);
         let texts = |from: &str, to: &str| {
             assert!(LISTED.contains(from), "{from}");
@@ -1328,6 +1335,12 @@ mod tests {
             (
                 "licenses/rust-compiler-builtins.txt",
                 "licenses/rust.txt",
+                "has no text of Apache-2.0 WITH",
+            ),
+            // The exception without the license that it belongs to.
+            (
+                r#"licenses/rust-compiler-builtins.txt", "licenses/rust-libm.txt"#,
+                r#"licenses/rust.txt", "licenses/exception.txt"#,
                 "has no text of Apache-2.0 WITH",
             ),
             (

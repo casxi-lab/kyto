@@ -1208,6 +1208,25 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
         failed.contains(&("boot.usb_load", "usb_loader", Outcome::Fail)),
         "{failed:?}"
     );
+    // One that has all of it at the boot timeout got it in time, and one that
+    // has it a nanosecond later did not.
+    let takes = |takes: u64| move |knobs: &mut Knobs| knobs.loader.takes = Nanos(takes);
+    let (cold_boot, ..) = boot("handed-over", &pressing(), &instance(), takes(0));
+    let at = |name: &str| {
+        let place = names(&cold_boot.events)
+            .iter()
+            .position(|seen| seen == name);
+        cold_boot.events[place.unwrap()].at_ns
+    };
+    let whole = at("Power") + 1_500 * MS - at("UsbLoad");
+    for (dir, late, seen) in [
+        ("handed-over-last", 0, &[UsbLoad::Complete][..]),
+        ("handed-over-late", 1, &[]),
+    ] {
+        let (cold_boot, ..) = boot(dir, &pressing(), &instance(), takes(whole + late));
+        assert_eq!(end(&cold_boot), Some(EndReason::BootTimeout), "{dir}");
+        assert_eq!(loads(&cold_boot), seen, "{dir}");
+    }
     // The loader fails.
     let fails = |knobs: &mut Knobs| knobs.loader.fails = true;
     let (cold_boot, _, status) = boot("loader", &pressing(), &instance(), fails);
@@ -1912,6 +1931,44 @@ fn a_capture_device_that_fails_before_the_power_on_keeps_the_supply_off() {
     let on = first(&run_last("fails-never", None), "Power");
     let cold_boot = run_last("fails-last", Some(Nanos(on - MS)));
     assert!(!powered(&cold_boot));
+    // Nor is a payload published once it has failed, while the signals are set
+    // or while the console gets ready, on boards that have this before it.
+    for (dir, steps, seen, later) in [
+        (
+            "signals-publish",
+            "[\"open_console\", \"wait_off_interval\", \"set_signals\", \"publish\", \"power_on\"]",
+            "SetSignal",
+            takes / 2,
+        ),
+        (
+            "console-publish",
+            "[\"wait_off_interval\", \"open_console\", \"publish\", \"set_signals\", \"power_on\"]",
+            "CaptureReady",
+            1_000 * MS,
+        ),
+    ] {
+        let board: &'static str = edited(BOARD, order, steps).leak();
+        let run = |dir: &str, gone: Option<Nanos>| {
+            let mut env = TestEnv::new(|knobs| {
+                knobs.signals.takes = Nanos(takes);
+                knobs.console.ready_after = ms(2_500);
+                knobs.capture.fails_from = gone;
+            });
+            env.boards[1] = board;
+            let ran = Files::new(dir, &pressing(), &instance).run("out", &[], &env);
+            let entry = ran.receipt().entries[0].clone();
+            let published = names(&entry.events).contains(&"Switch".into());
+            (published, entry.cold_boots[0].clone())
+        };
+        let (published, whole) = run(dir, None);
+        assert!(published && powered(&whole), "{dir}");
+        let gone = Nanos(first(&whole, seen) + later);
+        let (published, cold_boot) = run(&format!("{dir}-fails"), Some(gone));
+        assert!(!published && !powered(&cold_boot), "{dir}");
+        let broken = broken(&cold_boot);
+        assert!(!broken.is_empty(), "{dir}");
+        assert!(broken.iter().all(|error| error.0 == Role::Capture), "{dir}");
+    }
     // The console is ready only once the off interval has passed, and only then
     // does the device give a change of its signal from before.
     let late = |knobs: &mut Knobs| knobs.console.ready_after = ms(2_500);
@@ -2039,12 +2096,14 @@ fn what_the_board_said_while_another_device_kept_the_run_busy_is_no_response() {
     let on = moment("busy-at", "Power");
     // The board says it by itself 50 ms after it is ready. Just then a meter, or
     // the capture device, takes 200 ms, in which the boot timeout can pass: then
-    // the run sends nothing any more.
-    for (busy, timeout) in [
-        ("meter", 1_500),
-        ("capture", 1_500),
-        ("meter", 400),
-        ("capture", 400),
+    // the run sends nothing any more, also when the board says nothing.
+    for (busy, timeout, says) in [
+        ("meter", 1_500, true),
+        ("capture", 1_500, true),
+        ("meter", 400, true),
+        ("capture", 400, true),
+        ("meter", 400, false),
+        ("capture", 400, false),
     ] {
         let timeout_ms = format!("boot_timeout_ms = {timeout}");
         let plan = edited(&plan, "boot_timeout_ms = 60000", &timeout_ms);
@@ -2058,7 +2117,9 @@ fn what_the_board_said_while_another_device_kept_the_run_busy_is_no_response() {
                 (350, "STATS seq=1"),
             ];
             let lines = lines.map(|(at, line)| (Nanos(on + at * MS), chunk(at, line).1));
-            bench.console = Box::new(Arrives(world.clone(), lines.into()));
+            let mut lines = VecDeque::from(lines);
+            lines.truncate(if says { 3 } else { 2 });
+            bench.console = Box::new(Arrives(world.clone(), lines));
             if busy == "meter" {
                 let slow = Slow(world.clone(), SimSupplyMeter::new(&world), takes, from);
                 bench.meters.insert("running".into(), Box::new(slow));
@@ -2067,7 +2128,7 @@ fn what_the_board_said_while_another_device_kept_the_run_busy_is_no_response() {
                 bench.capture = Some(Box::new(Copies(world, capture, takes, from)));
             }
         })));
-        let dir = format!("busy-{busy}-{timeout}");
+        let dir = format!("busy-{busy}-{timeout}-{says}");
         let ran = Files::new(&dir, &plan, &instance()).run("out", &[], &env);
         let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
         assert_eq!(ran.status, cli::FAIL, "{busy}");
@@ -2079,6 +2140,34 @@ fn what_the_board_said_while_another_device_kept_the_run_busy_is_no_response() {
             "{busy}: {failed:?}"
         );
     }
+}
+
+#[test]
+fn a_wait_for_a_picture_starts_once_a_meter_let_the_run_go_on() {
+    let step = shows(OLD, 500).replace(" },", ", since = \"none\" },");
+    let step = edited(&step, "{ ", "{ after = \"ready\", ");
+    let on = moment("waits-at", "Power");
+    let env = TestEnv::new(|_| {});
+    let world = env.world.clone();
+    // A meter takes 200 ms just when the board says that it is ready.
+    env.change.replace(Some(Box::new(move |bench| {
+        let lines = [(1, "syn waits for usb"), (300, "ready"), (900, "halted")];
+        let lines = lines.map(|(at, line)| (Nanos(on + at * MS), chunk(at, line).1));
+        bench.console = Box::new(Arrives(world.clone(), lines.into()));
+        let (takes, from) = (ms(200), Nanos(on + 300 * MS));
+        let slow = Slow(world.clone(), SimSupplyMeter::new(&world), takes, from);
+        bench.meters.insert("running".into(), Box::new(slow));
+    })));
+    let ran = Files::new("waits", &plan_of(&step), &instance()).run("out", &[], &env);
+    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+    let waits = |event: &&Event| matches!(event.event, EventKind::AwaitRegion { .. });
+    let waits = cold_boot.events.iter().find(waits).unwrap().at_ns;
+    assert!(waits >= on + 500 * MS, "{}", waits - on);
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.iter().all(|check| check.0 != "step.region"),
+        "{failed:?}"
+    );
 }
 
 /// The simulated meter of the supply when each sample takes it 50 ms, from this
@@ -2353,7 +2442,25 @@ fn a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault() {
             bytes: frame(OLD)[1..].to_vec(),
         })
     };
+    // Each frame, or each change of the signal, that it gives at one time is a
+    // little older than the one before it.
+    static FRAMES: AtomicU64 = AtomicU64::new(0);
+    let frames: fn(Nanos) -> Captured = |at| {
+        let given = FRAMES.fetch_add(1, Ordering::SeqCst);
+        Captured::Frame(Frame {
+            sequence: 1_000_000 + given,
+            at: Nanos(at.0 - given),
+            bytes: frame(OLD),
+        })
+    };
+    static CHANGES: AtomicU64 = AtomicU64::new(0);
+    let changes: fn(Nanos) -> Captured = |at| Captured::Signal {
+        at: Nanos(at.0 - CHANGES.fetch_add(1, Ordering::SeqCst)),
+        state: SignalSeen::Lost,
+    };
     for (dir, gives, detail) in [
+        ("frames-back", frames, "out of order"),
+        ("changes-back", changes, "out of order"),
         ("twice", twice, "a frame out of its order"),
         ("short", short, "a frame of another size"),
         ("again", again, "out of order"),

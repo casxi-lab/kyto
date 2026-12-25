@@ -1232,8 +1232,9 @@ fn a_driver_of_the_injector_that_panics_does_not_keep_the_supply_on() {
 fn a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault() {
     let from = Nanos(moment("gives-from", "Attach"));
     let state = SignalSeen::Lost;
-    let again: fn(Nanos) -> Captured = |_| Captured::Signal {
-        at: Nanos(1),
+    // 20 ms before is after the first frame and before the last one.
+    let again: fn(Nanos) -> Captured = |at| Captured::Signal {
+        at: Nanos(at.0 - 20 * MS),
         state: SignalSeen::Lost,
     };
     let forever: fn(Nanos) -> Captured = |at| Captured::Signal {
@@ -1434,8 +1435,29 @@ fn a_record_that_does_not_come_ends_a_cold_boot_that_goes_on_after_a_step() {
         (status, end(&cold_boot)),
         (cli::FAIL, Some(EndReason::StepTimeout))
     );
-    let mut failed = failures(&cold_boot).into_iter().map(|check| check.0);
-    assert!(failed.any(|rule| rule == "system_log.incomplete"));
+    let missing = ("system_log.incomplete", "system_log", Outcome::Fail);
+    assert!(failures(&cold_boot).contains(&missing));
+    // Its time is over also when the step before it failed long before its own
+    // was.
+    let released = "  { after = \"ready\", inject = \"release_all\", taken_within_ms = 100 },\n";
+    let plan = edited(&plan, released, "");
+    let shown_before = format!(
+        "method = \"exact\", sha256 = \"{}\"",
+        Sha256::of(&field(OLD))
+    );
+    let plan = edited(
+        &plan,
+        "method = \"tolerance\", picture = \"field-one\", max_channel_difference = 8, max_outliers_ppm = 5000",
+        &shown_before,
+    );
+    let plan = edited(&plan, "timeout_ms = 2000", "timeout_ms = 100");
+    let (cold_boot, ..) = boot("no-record-early", &plan, &instance(), |_| {});
+    assert_eq!(end(&cold_boot), Some(EndReason::StepTimeout));
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.contains(&missing) && failed.contains(&("step.region", "6", Outcome::Fail)),
+        "{failed:?}"
+    );
 }
 
 #[test]

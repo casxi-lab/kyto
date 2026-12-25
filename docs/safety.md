@@ -264,7 +264,7 @@ For both forms:
 | When one half drops out | the other carries the whole load, which by calculation is more than its maker allows; see the known gaps of [number 1](#1-battery-protection) | does not arise |
 | Charge current | set for one pack, because the other may have dropped out | set for one cell |
 | Fuse | one for each pack | in the battery board |
-| Danger for the 5 V rail | the raised voltage exceeds its limit | the voltage before the converter passes through when it fails: up to 8.4 V from the battery, about 8.8 V with a charger connected |
+| Danger for the 5 V rail | the raised voltage exceeds its limit | the voltage before the converter passes through when it fails: up to 8.4 V from the battery, about 8.8 V with a charger connected, and for a moment more, until the charger's overvoltage protection acts (by calculation up to about 9.9 V) |
 | In the compartment | room to swell, an even support, no bending | vents point away from the user and the module; the joint between the cells is insulated |
 
 ### Landscape handheld

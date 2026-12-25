@@ -135,12 +135,17 @@ without powering the board. [`tools/self-test/`](tools/self-test) holds the
 bench self-test: a small kernel for the Raspberry Pi 5, written from its
 instruction words, that answers lines on the debug UART, its `config.txt` and
 a run plan that boots it from the network and sends it a line. It has run on
-simulated devices and on a bench. A receipt is evidence only when a clean,
+simulated devices and on a bench.
+[`tools/reference-environment/`](tools/reference-environment) fixes the
+Raspberry Pi OS image, packages and settings that measurements of the
+development boards run on, with a program that checks a disk made from them; no
+board has run it yet. A receipt is evidence only when a clean,
 known revision of the tool wrote it on real devices. The firmware in
 `firmware/` has one image, for the key injector of the bench, which so far only
 starts its chip and must not be written to a board yet. Apart from the bench
 tool, the board descriptions, the formats of run plans and receipts, the bench
-self-test and this image, none of the items above exists today. Until a power
+self-test, the reference environment and this image, none of the items above
+exists today. Until a power
 circuit exists, the development boards, a whole Raspberry Pi 5 board and a
 Compute Module 5 in its official IO board, run from a stable external supply.
 
@@ -150,8 +155,9 @@ The repository checks run from the repository root:
 cargo xtask check
 ```
 
-The checks are a Rust program in `xtask/`, which checks the bench tool in
-`tools/` and builds and checks the firmware in `firmware/` too.
+The checks are a Rust program in `xtask/`, which checks the bench tool and the
+reference environment in `tools/` and builds and checks the firmware in
+`firmware/` too.
 `cargo xtask design` runs the checks that need KiCad and build123d, on every
 KiCad project of the repository and on the export of a model. rustup installs
 the toolchain pinned in `rust-toolchain.toml`, with the targets of the firmware,
@@ -215,6 +221,8 @@ states the rules in full.
   each part.
 - [Revisions](docs/revisions.md): how revisions, device configurations and
   releases of the hardware are named, marked and listed.
+- [Measurements](docs/measurement.md): how a measurement by hand is made and what
+  its record states.
 - [Contributing](CONTRIBUTING.md) and [repository instructions](AGENTS.md).
 
 ## License

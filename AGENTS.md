@@ -62,7 +62,8 @@
   material, the method, the values measured and the result. Keep nominal and
   measured values apart, and record electrical results, design rule checks,
   power-flow results, dimension checks, interference checks, print checks,
-  fit tests and bench checks separately; one never stands for another.
+  fit tests and bench checks separately; one never stands for another. A
+  measurement by hand follows [the page on measurements](docs/measurement.md).
 - Never report a physical result that was not observed. A record of a step
   done by hand, such as unpacking a sample, wiring a prototype, taking a
   measurement, building a paper mockup, printing a part or fitting parts
@@ -76,6 +77,12 @@
   configuration, such as addresses, relay channels, local paths or
   credentials; commit templates and examples only. Bench hardware design files
   go under `bench/`.
+- `tools/reference-environment/` holds the image, packages, settings and scripts
+  that measurements of the development boards run on. Its scripts must not
+  contain a command that writes an eMMC, an EEPROM or one-time programmable
+  memory. A change of a file that goes on a disk gives the environment a new
+  version. Write placeholders for user names, passwords, keys, networks and
+  addresses.
 - The rules that decide a verdict, check an image digest and power a board
   off after a failure need written requirements and a contract, contract
   tests with negative cases, and fuzz tests on untrusted input such as console

@@ -38,13 +38,17 @@ const ESCAPES: [&str; 6] = [
 /// The files apart from the crate root of `kyto-bench-os` that allow a lint
 /// of [`ESCAPES`], from the workspace directory, each with the lints of its
 /// one attribute that allows lints.
-const OTHER_ESCAPES: [(&str, &[&str]); 3] = [
+const OTHER_ESCAPES: [(&str, &[&str]); 4] = [
     ("kyto-bench/build.rs", &["clippy::disallowed_types"]),
     (
         "kyto-bench/src/drivers/tftp.rs",
         &["clippy::disallowed_types"],
     ),
     ("kyto-bench/tests/release.rs", &["clippy::disallowed_types"]),
+    (
+        "reference-environment/tests/programs.rs",
+        &["clippy::disallowed_types"],
+    ),
 ];
 
 /// The modules that the crate root of `kyto-bench-os` declares, each with

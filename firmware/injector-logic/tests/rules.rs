@@ -843,6 +843,20 @@ fn of_two_detaches_the_last_one_is_answered_and_the_first_one_sets_the_limit() {
 }
 
 #[test]
+fn what_the_bus_does_while_the_pull_up_goes_off_counts_for_nothing() {
+    // Without a connection, so that the pull-up was off all the time.
+    let mut bench = Bench::new();
+    bench.now = OFF_US;
+    assert_eq!(bench.command(1, OPEN), None);
+    assert_eq!(bench.command(2, Command::Detach), Some(Output::Disconnect));
+    assert_eq!(bench.give(Input::Bus(BusEvent::Reset)), None);
+    assert_eq!(bench.state().usb, Usb::Detached);
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    assert_eq!(bench.command(3, OPEN), None);
+    assert_eq!(bench.command(4, ATTACH), Some(Output::Connect));
+}
+
+#[test]
 fn a_detach_again_says_what_became_of_the_keys() {
     let mut bench = Bench::configured();
     let detach = |bench: &mut Bench| {
@@ -986,6 +1000,19 @@ fn a_fault_turns_the_pull_up_off_at_once() {
     assert_eq!(bench.give(Input::Fault(Faults::LINE_STATE)), None);
     let both = Faults::CONTROLLER.with(Faults::LINE_STATE);
     assert_eq!(bench.state().faults, both);
+}
+
+#[test]
+fn a_detach_after_a_fault_does_not_change_its_time() {
+    let mut bench = Bench::configured();
+    let fault = bench.now;
+    let output = bench.give(Input::Fault(Faults::CONTROLLER));
+    assert_eq!(output, Some(Output::Disconnect));
+    bench.now += MS;
+    assert_eq!(bench.command(3, Command::Detach), None);
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let reply = detached(Cause::Fault, Release::NoneHeld, fault);
+    assert_eq!(bench.replies(), [(3, reply)]);
 }
 
 #[test]

@@ -16,10 +16,11 @@ injection and display capture and the environment for measurements are partly
 written: the bench tool runs run plans on a bench of the devices that it has
 drivers for and on simulated devices, the bench self-test has run on simulated
 devices and on a bench, and the input injection and display capture have
-interfaces and simulated devices that no run uses yet, and a first image of the
-injector's firmware that only starts its chip and must not be written to a
-board yet, and no board has run the environment for measurements; every other
-part has the status `planned`.
+interfaces and simulated devices that no run uses yet, the packets and the
+decisions of the injector, which no image uses yet, and a first image of its
+firmware that only starts its chip and must not be written to a board yet, and
+no board has run the environment for measurements; every other part has the
+status `planned`.
 
 | Status | Meaning |
 | --- | --- |

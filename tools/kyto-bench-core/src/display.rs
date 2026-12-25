@@ -598,7 +598,9 @@ impl<'a> Watcher<'a> {
         self.full
     }
 
-    /// Takes the frame `sequence` of the board, which arrived at `at_ns`.
+    /// Takes the frame `sequence` of the board, which arrived at `at_ns`. The
+    /// caller gives the frames in the order in which they arrived, and none
+    /// that arrived after the end of the cold boot; nothing here checks that.
     pub fn frame(&mut self, sequence: u64, at_ns: u64, bytes: Vec<u8>) {
         let frame = FrameSeen { sequence, at_ns };
         if let Some((last, _)) = &self.newest

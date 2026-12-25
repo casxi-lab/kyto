@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kyto_bench::cli;
-use kyto_bench::device::{Nanos, PixelFormat, PowerState, SignalSeen};
+use kyto_bench::device::{Answer, Nanos, PixelFormat, PowerState, SignalSeen, Word};
 use kyto_bench::env::{self, Bench, Env};
 use kyto_bench::sim::{
     Knobs, ON_CURRENT_MICRO, ON_MICRO, Picture, Responder, Script, ScriptProvider, SimCapture,
@@ -552,6 +552,24 @@ fn pressing() -> String {
     )
 }
 
+/// What an injector says of a report that the board took at `at`.
+fn says(at: Nanos, usb: UsbState) -> Answer {
+    Answer {
+        word: Word::Taken(at),
+        usb: Some(usb),
+        injector_ns: Some(1),
+    }
+}
+
+/// A plan that holds one key and waits for nothing after it.
+fn holding() -> String {
+    let hold = "{ after = \"ready\", inject = \"hold\", usage = 0x1E, hold_ms = 500, taken_within_ms = 100 },\n";
+    let plan = plan_of(hold).replace("boot_timeout_ms = 60000", "boot_timeout_ms = 1500");
+    let regions = plan.find("regions = [").unwrap();
+    let steps = plan.find("steps = [").unwrap();
+    [&plan[..regions], &plan[steps..]].concat()
+}
+
 /// The time of the first event `name` in the cold boot of [`pressing`] on
 /// devices that all work, in the scratch directory `dir`. A run whose devices
 /// fail later is the same until then.
@@ -633,12 +651,7 @@ fn a_key_that_the_board_does_not_take_fails_its_step() {
     );
 
     // Without that, the cold boot ends at the press of a hold.
-    let hold = "{ after = \"ready\", inject = \"hold\", usage = 0x1E, hold_ms = 500, taken_within_ms = 100 },\n";
-    let plan = plan_of(hold).replace("boot_timeout_ms = 60000", "boot_timeout_ms = 1500");
-    let regions = plan.find("regions = [").unwrap();
-    let steps = plan.find("steps = [").unwrap();
-    let plan = [&plan[..regions], &plan[steps..]].concat();
-    let (cold_boot, ..) = boot("untaken-hold", &plan, &instance(), untaken);
+    let (cold_boot, ..) = boot("untaken-hold", &holding(), &instance(), untaken);
     assert_eq!(end(&cold_boot), Some(EndReason::StepTimeout));
     assert_eq!(cold_boot.observations.steps[0].inject_events.len(), 1);
     assert!(failures(&cold_boot).contains(&("step.taken", "0", Outcome::Fail)));
@@ -976,7 +989,12 @@ fn a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench() {
     // recognized the keyboard again.
     let reset = "a bus reset came before the injector saw the report taken";
     let other = "the simulated injector cannot tell what the board took";
-    let cases: [(&str, Set, UsbState, &str); 3] = [
+    // It says what cannot be so, which tells no more than that it cannot tell.
+    let outside =
+        "the injector says that the board took the report at a time outside the wait for it";
+    let disconnected =
+        "the injector says that the board took the report while the keyboard was disconnected";
+    let cases: [(&str, Set, UsbState, &str); 6] = [
         (
             "bus-reset",
             |knobs| knobs.injector.bus_reset = Some(UsbState::Reset),
@@ -994,6 +1012,24 @@ fn a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench() {
             |knobs| knobs.injector.unsure = true,
             UsbState::Configured,
             other,
+        ),
+        (
+            "taken-before-sent",
+            |knobs| knobs.injector.says = Some(|at| says(Nanos(at.0 - 1), UsbState::Configured)),
+            UsbState::Configured,
+            outside,
+        ),
+        (
+            "taken-later-than-now",
+            |knobs| knobs.injector.says = Some(|at| says(Nanos(at.0 + 1), UsbState::Configured)),
+            UsbState::Configured,
+            outside,
+        ),
+        (
+            "taken-while-disconnected",
+            |knobs| knobs.injector.says = Some(|at| says(at, UsbState::Detached)),
+            UsbState::Detached,
+            disconnected,
         ),
     ];
     for (dir, set, usb, detail) in cases {
@@ -1016,6 +1052,11 @@ fn a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench() {
             assert!(failed.contains(&expected), "{expected:?} is in {failed:?}");
         }
     }
+    // The cold boot ends at once, so a key that was to be held has no release.
+    let set: Set = |knobs| knobs.injector.says = Some(|at| says(at, UsbState::Detached));
+    let (cold_boot, ..) = boot("held-while-disconnected", &holding(), &instance(), set);
+    let pressed = [(Taken::Unknown, Some(UsbState::Detached))];
+    assert_eq!(reports(&cold_boot), pressed);
 }
 
 #[test]

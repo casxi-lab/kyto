@@ -283,7 +283,7 @@ before its wait was over, before its line or in the middle of it; and a record
 without its last line, without a request, and with a key pressed after the
 only request; and runs on simulated devices whose board takes every key, which
 pass, and takes none, which fail, and whose injector cannot tell whether the
-board took one, which is `BENCH FAULT`.
+board took one or says what cannot be so, which is `BENCH FAULT`.
 
 ### VERD-R14
 

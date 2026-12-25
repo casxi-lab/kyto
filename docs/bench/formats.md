@@ -2384,7 +2384,7 @@ expects. It has `method` and its keys, as
   A step that misses only this limit is done all the same, and the cold boot
   goes on and does not pass.
 
-The **baseline** of a step with a key is the last frame that arrived before
+The **baseline** of a step with a key is the last frame that had arrived when
 that key was sent. The step looks at the baseline and then at every frame
 until the first that matches, also at those that arrive while the steps in
 between run. When the region matches in the baseline already, it cannot show
@@ -2595,8 +2595,10 @@ whatever happened while the run waited for its report to be taken. The
 `usage` are `null`; a step `"hold"` gives two events. `taken` is `"yes"`, when
 the word that the board took the report came within `taken_within_ms`; `"no"`,
 when none had come by then; or `"unknown"`, only when the injector failed
-before it said or could not tell whether the board took it, and a
-`device_error` of the role `input` follows, whose `detail` says why.
+before it said, could not tell whether the board took it, or said what cannot
+be so, such as that the board took it before it was sent or while the
+keyboard was not connected. A `device_error` of the role `input` then
+follows, whose `detail` says why.
 `taken_at_ns` is when that word reached the host, else `null`. `usb` is how
 far the board had got with the keyboard by then: `"detached"`, the injector
 had not connected it; `"attached"`, it had, and the board did nothing;
@@ -2818,8 +2820,9 @@ reading does not find. It does not check
   `log_request` was sent only once the step before it was done;
 - that no output came after the `end` event, or the `reason` of that event, of
   which the checks read the three limits alone;
-- how many periods a measurement without an end has, or that its values agree
-  with `saturated`.
+- that `lost` of `display` agrees with the numbers of the frames in `looks`;
+- how many periods a measurement without an end has, that its values agree
+  with `saturated`, or that a mean lies between the smallest and the largest.
 
 [Re-deriving](#re-deriving-verdicts) makes `observations`, the checks and the
 verdicts again, those of the new keys from the events, the console output,

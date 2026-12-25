@@ -38,6 +38,9 @@ pub struct InjectorKnobs {
     /// The board resets the bus just before it takes a report, so that the
     /// injector cannot tell; how far it has got with the keyboard since.
     pub bus_reset: Option<UsbState>,
+    /// What the injector says of a report that the board took at this time,
+    /// in place of what is so.
+    pub says: Option<fn(Nanos) -> Answer>,
     /// The injector does not say that it connected or disconnected its
     /// keyboard, though it does.
     pub silent: bool,
@@ -204,6 +207,9 @@ impl KeyInjector for SimInjector {
         }
         world.now = end;
         let knobs = &world.knobs.injector;
+        if let (Some(says), Some(at)) = (knobs.says, taken_at) {
+            return Ok(says(at));
+        }
         let reset = knobs.bus_reset.filter(|_| taken_at.is_some());
         let usb = match (attached(world), world.supply_on()) {
             (false, _) => UsbState::Detached,

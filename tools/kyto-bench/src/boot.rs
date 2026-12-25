@@ -12,6 +12,7 @@
 //! became of it are those of `kyto_bench_core`, over the same record as in
 //! the receipt.
 
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use kyto_bench_core::board::{DeliveryMethod, Level};
@@ -26,7 +27,7 @@ use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, KeyAction, T
 use kyto_bench_core::records::Measurement;
 use kyto_bench_core::steps::{Action, InjectStep, Keys, RegionStep};
 
-use crate::device::{DeviceError, Loading, Nanos, Report, Role, Word};
+use crate::device::{Answer, DeviceError, Doubt, Loading, Nanos, Report, Role, UsbState, Word};
 use crate::env::Bench;
 use crate::inputs::Inputs;
 use crate::measure::{Measuring, SamplesFile};
@@ -599,7 +600,7 @@ impl<'a> Boot<'a> {
             let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
             let now = bench.clock.now();
             if answer.word != Word::None || now >= limit || bench.interrupt.caught() {
-                break answer;
+                break possible(answer, sent_at..=now);
             }
             self.tend(bench, now);
         };
@@ -668,6 +669,25 @@ impl<'a> Boot<'a> {
             measurements,
             samples,
         }
+    }
+}
+
+/// What an injector said by the end of `wait`, which began when the report was
+/// sent. Its word that the board took the report is no word when that cannot
+/// be so.
+fn possible(answer: Answer, wait: RangeInclusive<Nanos>) -> Answer {
+    let detail = match answer.word {
+        Word::Taken(at) if !wait.contains(&at) => {
+            "the injector says that the board took the report at a time outside the wait for it"
+        }
+        Word::Taken(_) if answer.usb == Some(UsbState::Detached) => {
+            "the injector says that the board took the report while the keyboard was disconnected"
+        }
+        _ => return answer,
+    };
+    Answer {
+        word: Word::Unknown(Doubt::Other(detail.into())),
+        ..answer
     }
 }
 

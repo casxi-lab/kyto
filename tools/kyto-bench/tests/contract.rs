@@ -919,10 +919,13 @@ fn the_contract_lists_every_requirement_and_rule() {
     let without = lines.collect::<Vec<_>>().join("\n");
     let found = problems(REQUIREMENTS, &without, FORMATS, &SOURCES);
     assert_finds(&found, "POWER-R05 has no test");
-    assert_finds(
-        &edit("negative", "positive"),
-        "POWER-R05 has no negative test",
-    );
+    let positive = |line: &str| match line.starts_with("| [POWER-R05]") {
+        true => line.replace("| negative |", "| positive |"),
+        false => line.into(),
+    };
+    let lines: Vec<String> = CONTRACT.lines().map(positive).collect();
+    let found = problems(REQUIREMENTS, &lines.join("\n"), FORMATS, &SOURCES);
+    assert_finds(&found, "POWER-R05 has no negative test");
     let other = "| [VERD-R03](requirements.md#verd-r03) \
         | `a_receipt_has_either_a_refusal_or_a_verdict` \
         | `tools/kyto-bench-core/src/receipt.rs` | negative |\n";

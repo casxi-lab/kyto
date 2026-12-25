@@ -100,7 +100,7 @@ const SOURCES: [(&str, &str); 69] = sources![
 /// tests and of rule names. A change that adds or removes a requirement, a
 /// row or a rule changes these in the same change.
 const REQUIREMENT_COUNTS: [(&str, usize); 3] = [("POWER", 7), ("PROV", 9), ("VERD", 14)];
-const REQUIREMENT_TEST_ROWS: usize = 175;
+const REQUIREMENT_TEST_ROWS: usize = 178;
 const RULE_ROWS: usize = 42;
 
 /// The constructors that name a rule as their first argument, called in
@@ -457,7 +457,7 @@ fn other_ways(file: &str, code: &str, problems: &mut Vec<String>) {
         let close = format!("{}}}", " ".repeat(indent));
         let end = lines[at..].iter().position(|line| *line == close);
         let block = &lines[at..end.map_or(lines.len(), |end| at + end + 1)];
-        let new = function(block, 0, "new").unwrap_or_default();
+        let new = function(block, "new").unwrap_or_default();
         let rest = block.join("\n").replacen(&new, "", 1);
         for name in rest.lines().filter_map(defined) {
             problems.push(format!("{file}: {record} has the function {name}"));
@@ -498,16 +498,15 @@ fn evidence_rules(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The line of `lines`, from `from` on, that defines the function `name`,
-/// with the lines up to the brace that closes it at its indentation.
-fn function(lines: &[&str], from: usize, name: &str) -> Option<String> {
+/// The line of `lines` that defines the function `name`, with the lines up to
+/// the brace that closes it at its indentation.
+fn function(lines: &[&str], name: &str) -> Option<String> {
+    let texts = [format!("fn {name}("), format!("fn {name}<")];
     let defines = |line: &&str| {
-        let at = [format!("fn {name}("), format!("fn {name}<")]
-            .iter()
-            .find_map(|text| line.find(text.as_str()));
+        let at = texts.iter().find_map(|text| line.find(text.as_str()));
         at.is_some_and(|at| at == 0 || line[..at].ends_with(' '))
     };
-    let start = from + lines[from..].iter().position(defines)?;
+    let start = lines.iter().position(defines)?;
     let indent = lines[start].len() - lines[start].trim_start().len();
     let close = format!("{}}}", " ".repeat(indent));
     let end = lines[start..].iter().position(|line| *line == close);
@@ -515,46 +514,50 @@ fn function(lines: &[&str], from: usize, name: &str) -> Option<String> {
     Some(lines[start..end].join("\n"))
 }
 
-/// The source file and the code of the item that `path`, such as
-/// `verdict::Judging::markers`, names, when it is defined: a function, from
-/// its definition to the brace that closes it, or the line that declares a
-/// type.
-fn item<'a>(sources: &[(&'a str, &str)], path: &str) -> Option<(&'a str, String)> {
+/// The source files that define the item that `path`, such as
+/// `verdict::Judging::markers`, names, each with the code of the item: a
+/// function, from its definition to the brace that closes it, a method in a
+/// block of its type or trait, or the line that declares a type. Two crates
+/// may have a module of the same name.
+fn items<'a>(sources: &[(&'a str, &str)], path: &str) -> Vec<(&'a str, String)> {
     let segments: Vec<&str> = path.split("::").collect();
     let word = |line: &str, name: &str| {
         let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
         words.any(|word| word == name)
     };
-    (1..segments.len()).rev().find_map(|split| {
+    let defined = |text: &str, names: &[&str]| {
+        let code = code(text);
+        let lines: Vec<&str> = code.lines().collect();
+        match names {
+            [name] => function(&lines, name).or_else(|| {
+                let kinds = ["struct ", "enum ", "trait "];
+                let declares = |line: &&&str| {
+                    let at = kinds.iter().find_map(|kind| line.find(kind));
+                    at.is_some_and(|at| word(&line[at..], name))
+                };
+                lines.iter().find(declares).map(|line| line.to_string())
+            }),
+            [owner, name] => (0..lines.len()).find_map(|from| {
+                let opens = lines[from].starts_with("impl") || lines[from].contains("trait ");
+                if !opens || !word(lines[from], owner) {
+                    return None;
+                }
+                let block = lines[from..].split(|line| *line == "}").next()?;
+                function(block, name)
+            }),
+            _ => None,
+        }
+    };
+    let mut found = (1..segments.len()).rev().map(|split| {
         let module = segments[..split].join("/");
         let paths = [format!("/src/{module}.rs"), format!("/src/{module}/mod.rs")];
         let of = |file: &&(&str, &str)| paths.iter().any(|path| file.0.ends_with(path));
-        // Two crates may have a module of the same name.
-        sources.iter().filter(of).find_map(|(file, text)| {
-            let code = code(text);
-            let lines: Vec<&str> = code.lines().collect();
-            let found = match segments[split..] {
-                [name] => function(&lines, 0, name).or_else(|| {
-                    let kinds = ["struct ", "enum ", "trait "];
-                    let declares = |line: &&&str| {
-                        let at = kinds.iter().find_map(|kind| line.find(kind));
-                        at.is_some_and(|at| word(&line[at..], name))
-                    };
-                    lines.iter().find(declares).map(|line| line.to_string())
-                }),
-                [owner, name] => {
-                    let owns = |line: &&str| {
-                        let opens = line.starts_with("impl") || line.contains("trait ");
-                        opens && word(line, owner)
-                    };
-                    let from = lines.iter().position(owns)?;
-                    function(&lines, from, name)
-                }
-                _ => None,
-            };
-            Some((*file, found?))
-        })
-    })
+        let found = sources.iter().filter(of);
+        let found =
+            found.filter_map(|(file, text)| Some((*file, defined(text, &segments[split..])?)));
+        found.collect::<Vec<_>>()
+    });
+    found.find(|found| !found.is_empty()).unwrap_or_default()
 }
 
 /// Every way in which `requirements`, `contract` and `formats` disagree
@@ -760,16 +763,19 @@ fn problems(
             evidence.iter().any(|known| known == rule) && body.contains("EVIDENCE_RULES")
         };
         for function in functions {
-            match item(sources, function) {
-                None => problems.push(format!(
+            match &items(sources, function)[..] {
+                [] => problems.push(format!(
                     "contract: the function {function} of {rule} is not defined"
                 )),
-                Some((_, body)) if !body.contains(&quoted) && !reads_evidence(&body) => {
+                [(_, body)] if !body.contains(&quoted) && !reads_evidence(body) => {
                     problems.push(format!(
                         "contract: the function {function} does not name {rule}"
                     ));
                 }
-                Some(_) => {}
+                [_] => {}
+                _ => problems.push(format!(
+                    "contract: two crates define the function {function} of {rule}"
+                )),
             }
         }
         let anchor = link
@@ -809,19 +815,21 @@ fn problems(
         };
         let krate = span(krate).unwrap_or(krate);
         for entry in spans(entries) {
-            match item(sources, entry) {
-                None => problems.push(format!("contract: the entry point {entry} is not defined")),
-                Some((file, _)) if !file.starts_with(&format!("tools/{krate}/")) => {
-                    problems.push(format!(
-                        "contract: the entry point {entry} is not of {krate}"
-                    ));
-                }
-                Some(_) => {}
+            let found = items(sources, entry);
+            let home = format!("tools/{krate}/");
+            if found.is_empty() {
+                problems.push(format!("contract: the entry point {entry} is not defined"));
+            } else if !found.iter().any(|(file, _)| file.starts_with(&home)) {
+                problems.push(format!(
+                    "contract: the entry point {entry} is not of {krate}"
+                ));
             }
         }
         for caller in spans(callers) {
-            if item(sources, caller).is_none() {
-                problems.push(format!("contract: the caller {caller} is not defined"));
+            match items(sources, caller).len() {
+                0 => problems.push(format!("contract: the caller {caller} is not defined")),
+                1 => {}
+                _ => problems.push(format!("contract: two crates define the caller {caller}")),
             }
         }
         let requirements = spans(requirements);
@@ -1146,6 +1154,37 @@ fn the_contract_lists_every_requirement_and_rule() {
         "| `PROV-R02`, `PROV-R10` |\n",
     );
     assert_finds(&found, "the requirements of `payload::check_staged`");
+    // A method that is gone while a function after it has its name, and one
+    // that is gone from its crate while another crate has it.
+    let inputs = "tools/kyto-bench/src/inputs.rs";
+    let core = "tools/kyto-bench-core/src/inputs.rs";
+    let method = "    pub fn part_after(";
+    let gone = |text: &str| {
+        assert!(text.contains(method), "{method}");
+        text.replacen(method, "    pub fn part_before(", 1)
+    };
+    let after = |text: &str| format!("{}\nfn part_after() {{\n}}\n", code(&gone(text)));
+    let found = edited(inputs, after, &[]);
+    assert_finds(
+        &found,
+        "the entry point inputs::Inputs::part_after is not defined",
+    );
+    let there = "impl Inputs {\n    fn part_after() {\n    }\n}\n\n";
+    let there = SOURCES.map(|(file, text)| match file == core {
+        true => (file, format!("{there}{text}")),
+        false if file == inputs => (file, gone(text)),
+        false => (file, text.into()),
+    });
+    let there: Vec<(&str, &str)> = there
+        .iter()
+        .map(|(file, text)| (*file, &text[..]))
+        .collect();
+    let found = problems(REQUIREMENTS, CONTRACT, FORMATS, &there);
+    assert_finds(&found, "inputs::Inputs::part_after is not of kyto-bench");
+    // A caller that two crates define.
+    let there = [("tools/kyto-bench-core/src/cli.rs", "fn series() {\n}\n")];
+    let found = edited(inputs, |text| text.into(), &there);
+    assert_finds(&found, "two crates define the caller cli::series");
 }
 
 #[test]

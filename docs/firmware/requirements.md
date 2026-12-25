@@ -42,15 +42,18 @@ wrong frame is dropped with its reason and gives no packet.
 
 **Both ends use the same package.** The firmware and the bench tool take the
 frames from `firmware/link`, and both read and write the same example frames.
+The two ends can be built from different revisions of it, so a change of the
+form of a frame, of a field or of the byte of a value gives the link version the
+next number.
 
 ## The key injector
 
 ### INJ-R01
 
 **Only an accepted `attach` turns the pull-up on.** After power on and after
-every reset it is off and no session is open, and no time that passes, no event
-on the bus, no other command and no fault changes that. Setting up the USB
-device turns the pull-up on, so that too is asked for by nothing else.
+every reset the firmware turns it off and no session is open, and no time that
+passes, no event on the bus, no other command and no fault turns it on. Setting up
+the USB device turns the pull-up on, so that too is asked for by nothing else.
 
 ### INJ-R02
 
@@ -92,13 +95,13 @@ sign of life.
 **Every report gets one word: taken, not taken, or that this cannot be told.**
 Taken is said only of a report that the board took. That the board did not take
 it is said only when its time was over, the bus ran all the time and the report
-still waited; after a bus reset, a new configuration, a halt, a bus that stood
-still, a fault or an acknowledgment that did not arrive, the injector says that
-it cannot tell. A board that may have a report without its acknowledgment drops
-the next one as a repetition, so the injector cannot tell of that one either.
-The word on one report is never given for another. A report that waits when a
-`detach` or a lapse begins to disconnect the keyboard gets none, also when a fault
-comes before the pull-up is off.
+still waited; after a bus reset, a new configuration, the loss of it, a halt or
+its end, a bus that stood still, a fault or an acknowledgment that did not
+arrive, the injector says that it cannot tell. A board that may have a report
+without its acknowledgment drops the next one as a repetition, so the injector
+cannot tell of that one either. The word on one report is never given for
+another. A report that waits when a `detach` or a lapse begins to disconnect the
+keyboard gets none, also when a fault comes before the pull-up is off.
 
 ### INJ-R08
 
@@ -113,10 +116,11 @@ waits. `identity`, which is long, is refused while a report waits.
 
 ### INJ-R10
 
-**A host that sends without reading loses answers, and no event.** Commands that
-find no place for their answers are dropped and counted. A `detach` is always
-carried out. Of the `detached` of one cause that wait, only the last is kept, so
-that an answer to `detach` does not hide a lapse or a fault.
+**A host that sends without reading loses answers, and no event.** Every command
+but `detach` gets one answer with its number, or is dropped and counted when there
+is no place for its answer. A `detach` is always carried out. Of the `detached` of
+one cause that wait, only the last is kept, so that an answer to `detach` does not
+hide a lapse or a fault.
 
 ### INJ-R11
 
@@ -133,10 +137,13 @@ start.
 
 ### INJ-R13
 
-**`detach` needs nothing and is always answered.** It needs no session, is
-carried out in every state and reads the pull-up back before its answer. A bench
-that is about to switch the board off relies on this. One that is sent again
-because its answer did not arrive still says whether the keys were released.
+**`detach` needs nothing, and its answer means that the pull-up is off.** It needs
+no session, is carried out in every state, and is answered once the pull-up reads
+back as off. Of several that come before that only the last one is answered. When
+the pull-up does not go off, there is no answer, but a new start ([INJ-R11](#inj-r11)).
+A bench that is about to switch the board off relies on this. A `detach` that is
+sent again because its answer did not arrive still says whether the keys were
+released.
 
 ### INJ-R14
 
@@ -167,11 +174,11 @@ it runs while its source has stopped.
 
 **Taken is read from the buffer of the report, and only when nothing but the
 board can have emptied it.** The board took the report when the USB controller
-gave its buffer back, and since the report was written there was no bus reset, no
-configuration, and no halt of the endpoint that began or ended. A bus reset
-counts as soon as the controller shows it, also when the library has not noticed
-it yet and when it comes between the two looks. The time of the word is that of
-the look, which is one pass of the main loop later at most.
+gave its buffer back, and since the report was written there was no bus reset,
+no configuration or loss of it, and no halt of the endpoint that began or ended.
+A bus reset counts as soon as the controller shows it, also when the library has
+not noticed it yet and when it comes between the two looks. The time of the word
+is that of the look, which is one pass of the main loop later at most.
 
 ### CHIP-R03
 
@@ -181,7 +188,9 @@ the controller leaves the endpoint alone, and when it does not do so in 0.3 ms a
 taken. That a report still waited is said only when, since it was written, no
 acknowledgment was missing and the controller counted no error of the line; else
 the board may have it. The next report goes out in the data packet of the one that
-was taken back, and with DATA0 after a halt. During a halt none is written.
+was taken back, and with DATA0 after a halt. A halt counts as the loss of the
+configuration, and its end as a new one. None is written during a halt, nor after
+anything else that the board did and that the decisions have not been told yet.
 
 ### CHIP-R04
 

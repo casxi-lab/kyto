@@ -8,8 +8,8 @@ hold, and lists what no test shows yet.
 
 | Function | Package | Requirements |
 | --- | --- | --- |
-| `Receiver::push`, `decode`, `encode` | `kyto-link` | `LINK-R01` to `LINK-R04` |
-| `Injector::new`, `Injector::handle`, `Injector::next_answer`, `Injector::state` | `injector-logic` | `INJ-R01` to `INJ-R13` |
+| `Receiver::push`, `decode`, `encode` | `kyto-link` | all of `LINK` |
+| `Injector::new`, `Injector::handle`, `Injector::next_answer`, `Injector::state` | `injector-logic` | all of `INJ` but `INJ-R14` |
 | `MainLoop::runs`, `MainLoop::hangs` | `injector-logic` | `INJ-R14` |
 | `pullup::off`, `pullup::is_on`, `pullup::Driver` | `injector-chip` | `CHIP-R01` |
 | `Keyboard::will_write`, `Keyboard::is_taken`, `Keyboard::heard`, `Keyboard::take_back`, `Bus` | `injector-chip` | `CHIP-R02`, `CHIP-R03` |
@@ -27,14 +27,15 @@ the USB stack and its traits.
 The decisions are only as good as what they are told. The rules for the code
 that calls `Injector::handle` stand at the top of
 [`firmware/injector-logic/src/lib.rs`](../../firmware/injector-logic/src/lib.rs).
-In short: it carries out every output before the next input; it gives the time at
-least every millisecond; it reads the pull-up back at the start, after each
-change and every few milliseconds; it frees the buffer of a report before it
+In short: it carries out every output before the next input; it gives the time
+at least every millisecond; it reads the pull-up back at the start, after each
+change and every few milliseconds; it takes a halt of the keyboard's endpoint
+for the loss of the configuration; it frees the buffer of a report before it
 gives its word; it says that a report was taken only when nothing but the board
-can have emptied the buffer, and that it still waited only when no acknowledgment
-was missed; and after a report that it took back it sends the next one in the
-same data packet, DATA0 or DATA1. The tests of the decisions take these rules for
-granted.
+can have emptied the buffer, and that it still waited only when no
+acknowledgment was missed; and after a report that it took back it sends the
+next one in the same data packet, DATA0 or DATA1. The tests of the decisions
+take these rules for granted.
 
 ## What the libraries get wrong
 
@@ -49,7 +50,7 @@ manual says is among the [open obligations](#open-obligations).
 | --- | --- | --- | --- |
 | `Driver::new` clears the register that keeps five corrections of the USB controller on (RP2350-E12) | `embassy-rp`: `src/usb.rs`, lines 115 to 121 | `tune` writes it again before the pull-up goes on; the main loop reads it back in every pass | `the_tuning_that_the_library_clears_is_put_back`, `a_controller_that_is_not_as_it_was_set_is_a_fault` |
 | The watchdog resets the parts whose bits those are on the RP2040, both when it runs out and when it is asked to | `embassy-rp`: `src/watchdog.rs`, lines 74 to 79 and 120 to 128 | `watchdog::start` and `watchdog::reset` set the whole scope; the main loop reads it back in every pass | `the_watchdog_runs_only_with_its_whole_scope`, `a_watchdog_that_is_not_as_it_was_set_is_a_fault`, `a_reset_that_is_asked_for_has_the_whole_scope` |
-| A halt of the endpoint lets a report that waits go out, and the endpoint does not begin again with DATA0 after it, so the board drops the next report. A report that is written during a halt ends it | `embassy-rp`: `src/usb.rs`, lines 431 to 454 and 635 to 646 | `Bus` takes the report away first and sets the data packet; none is written during a halt | `a_halt_drops_the_report_and_begins_again_with_data0`, `a_halt_is_carried_out_even_when_the_controller_is_stuck`, `no_report_is_written_to_an_endpoint_that_is_halted` |
+| A halt of the endpoint lets a report that waits go out, and the endpoint does not begin again with DATA0 after it, so the board drops the next report. A report that is written during a halt ends it | `embassy-rp`: `src/usb.rs`, lines 431 to 454 and 635 to 646 | `Bus` takes the report away first and sets the data packet; a halt counts as the loss of the configuration, during which none is written | `a_halt_drops_the_report_and_begins_again_with_data0`, `a_halt_is_carried_out_even_when_the_controller_is_stuck`, `a_buffer_that_something_else_emptied_is_not_a_report_that_was_taken` |
 | A suspension from before a bus reset is reported after it, and the USB stack then answers nothing | `embassy-rp`: `src/usb.rs`, lines 374 to 418 | `Bus` keeps suspensions to itself | `a_suspended_bus_does_not_reach_the_usb_stack`, `a_driver_that_reports_a_suspension_forever_lets_the_others_run` |
 | A control transfer that the board gives up, by another one or by a bus reset, is waited for without an end | `embassy-rp`: `src/usb.rs`, lines 712 to 721, 757 to 766 and 806 to 814 | `Control` ends it | `a_transfer_ends_when_the_board_starts_another_or_resets_the_bus`, `a_transfer_that_ended_just_before_the_next_one_is_done` |
 | The HID class keeps the boot protocol over a bus reset, and accepts a repetition of reports that it does not do | `embassy-usb`: `src/class/hid.rs` | `device` has its own requests | `a_bus_reset_brings_the_report_protocol_back`, `what_would_send_keys_without_a_word_is_refused` |
@@ -76,6 +77,7 @@ there.
 | [LINK-R03](requirements.md#link-r03) | `a_frame_ends_with_its_only_zero_and_fits` | `firmware/link/tests/link.rs` | positive |
 | [LINK-R03](requirements.md#link-r03) | `only_the_identity_is_longer_than_64_bytes` | `firmware/link/tests/link.rs` | positive |
 | [LINK-R04](requirements.md#link-r04) | `the_example_frames_are_those_of_the_package` | `firmware/link/tests/link.rs` | positive |
+| [LINK-R04](requirements.md#link-r04) | `every_value_has_the_byte_of_the_interface_page` | `firmware/link/tests/link.rs` | positive |
 | [LINK-R04](requirements.md#link-r04) | `the_injector_link_reads_the_example_frames` | `tools/kyto-bench/tests/link.rs` | positive |
 | [INJ-R01](requirements.md#inj-r01) | `nothing_connects_the_keyboard_after_power_on_without_a_command` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R01](requirements.md#inj-r01) | `questions_and_a_session_do_not_connect_the_keyboard` | `firmware/injector-logic/tests/rules.rs` | negative |
@@ -92,12 +94,14 @@ there.
 | [INJ-R06](requirements.md#inj-r06) | `a_command_that_comes_with_the_lapse_is_too_late` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R06](requirements.md#inj-r06) | `two_beats_can_go_missing_and_three_cannot` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R07](requirements.md#inj-r07) | `a_report_that_is_not_taken_in_time_is_said_to_be_so` | `firmware/injector-logic/tests/rules.rs` | negative |
+| [INJ-R07](requirements.md#inj-r07) | `the_board_gets_the_time_that_the_host_gives` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R07](requirements.md#inj-r07) | `a_report_that_was_taken_at_the_last_look_is_taken` | `firmware/injector-logic/tests/rules.rs` | positive |
 | [INJ-R07](requirements.md#inj-r07) | `a_disturbance_leaves_open_whether_the_report_was_taken` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R07](requirements.md#inj-r07) | `a_bus_that_does_not_run_is_not_a_board_that_does_not_ask` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R07](requirements.md#inj-r07) | `a_report_without_its_acknowledgment_leaves_the_next_one_open_too` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R04](requirements.md#inj-r04), [INJ-R07](requirements.md#inj-r07) | `a_release_that_may_be_a_repetition_is_not_confirmed` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R04](requirements.md#inj-r04), [INJ-R07](requirements.md#inj-r07) | `a_report_that_waits_gets_no_word_while_the_keyboard_is_disconnected` | `firmware/injector-logic/tests/rules.rs` | negative |
+| [INJ-R05](requirements.md#inj-r05), [INJ-R08](requirements.md#inj-r08) | `a_halt_stops_the_reports_until_it_ends` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R08](requirements.md#inj-r08) | `keys_need_a_keyboard_that_is_configured_and_free` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R09](requirements.md#inj-r09) | `the_word_on_a_report_goes_first` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R10](requirements.md#inj-r10) | `a_host_that_does_not_read_loses_answers_but_no_event` | `firmware/injector-logic/tests/rules.rs` | negative |
@@ -107,10 +111,12 @@ there.
 | [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_is_on_after_the_start_is_not_said_to_be_off` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_changes_by_itself_is_a_fault` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R11](requirements.md#inj-r11) | `a_pull_up_that_reads_back_as_it_was_set_is_no_fault` | `firmware/injector-logic/tests/rules.rs` | positive |
+| [INJ-R11](requirements.md#inj-r11) | `a_fault_from_before_attach_refuses_it` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R12](requirements.md#inj-r12) | `attach_waits_until_the_pull_up_was_off_long_enough` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R13](requirements.md#inj-r13) | `detach_is_answered_whatever_the_state` | `firmware/injector-logic/tests/rules.rs` | negative |
 | [INJ-R13](requirements.md#inj-r13) | `a_detach_again_says_what_became_of_the_keys` | `firmware/injector-logic/tests/rules.rs` | negative |
-| [INJ-R01](requirements.md#inj-r01), [INJ-R05](requirements.md#inj-r05), [INJ-R06](requirements.md#inj-r06), [INJ-R07](requirements.md#inj-r07), [INJ-R08](requirements.md#inj-r08), [INJ-R09](requirements.md#inj-r09), [INJ-R12](requirements.md#inj-r12) | `no_sequence_breaks_the_rules_of_the_injector` | `firmware/injector-logic/tests/fuzz.rs` | negative |
+| [INJ-R13](requirements.md#inj-r13) | `a_fault_says_what_became_of_the_keys_before_it` | `firmware/injector-logic/tests/rules.rs` | negative |
+| [INJ-R01](requirements.md#inj-r01), [INJ-R05](requirements.md#inj-r05), [INJ-R06](requirements.md#inj-r06), [INJ-R07](requirements.md#inj-r07), [INJ-R08](requirements.md#inj-r08), [INJ-R09](requirements.md#inj-r09), [INJ-R10](requirements.md#inj-r10), [INJ-R12](requirements.md#inj-r12) | `no_sequence_breaks_the_rules_of_the_injector` | `firmware/injector-logic/tests/fuzz.rs` | negative |
 | [INJ-R14](requirements.md#inj-r14) | `a_main_loop_that_hangs_is_seen_before_the_watchdog_ends_it` | `firmware/injector-logic/tests/watch.rs` | negative |
 | [INJ-R14](requirements.md#inj-r14) | `a_main_loop_that_runs_between_two_looks_never_hangs` | `firmware/injector-logic/tests/watch.rs` | positive |
 | [CHIP-R01](requirements.md#chip-r01) | `it_is_off_after_every_start_until_the_driver_starts` | `firmware/injector-chip/tests/pullup.rs` | negative |
@@ -129,7 +135,8 @@ there.
 | [CHIP-R03](requirements.md#chip-r03) | `a_missing_acknowledgment_counts_from_the_report_on` | `firmware/injector-chip/tests/usb.rs` | negative |
 | [CHIP-R03](requirements.md#chip-r03) | `a_controller_that_does_not_leave_the_report_alone_is_stuck` | `firmware/injector-chip/tests/usb.rs` | negative |
 | [CHIP-R03](requirements.md#chip-r03) | `a_halt_drops_the_report_and_begins_again_with_data0` | `firmware/injector-chip/tests/usb.rs` | negative |
-| [CHIP-R03](requirements.md#chip-r03) | `no_report_is_written_to_an_endpoint_that_is_halted` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `the_end_of_a_halt_configures_no_keyboard_that_has_no_configuration` | `firmware/injector-chip/tests/usb.rs` | negative |
+| [CHIP-R03](requirements.md#chip-r03) | `no_report_is_written_after_a_bus_reset_that_the_library_has_not_seen` | `firmware/injector-chip/tests/usb.rs` | negative |
 | [CHIP-R04](requirements.md#chip-r04) | `the_tuning_that_the_library_clears_is_put_back` | `firmware/injector-chip/tests/usb.rs` | negative |
 | [CHIP-R04](requirements.md#chip-r04) | `a_controller_that_is_not_as_it_was_set_is_a_fault` | `firmware/injector-chip/tests/usb.rs` | negative |
 | [CHIP-R04](requirements.md#chip-r04) | `the_watchdog_runs_only_with_its_whole_scope` | `firmware/injector-chip/tests/watchdog.rs` | negative |
@@ -146,7 +153,8 @@ The fuzz tests run in CI with every change: 1,000,000 lines, half of them for
 each direction, and 200,000 sequences of at most 64 steps. The lines start most
 often from a right frame, whose packet is changed and gets a new CRC. The
 sequences run against a model of the chip and the board that keeps to the
-rules above.
+rules above. At least 50,000 of them give a report to the board, which the test
+counts.
 
 ## Open obligations
 

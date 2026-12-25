@@ -59,9 +59,10 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusEvent {
     Reset,
-    /// It configured the keyboard, for the first time or again.
+    /// It configured the keyboard, for the first time or again, or ended a halt
+    /// of its endpoint.
     Configured,
-    /// It took the configuration away.
+    /// It took the configuration away, or halted the endpoint of the keyboard.
     Deconfigured,
     /// It began or ceased to run the bus.
     Frames(Frames),
@@ -78,9 +79,6 @@ pub enum Outcome {
     /// It still waited when it was taken back, but it had gone out, and no
     /// acknowledgment of it arrived.
     Unacknowledged,
-    /// The board halted the endpoint of the keyboard or ended a halt, so that
-    /// nothing can be told.
-    Lost,
 }
 
 /// What the firmware has to do now.
@@ -189,13 +187,18 @@ impl Injector {
     /// The injector after a start at time zero: without a session, and with the
     /// word that it started.
     pub fn new(start: Start) -> Injector {
+        let faults = if start.pull_up {
+            Faults::PULL_UP
+        } else {
+            Faults::NONE
+        };
         let mut injector = Injector {
             start,
             phase: Phase::Idle,
             pull_up: start.pull_up,
             usb: Usb::Detached,
             frames: Frames::Stopped,
-            faults: Faults::NONE,
+            faults,
             report: None,
             may_hold: false,
             may_repeat: false,
@@ -612,7 +615,8 @@ impl Injector {
 
     /// The word on a report that waits is lost.
     fn disturbed(&mut self, now: u64, why: Why) -> Option<Output> {
-        // The board counts its reports from the start again. No keyboard is
+        // The next report goes out only once the board configured the keyboard or
+        // ended a halt, and both ends begin with DATA0 again then. No keyboard is
         // configured without a bus reset, so this holds for a new one too.
         self.may_repeat = false;
         if let Phase::Releasing { end, .. } = self.phase {
@@ -634,14 +638,11 @@ impl Injector {
     fn outcome(&mut self, now: u64, ticket: u32, outcome: Outcome) -> Option<Output> {
         // Only the report that waits counts, not one from before.
         let waiting = self.report.filter(|waiting| waiting.ticket == ticket)?;
-        if outcome == Outcome::Lost {
-            return self.disturbed(now, Why::Reconfigured);
-        }
         let repeated = self.may_repeat;
         self.may_repeat = match outcome {
             Outcome::Unacknowledged => true,
             Outcome::Returned => repeated,
-            _ => false,
+            Outcome::Taken { .. } => false,
         };
         let outcome = match outcome {
             Outcome::Taken { .. } if repeated => Outcome::Unacknowledged,

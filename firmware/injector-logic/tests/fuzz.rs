@@ -7,7 +7,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{A, MS, start};
-use injector_logic::{BusEvent, Injector, Input, LAPSE_US, OFF_US, Outcome, Output, RELEASE_US};
+use injector_logic::{
+    BusEvent, Injector, Input, LAPSE_US, OFF_US, Outcome, Output, RELEASE_US, Start,
+};
 use kyto_link::{
     Answer, Cause, Command, CommandKind, Faults, Frames, KeyReport, MAX_FRAME, Reason, Release,
     Reply, Reset, Usb, Why, decode, encode,
@@ -15,9 +17,11 @@ use kyto_link::{
 
 const SEED: u64 = 0x6b79_746f_2d69_6e6a;
 
-/// The number of sequences, and the most steps of one.
+/// The number of sequences, the most steps of one, and how many of them have to
+/// give a report to the board at least.
 const SEQUENCES: u64 = 200_000;
 const STEPS: usize = 64;
+const WITH_REPORTS: u64 = SEQUENCES / 4;
 
 /// A SplitMix64 generator.
 struct Rng(u64);
@@ -73,6 +77,8 @@ struct Model {
     /// The times of the commands that counted as signs of life.
     signs: Vec<u64>,
     frames: Frames,
+    /// How far the board got with the keyboard.
+    usb: Usb,
     /// The report in the buffer of the USB controller.
     buffer: Option<(u32, KeyReport)>,
     /// The reports of `keys` commands, by their tickets.
@@ -96,6 +102,8 @@ struct Model {
     either: BTreeSet<u16>,
     /// The ticket of the last word that the host read.
     word: u32,
+    /// The commands but `detach` that were not dropped and have no answer yet.
+    unanswered: BTreeMap<u16, CommandKind>,
     /// The tickets that the board took, with the times.
     taken: BTreeMap<u32, u64>,
     sequence: u16,
@@ -111,23 +119,31 @@ struct Seen {
     ends: BTreeSet<(Cause, Release)>,
     replies: BTreeSet<u8>,
     outputs: BTreeSet<u8>,
+    /// How many of them gave the report of a `keys` command to the board.
+    with_reports: u64,
 }
 
 impl Model {
     fn new(rng: &mut Rng, seen: Seen) -> Model {
+        // Now and then the pull-up did not go off at the start.
+        let pull_up = rng.one_in(64);
         let mut model = Model {
-            injector: Injector::new(start(1, rng.of(Reset::ALL))),
+            injector: Injector::new(Start {
+                pull_up,
+                ..start(1, rng.of(Reset::ALL))
+            }),
             chance: Rng(rng.next()),
             now: 0,
-            pull_up: false,
-            stuck: false,
+            pull_up,
+            stuck: pull_up && rng.one_in(2),
             wanted: false,
             off_by: None,
             off_since: 0,
-            faulted: false,
-            told: false,
+            faulted: pull_up,
+            told: pull_up,
             signs: Vec::new(),
             frames: Frames::Stopped,
+            usb: Usb::Detached,
             buffer: None,
             sent: BTreeMap::new(),
             held: KeyReport::NONE,
@@ -139,6 +155,7 @@ impl Model {
             silent: BTreeSet::new(),
             either: BTreeSet::new(),
             word: 0,
+            unanswered: BTreeMap::new(),
             taken: BTreeMap::new(),
             sequence: 0,
             restarted: false,
@@ -173,20 +190,31 @@ impl Model {
         }
         let before = self.injector.state(self.now);
         let last = self.sequence_that_waits();
+        let told = self.told;
         self.carry_out(input);
+        if let Input::Command(sequence, command) = input
+            && command != Command::Detach
+            && self.injector.state(self.now).dropped == before.dropped
+        {
+            self.unanswered.insert(sequence, command.kind());
+        }
         // The keyboard began to be disconnected while a report waited.
         if before.waiting
             && before.session != 0
             && self.injector.state(self.now).session == 0
             && let Some(sequence) = last
         {
-            if is_fault {
+            if is_fault || self.told != told {
                 self.either.insert(sequence);
             } else {
                 self.silent.insert(sequence);
             }
         }
         assert!(self.off_by.is_none_or(|by| self.now < by));
+        if !self.restarted {
+            assert!(self.wanted || !self.pull_up);
+            assert_eq!(self.injector.state(self.now).usb, self.usb);
+        }
     }
 
     /// The number of the last `keys` command whose report went out.
@@ -220,14 +248,21 @@ impl Model {
                     assert!(!self.told, "after a fault");
                     assert!(self.now >= self.off_since + OFF_US, "too soon");
                     self.wanted = true;
-                    self.pull_up = !self.stuck;
-                    self.faulted |= self.stuck;
-                    self.begin_again();
-                    Some(Input::PullUp(self.pull_up))
+                    self.usb = Usb::Attached;
+                    if self.chance.one_in(64) {
+                        // The firmware found one while it set the device up.
+                        Some(self.fault(Faults::LINE_STATE))
+                    } else {
+                        self.pull_up = !self.stuck;
+                        self.faulted |= self.stuck;
+                        Some(Input::PullUp(self.pull_up))
+                    }
                 }
                 Output::Submit { ticket, report } => {
                     assert!(self.pull_up);
+                    assert_eq!(self.usb, Usb::Configured);
                     assert_eq!(self.buffer, None, "a report is still in the buffer");
+                    assert!(report.is_valid());
                     self.buffer = Some((ticket, report));
                     // Else it is the one without keys, which may also come with a
                     // command that is refused.
@@ -249,11 +284,12 @@ impl Model {
                 Output::TakeBack { ticket } => {
                     let buffer = self.buffer.take().expect("a report to take back");
                     assert_eq!(buffer.0, ticket);
-                    // Now and then the board took it at the last moment, or
-                    // it or its acknowledgment got lost.
-                    Some(match self.chance.below(4) {
-                        0 => self.take(buffer),
-                        1 => {
+                    // Now and then the board took it at the last moment, it or
+                    // its acknowledgment got lost, or the controller hangs.
+                    Some(match self.chance.below(64) {
+                        0 => self.fault(Faults::CONTROLLER),
+                        1..16 => self.take(buffer),
+                        16..32 => {
                             if self.chance.one_in(2) {
                                 self.get(buffer, self.now);
                             }
@@ -268,6 +304,7 @@ impl Model {
                         self.off_since = self.now;
                     }
                     self.frames = Frames::Stopped;
+                    self.usb = Usb::Detached;
                     self.wanted = false;
                     self.off_by = None;
                     self.pull_up = self.pull_up && self.stuck;
@@ -286,10 +323,11 @@ impl Model {
         }
     }
 
-    /// The next report is DATA0 again.
-    fn begin_again(&mut self) {
-        self.device = false;
-        self.board = false;
+    /// The firmware finds a fault while it carries out an output.
+    fn fault(&mut self, fault: Faults) -> Input {
+        self.faulted = true;
+        self.told = true;
+        Input::Fault(fault)
     }
 
     /// The board gets a report.
@@ -310,11 +348,32 @@ impl Model {
         Input::Report(buffer.0, Outcome::Taken { taken_us })
     }
 
+    /// The board does something on the bus.
+    fn bus(&mut self, event: BusEvent) -> Input {
+        if self.pull_up && !matches!(event, BusEvent::Frames(_)) {
+            self.buffer = None;
+            self.usb = match event {
+                BusEvent::Reset => Usb::Reset,
+                // It belongs to a keyboard that was connected before.
+                _ if self.usb == Usb::Attached => Usb::Attached,
+                BusEvent::Configured => {
+                    // The next report is DATA0 again, also after a halt, but
+                    // not yet while it lasts.
+                    self.device = false;
+                    self.board = false;
+                    Usb::Configured
+                }
+                _ => Usb::Reset,
+            };
+        }
+        Input::Bus(event)
+    }
+
     /// One step: something happens after some time.
     fn step(&mut self, rng: &mut Rng) {
-        self.now += match rng.below(8) {
-            0..5 => rng.below(20) * MS,
-            5 | 6 => rng.below(300) * MS,
+        self.now += match rng.below(16) {
+            0..13 => rng.below(20) * MS,
+            13 | 14 => rng.below(300) * MS,
             _ => rng.below(1_200) * MS,
         };
         if rng.one_in(3) {
@@ -323,8 +382,15 @@ impl Model {
         if self.restarted {
             return;
         }
-        let connected = self.pull_up;
         let input = match rng.below(16) {
+            // Most boards configure a keyboard that they see.
+            _ if self.wanted && self.usb != Usb::Configured && rng.one_in(2) => {
+                self.bus(match self.usb {
+                    Usb::Attached => BusEvent::Reset,
+                    _ if self.frames != Frames::Running => BusEvent::Frames(Frames::Running),
+                    _ => BusEvent::Configured,
+                })
+            }
             0..8 => {
                 self.sequence = self.sequence % 0xffff + 1;
                 let command = self.command(rng);
@@ -340,32 +406,19 @@ impl Model {
                 let taken_us = self.now;
                 Input::Report(rng.of(&tickets), Outcome::Taken { taken_us })
             }
-            11 | 12 => {
-                let event = rng.of(&[
-                    BusEvent::Reset,
-                    BusEvent::Configured,
-                    BusEvent::Configured,
-                    BusEvent::Deconfigured,
-                    BusEvent::Frames(Frames::Running),
-                    BusEvent::Frames(Frames::Stopped),
-                    BusEvent::Frames(Frames::Suspended),
-                ]);
-                // A bus reset and a new configuration empty the buffer.
-                if connected && !matches!(event, BusEvent::Frames(_)) {
-                    self.buffer = None;
-                    self.begin_again();
-                }
-                Input::Bus(event)
+            11 | 12 => self.bus(rng.of(&[
+                BusEvent::Reset,
+                BusEvent::Configured,
+                BusEvent::Deconfigured,
+                BusEvent::Frames(Frames::Running),
+                BusEvent::Frames(Frames::Stopped),
+                BusEvent::Frames(Frames::Suspended),
+            ])),
+            // The pull-up goes on by itself.
+            10 if rng.one_in(64) => {
+                self.pull_up = true;
+                Input::PullUp(true)
             }
-            // The register says that the pull-up is on while it is not.
-            10 if rng.one_in(64) && !self.pull_up => Input::PullUp(true),
-            13 if rng.one_in(8) => match self.buffer.take() {
-                Some((ticket, _)) => {
-                    self.begin_again();
-                    Input::Report(ticket, Outcome::Lost)
-                }
-                None => Input::PullUp(self.pull_up),
-            },
             14 if rng.one_in(16) => Input::Fault(rng.of(&[
                 Faults::NONE,
                 Faults::LINE_STATE,
@@ -434,6 +487,7 @@ impl Model {
     /// Reads what the injector says, and checks it against the model.
     fn read(&mut self) {
         let mut lapses = Vec::new();
+        let mut open = Vec::new();
         // All that is read here waited together.
         let mut others = false;
         while let Some((sequence, answer)) = self.injector.next_answer() {
@@ -451,6 +505,17 @@ impl Model {
             });
             assert_eq!(decode(&line[..line.len() - 1]), Ok((sequence, answer)));
             assert!(state.now_us <= self.now);
+            if state.session != 0 {
+                open.push(state.now_us);
+            }
+            let of = match reply {
+                Reply::Identity(_) => Some(CommandKind::Identify),
+                Reply::Done { command, .. } | Reply::Refused { command, .. } => Some(command),
+                _ => None,
+            };
+            if of.is_some() {
+                assert_eq!(self.unanswered.remove(&sequence), of, "{sequence}");
+            }
             if matches!(reply, Reply::Taken { .. } | Reply::NotTaken { .. }) {
                 assert!(!others, "a word on a report comes after another packet");
                 assert!(!self.silent.contains(&sequence), "a word on {sequence}");
@@ -517,6 +582,11 @@ impl Model {
             let mut signs = self.signs.iter();
             assert!(!signs.any(|&sign| sign < lapse && lapse < sign + LAPSE_US));
         }
+        // And no session outlives its last sign of life.
+        for at in open {
+            let mut signs = self.signs.iter();
+            assert!(signs.any(|&sign| sign <= at && at < sign + LAPSE_US));
+        }
     }
 
     /// The host falls silent: the pull-up goes off by itself.
@@ -531,6 +601,7 @@ impl Model {
             return;
         }
         assert!(!self.pull_up);
+        assert_eq!(self.unanswered, BTreeMap::new());
         // Only a report that waited when the keyboard was disconnected has none.
         for sequence in self.open.keys() {
             assert!(self.silent.contains(sequence) || self.either.contains(sequence));
@@ -557,8 +628,10 @@ fn no_sequence_breaks_the_rules_of_the_injector() {
         }));
         assert!(failed.is_ok(), "sequence {index}");
         seen = model.seen;
+        seen.with_reports += u64::from(!model.sent.is_empty());
     }
-    // The sequences reached every answer.
+    // The sequences reached the reports, and every answer.
+    assert!(seen.with_reports >= WITH_REPORTS, "{}", seen.with_reports);
     assert_eq!(seen.reasons, Reason::ALL.iter().copied().collect());
     assert_eq!(seen.whys, Why::ALL.iter().copied().collect());
     assert_eq!(seen.replies, (0..7).collect());

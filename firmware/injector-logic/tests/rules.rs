@@ -274,14 +274,26 @@ fn only_an_accepted_command_of_the_session_is_a_sign_of_life() {
         bench.now += LAPSE_US - 1;
         bench.command(3, command);
         bench.now = alive + LAPSE_US;
-        assert_eq!(bench.give(Input::Tick), None, "{command:?}");
+        bench.give(Input::Tick);
+        assert_eq!(bench.state().session, SESSION, "{command:?}");
     }
-    // So is `attach`.
+    // One that comes while a report waits is refused.
+    let mut bench = Bench::configured();
+    let alive = bench.now;
+    bench.keys(3, 5_000, A);
+    bench.now += LAPSE_US - 1;
+    assert_eq!(bench.command(4, keys(A)), None);
+    bench.now = alive + LAPSE_US;
+    assert_eq!(bench.give(Input::Tick), None);
+    assert_eq!(bench.state().session, 0);
+    // So are they before the keyboard is connected, and so is `attach`.
     let mut bench = Bench::new();
     bench.now = OFF_US;
     assert_eq!(bench.command(1, OPEN), None);
     bench.now += LAPSE_US - 1;
-    assert_eq!(bench.command(2, ATTACH), Some(Output::Connect));
+    assert_eq!(bench.command(2, BEAT), None);
+    bench.now += LAPSE_US - 1;
+    assert_eq!(bench.command(3, ATTACH), Some(Output::Connect));
     assert_eq!(bench.give(Input::PullUp(true)), None);
     bench.now += LAPSE_US - 1;
     assert_eq!(bench.give(Input::Tick), None);
@@ -355,6 +367,22 @@ fn a_report_that_is_not_taken_in_time_is_said_to_be_so() {
 }
 
 #[test]
+fn the_board_gets_the_time_that_the_host_gives() {
+    for within_ms in [0, 1, u16::MAX] {
+        let mut bench = Bench::configured();
+        let ticket = bench.keys(3, within_ms, A);
+        let limit = bench.now + u64::from(within_ms) * MS;
+        while bench.now < limit {
+            assert_eq!(bench.command(4, BEAT), None, "{within_ms}");
+            bench.replies();
+            bench.now += MS;
+        }
+        let output = bench.give(Input::Tick);
+        assert_eq!(output, Some(Output::TakeBack { ticket }), "{within_ms}");
+    }
+}
+
+#[test]
 fn a_report_that_was_taken_at_the_last_look_is_taken() {
     let mut bench = Bench::configured();
     let ticket = bench.keys(3, 100, A);
@@ -412,11 +440,6 @@ fn a_disturbance_leaves_open_whether_the_report_was_taken() {
             Input::Bus(BusEvent::Deconfigured),
             Why::Reconfigured,
             Usb::Reset,
-        ),
-        (
-            Input::Report(1, Outcome::Lost),
-            Why::Reconfigured,
-            Usb::Configured,
         ),
     ] {
         let mut bench = Bench::configured();
@@ -497,16 +520,18 @@ fn a_report_without_its_acknowledgment_leaves_the_next_one_open_too() {
 fn a_release_that_may_be_a_repetition_is_not_confirmed() {
     // The board counts from the start again only after these.
     for (between, release) in [
-        (None, Release::NotConfirmed),
-        (Some(Input::Bus(BusEvent::Configured)), Release::Confirmed),
-        (Some(Input::Report(2, Outcome::Lost)), Release::Confirmed),
+        (&[][..], Release::NotConfirmed),
+        (&[BusEvent::Configured], Release::Confirmed),
+        (
+            &[BusEvent::Deconfigured, BusEvent::Configured],
+            Release::Confirmed,
+        ),
     ] {
         let mut bench = Bench::configured();
         assert_eq!(bench.keys(3, 100, A), 1);
         assert_eq!(bench.give(Input::Report(1, Outcome::Unacknowledged)), None);
-        if let Some(input) = between {
-            assert_eq!(bench.keys(4, 100, A), 2);
-            assert_eq!(bench.give(input), None);
+        for &event in between {
+            assert_eq!(bench.give(Input::Bus(event)), None);
         }
         bench.replies();
         let ticket = release_of(bench.command(5, Command::Detach));
@@ -647,7 +672,8 @@ fn a_report_without_keys_that_waits_is_waited_for_as_well() {
 fn a_report_that_waits_gets_no_word_while_the_keyboard_is_disconnected() {
     for input in [
         Input::Bus(BusEvent::Reset),
-        Input::Report(1, Outcome::Lost),
+        Input::Bus(BusEvent::Configured),
+        Input::Bus(BusEvent::Deconfigured),
         Input::Fault(Faults::CONTROLLER),
         Input::PullUp(false),
     ] {
@@ -679,7 +705,6 @@ fn a_disturbed_release_is_not_confirmed() {
         Input::Bus(BusEvent::Reset),
         Input::Bus(BusEvent::Configured),
         Input::Bus(BusEvent::Deconfigured),
-        Input::Report(2, Outcome::Lost),
         Input::Fault(Faults::CONTROLLER),
     ] {
         let mut bench = Bench::configured();
@@ -705,6 +730,36 @@ fn keys_that_cannot_be_released_are_not_said_to_be() {
     assert_eq!(bench.give(Input::PullUp(false)), None);
     let reply = detached(Cause::Asked, Release::NotConfirmed, bench.now);
     assert_eq!(bench.replies(), [(4, reply)]);
+}
+
+#[test]
+fn a_halt_stops_the_reports_until_it_ends() {
+    // It comes as the loss of the configuration, and its end as a new one.
+    for ended in [false, true] {
+        let mut bench = Bench::configured();
+        let pressed = bench.keys(3, 100, A);
+        bench.taken(pressed);
+        assert_eq!(bench.give(Input::Bus(BusEvent::Deconfigured)), None);
+        bench.replies();
+        assert_eq!(bench.command(4, keys(KeyReport::NONE)), None);
+        let not_configured = refused(CommandKind::Keys, Reason::NotConfigured);
+        assert_eq!(bench.replies(), [(4, not_configured)]);
+        if ended {
+            assert_eq!(bench.give(Input::Bus(BusEvent::Configured)), None);
+        }
+        let output = bench.command(5, Command::Detach);
+        let release = if ended {
+            let release = release_of(output);
+            assert_eq!(bench.taken(release), Some(Output::Disconnect));
+            Release::Confirmed
+        } else {
+            assert_eq!(output, Some(Output::Disconnect));
+            Release::NotConfirmed
+        };
+        assert_eq!(bench.give(Input::PullUp(false)), None);
+        let reply = detached(Cause::Asked, release, bench.now);
+        assert_eq!(bench.replies(), [(5, reply)]);
+    }
 }
 
 #[test]
@@ -746,6 +801,14 @@ fn of_two_detaches_the_last_one_is_answered_and_the_first_one_sets_the_limit() {
     assert_eq!(bench.give(Input::PullUp(false)), None);
     let reply = detached(Cause::Asked, Release::NotConfirmed, second);
     assert_eq!(bench.replies(), [(5, reply)]);
+    // Also when it comes before the pull-up was read back.
+    let mut bench = Bench::configured();
+    assert_eq!(bench.command(3, Command::Detach), Some(Output::Disconnect));
+    bench.now += MS;
+    assert_eq!(bench.command(4, Command::Detach), None);
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let reply = detached(Cause::Asked, Release::NoneHeld, bench.now);
+    assert_eq!(bench.replies(), [(4, reply)]);
 }
 
 #[test]
@@ -764,12 +827,46 @@ fn a_detach_again_says_what_became_of_the_keys() {
     // The first answer may not have arrived.
     bench.now += OFF_US;
     assert_eq!(detach(&mut bench), not_confirmed(bench.now));
+    assert_eq!(bench.command(4, OPEN), None);
+    assert_eq!(detach(&mut bench), not_confirmed(bench.now));
     // Another connection begins without keys.
     assert_eq!(bench.command(4, OPEN), None);
     assert_eq!(bench.command(5, ATTACH), Some(Output::Connect));
     assert_eq!(bench.give(Input::PullUp(true)), None);
     let none_held = detached(Cause::Asked, Release::NoneHeld, bench.now);
     assert_eq!(detach(&mut bench), none_held);
+}
+
+#[test]
+fn a_fault_says_what_became_of_the_keys_before_it() {
+    // The keys of the connection before, whose release was not confirmed.
+    let lost = || {
+        let mut bench = Bench::configured();
+        let pressed = bench.keys(3, 100, A);
+        bench.taken(pressed);
+        assert_eq!(bench.give(Input::Bus(BusEvent::Reset)), None);
+        assert_eq!(bench.command(4, Command::Detach), Some(Output::Disconnect));
+        assert_eq!(bench.give(Input::PullUp(false)), None);
+        bench.replies();
+        bench.now += OFF_US;
+        bench
+    };
+    let mut bench = lost();
+    assert_eq!(bench.give(Input::PullUp(true)), Some(Output::Disconnect));
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let reply = detached(Cause::Fault, Release::NotConfirmed, bench.now);
+    assert_eq!(bench.replies(), [(0, reply)]);
+    // Another connection begins without keys.
+    let mut bench = lost();
+    assert_eq!(bench.command(5, OPEN), None);
+    assert_eq!(bench.command(6, ATTACH), Some(Output::Connect));
+    assert_eq!(bench.give(Input::PullUp(true)), None);
+    bench.replies();
+    let fault = Input::Fault(Faults::CONTROLLER);
+    assert_eq!(bench.give(fault), Some(Output::Disconnect));
+    assert_eq!(bench.give(Input::PullUp(false)), None);
+    let reply = detached(Cause::Fault, Release::NoneHeld, bench.now);
+    assert_eq!(bench.replies(), [(0, reply)]);
 }
 
 #[test]
@@ -783,6 +880,7 @@ fn a_pull_up_that_is_on_after_the_start_is_not_said_to_be_off() {
         let (_, started) = injector.next_answer().unwrap();
         assert_eq!(started.reply, Reply::Started);
         assert!(started.state.pull_up);
+        assert_eq!(started.state.faults, Faults::PULL_UP);
         // It goes off before anything else.
         let open = Input::Command(1, OPEN);
         assert_eq!(injector.handle(0, open), Some(Output::Disconnect));
@@ -809,16 +907,24 @@ fn a_pull_up_that_stays_on_restarts_the_chip() {
     assert_eq!(bench.command(4, Command::Detach), Some(Output::Restart));
     // It does not say that the keyboard is disconnected.
     assert_eq!(bench.replies(), []);
+    // Nothing else leads away from it.
+    for (sequence, command) in [(5, OPEN), (6, ATTACH), (7, keys(A)), (8, BEAT)] {
+        assert_eq!(bench.command(sequence, command), Some(Output::Restart));
+        let releasing = refused(command.kind(), Reason::Releasing);
+        assert_eq!(bench.replies(), [(sequence, releasing)]);
+    }
 }
 
 #[test]
 fn a_reading_from_before_the_lapse_is_no_answer_to_it() {
-    let mut bench = Bench::configured();
-    bench.now += LAPSE_US;
-    assert_eq!(bench.give(Input::PullUp(true)), Some(Output::Disconnect));
-    assert_eq!(bench.replies(), []);
-    assert_eq!(bench.give(Input::PullUp(false)), None);
-    assert_eq!(bench.replies().len(), 1);
+    for on in [true, false] {
+        let mut bench = Bench::configured();
+        bench.now += LAPSE_US;
+        assert_eq!(bench.give(Input::PullUp(on)), Some(Output::Disconnect));
+        assert_eq!(bench.replies(), []);
+        assert_eq!(bench.give(Input::PullUp(false)), None);
+        assert_eq!(bench.replies().len(), 1);
+    }
 }
 
 // Faults.
@@ -858,6 +964,14 @@ fn a_pull_up_that_changes_by_itself_is_a_fault() {
         [(0, detached(Cause::Fault, Release::NoneHeld, 0))]
     );
     assert_eq!(bench.state().faults, Faults::PULL_UP);
+    // Also in a session, and its host may go on with the beat.
+    let mut bench = Bench::new();
+    assert_eq!(bench.command(1, OPEN), None);
+    assert_eq!(bench.give(Input::PullUp(true)), Some(Output::Disconnect));
+    // Also together with another fault.
+    let both = Faults::PULL_UP.with(Faults::CONTROLLER);
+    let mut bench = Bench::new();
+    assert_eq!(bench.give(Input::Fault(both)), Some(Output::Disconnect));
     // Off while the keyboard is connected.
     let mut bench = Bench::configured();
     assert_eq!(bench.give(Input::PullUp(false)), Some(Output::Disconnect));

@@ -2,6 +2,8 @@
 //! that both share (`docs/bench/formats.md`, capability names). No document
 //! declares either: they follow from the documents that a run uses.
 
+use serde::{Deserialize, Serialize};
+
 use crate::board::{Board, BootMethod, DeliveryMethod, Level};
 use crate::document::named_enum;
 use crate::instance::{CaptureParameters, Instance, Parameters, SetBy};
@@ -14,7 +16,8 @@ pub const VERSION: u32 = 1;
 
 named_enum! {
     /// Something that a bench can do, in the order of the list.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
     pub enum Capability {
         /// Switches the supply and confirms it with readings.
         PowerCycle = "power_cycle",

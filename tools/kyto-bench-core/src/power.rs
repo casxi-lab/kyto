@@ -1,13 +1,15 @@
-//! The rules of the board's supply (`docs/bench/formats.md`, checks of a
-//! cold boot): when readings confirm a power command, and whether a cold
-//! boot keeps the order of its events and the off interval of the board
-//! description. A run decides with [`Confirming`] when a command is
-//! confirmed, and a run and a reader of its receipt check the recorded
-//! events with the same functions.
+//! The rules of the board's supply and of what else a cold boot needs of its
+//! bench (`docs/bench/formats.md`, checks of a cold boot and new checks):
+//! when readings confirm a power command, whether a cold boot keeps the order
+//! of its events and the off interval of the board description, and whether
+//! the signals were set and the injector stayed connected. A run decides
+//! with [`Confirming`] when a command is confirmed, and a run and a reader of
+//! its receipt check the recorded events with the same functions.
 
-use crate::board::{Board, Step};
-use crate::instance::{Confirmation, Quantity};
-use crate::receipt::{Check, Command, Event, EventKind, Outcome};
+use crate::board::{Board, Level, Step};
+use crate::instance::{Confirmation, Parameters, Quantity, SetBy};
+use crate::plan::Entry;
+use crate::receipt::{Check, Command, Event, EventKind, Outcome, UsbLoad};
 
 /// The confirmation of one power command by the readings that follow it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,19 +109,186 @@ pub fn start_check(confirmation: &Confirmation, events: &[Event]) -> Check {
     fault("power.off_unconfirmed", "start", failure)
 }
 
+/// How much less than the clock of the bench that of the injector may go on
+/// between two of its answers, in nanoseconds, before it must have started
+/// again.
+const FELL_BEHIND_NS: u64 = 1_000_000_000;
+
+/// What a cold boot needs of its bench beyond the supply and the console.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// An open capture device.
+    pub capture: bool,
+    /// The level of each signal that the tool sets, before the power on.
+    pub signals: Vec<(String, Option<Level>)>,
+    /// The level of each of them that is released after a boot over USB.
+    pub released: Vec<(String, Level)>,
+}
+
+impl Needs {
+    /// What a cold boot of `entry` needs of a bench with `parameters`.
+    pub fn of(board: &Board, entry: &Entry, parameters: &Parameters) -> Self {
+        let set = parameters.board_state.iter();
+        let set = set.filter(|state| state.set_by == SetBy::Tool);
+        let signals: Vec<_> = set
+            .map(|state| (state.signal.clone(), entry.level(board, &state.signal)))
+            .collect();
+        let method = board.boot_method(&entry.boot_method);
+        let release = method.map_or(&[][..], |method| &method.release);
+        let released = signals.iter().filter_map(|(signal, level)| {
+            let other = match (*level)? {
+                Level::Low => Level::High,
+                Level::High => Level::Low,
+            };
+            release.contains(signal).then(|| (signal.clone(), other))
+        });
+        Self {
+            capture: entry
+                .steps()
+                .iter()
+                .any(|step| step.expect_region().is_some()),
+            released: released.collect(),
+            signals,
+        }
+    }
+}
+
+/// The last level that `events` set `signal` to.
+fn last_level(events: &[Event], signal: &str) -> Option<Level> {
+    let mut events = events.iter().rev();
+    events.find_map(|event| match &event.event {
+        EventKind::SetSignal { signal: set, level } if set == signal => Some(*level),
+        _ => None,
+    })
+}
+
+/// The checks `signal.not_set` of the signals that `needs` names.
+fn signal_checks<'a>(needs: &'a Needs, events: &'a [Event]) -> impl Iterator<Item = Check> + 'a {
+    let on = events
+        .iter()
+        .position(|event| command(event) == Some(Command::On));
+    let complete = EventKind::UsbLoad {
+        result: UsbLoad::Complete,
+    };
+    let loaded = events.iter().position(|event| event.event == complete);
+    needs.signals.iter().map(move |(signal, level)| {
+        let set = last_level(&events[..on.unwrap_or(events.len())], signal);
+        let mut released = needs.released.iter().filter(|(name, _)| name == signal);
+        let released = released.all(|(signal, level)| {
+            let release = EventKind::SetSignal {
+                signal: signal.clone(),
+                level: *level,
+            };
+            loaded.is_none_or(|loaded| events[loaded..].iter().any(|e| e.event == release))
+        });
+        let failure = match set {
+            None => Some("it was not set before the power on"),
+            Some(set) if Some(set) != *level => Some("it was set to its other level"),
+            Some(_) if !released => Some("it was not released after the payload was handed over"),
+            Some(_) => None,
+        };
+        fault("signal.not_set", signal, failure.map(Into::into))
+    })
+}
+
+/// What the injector said when it was told to connect or to disconnect.
+#[derive(Clone, Copy)]
+struct Link {
+    at_ns: u64,
+    confirmed: bool,
+    starts: Option<u64>,
+    injector_ns: Option<u64>,
+}
+
+/// The failure of an `attach` or a `detach` that the injector did not
+/// confirm, or that is missing.
+fn unlinked(link: Option<Link>) -> Option<String> {
+    let confirmed = link.is_some_and(|link| link.confirmed);
+    (!confirmed).then(|| "the injector did not say in time that it did".into())
+}
+
+/// The checks `input.link` of a cold boot whose events are `events`: on
+/// `attach` for one with steps that press keys, `injects`, and on `detach`.
+pub fn input_checks(events: &[Event], injects: bool) -> Vec<Check> {
+    let (mut attach, mut detach) = (None, None);
+    for event in events {
+        match event.event {
+            EventKind::Attach {
+                confirmed,
+                starts,
+                injector_ns,
+            } => {
+                let at_ns = event.at_ns;
+                attach = Some(Link {
+                    at_ns,
+                    confirmed,
+                    starts,
+                    injector_ns,
+                });
+            }
+            EventKind::Detach {
+                confirmed,
+                starts,
+                injector_ns,
+            } => {
+                let at_ns = event.at_ns;
+                detach = Some(Link {
+                    at_ns,
+                    confirmed,
+                    starts,
+                    injector_ns,
+                });
+            }
+            _ => {}
+        }
+    }
+    let mut checks = Vec::new();
+    if injects {
+        checks.push(fault("input.link", "attach", unlinked(attach)));
+    }
+    let restarted = attach.zip(detach).is_some_and(|(attach, detach)| {
+        let went = detach.at_ns.saturating_sub(attach.at_ns);
+        let clocks = attach.injector_ns.zip(detach.injector_ns);
+        let behind = clocks.is_some_and(|(from, to)| {
+            to < from || from.saturating_add(went) > to.saturating_add(FELL_BEHIND_NS)
+        });
+        let mut starts = attach.starts.zip(detach.starts).into_iter();
+        starts.any(|(from, to)| from != to) || behind
+    });
+    let restarted = restarted.then(|| "the injector started again since it connected".into());
+    checks.push(fault(
+        "input.link",
+        "detach",
+        unlinked(detach).or(restarted),
+    ));
+    checks
+}
+
+/// The check `input.link` on `detach` of the events before the first entry,
+/// on a bench with an injector: that it disconnected its keyboard before the
+/// first power command.
+pub fn start_detach(events: &[Event]) -> Option<Check> {
+    let first = events.iter().position(|event| command(event).is_some())?;
+    let checks = input_checks(&events[..first], false);
+    checks.into_iter().next()
+}
+
 /// The checks of the supply, the console and the devices in a cold boot
 /// whose events are `events` and whose console output came in the chunks
 /// of `index`, each `[offset, at_ns]`, the supply having been confirmed off
 /// before it at `off_at`, each a fault when it does not pass, in this
-/// order: `console.not_ready`, `power.on_unconfirmed`, `power.off_interval`
-/// when the supply was switched on, `power.off_unconfirmed`, `power.order`,
-/// `console.before_power_on` and [`device_errors`].
+/// order: `console.not_ready`, `capture.not_ready` when `needs` a capture
+/// device, `power.on_unconfirmed`, `power.off_interval` when the supply was
+/// switched on, `signal.not_set` for each signal of `needs`,
+/// `power.off_unconfirmed`, `power.order`, `console.before_power_on` and
+/// [`device_errors`].
 pub fn cold_boot_checks(
     board: &Board,
     confirmation: &Confirmation,
     events: &[Event],
     index: &[[u64; 2]],
     off_at: Option<u64>,
+    needs: &Needs,
 ) -> Vec<Check> {
     let ready = events
         .iter()
@@ -129,6 +298,12 @@ pub fn cold_boot_checks(
         .position(|event| command(event) == Some(Command::On));
     let not_ready = ready.is_none().then(|| "the console was not ready".into());
     let mut checks = vec![fault("console.not_ready", "console", not_ready)];
+    if needs.capture {
+        let mut open = events.iter();
+        let open = open.any(|event| matches!(event.event, EventKind::CaptureReady {}));
+        let not_ready = (!open).then(|| "the capture device was not ready".into());
+        checks.push(fault("capture.not_ready", "capture", not_ready));
+    }
     let on_missing = match on {
         None => Some("the supply was not switched on".into()),
         Some(on) => {
@@ -146,6 +321,9 @@ pub fn cold_boot_checks(
             .skip_while(|step| **step != Step::WaitOffInterval);
         let started = after.skip(1).filter_map(|step| match step {
             Step::OpenConsole => ready,
+            Step::SetSignals => events[..on]
+                .iter()
+                .position(|event| matches!(event.event, EventKind::SetSignal { .. })),
             Step::PowerOn => Some(on),
             _ => None,
         });
@@ -156,10 +334,12 @@ pub fn cold_boot_checks(
         let failure = early.then(|| format!("a step began within {interval} ms of the off"));
         checks.push(fault("power.off_interval", "on", failure));
     }
+    checks.extend(signal_checks(needs, events));
     let off_missing = off_confirmed_at(confirmation, events).is_none();
     let failure = off_missing.then(|| unconfirmed("off", confirmation.off_timeout_ms));
     checks.push(fault("power.off_unconfirmed", "off", failure));
-    let disorder = disorder(events).map(|index| format!("event {index} is out of order"));
+    let disorder = disorder(events, &needs.released);
+    let disorder = disorder.map(|index| format!("event {index} is out of order"));
     checks.push(fault("power.order", "events", disorder));
     // Output while the supply was off contradicts the off confirmation.
     let on_at = on.map(|on| events[on].at_ns);
@@ -184,22 +364,48 @@ pub fn device_errors(events: &[Event]) -> impl Iterator<Item = Check> + '_ {
 /// The first event of a cold boot that is out of order: its time or the
 /// bytes received before it are less than those of the event before, or it
 /// comes before an event of an earlier phase. The phases are, in order: the
-/// console ready; the power on; the readings after it; the sends; the end;
-/// the power off and the readings after it; the console closed.
-fn disorder(events: &[Event]) -> Option<usize> {
-    let (mut phase, mut last, mut state) = (0, (0, 0), None);
+/// signals set, the capture ready and the console ready; the power on; the
+/// readings after it; the injector connected; the payload handed over USB; the
+/// signals of `released` set to their levels; the sends and what the other
+/// steps do; the end; the injector disconnected; the power off and the
+/// readings after it; the console closed. No other signal is set after the
+/// power on. The other events can come in any phase.
+fn disorder(events: &[Event], released: &[(String, Level)]) -> Option<usize> {
+    let (mut phase, mut last, mut state, mut loaded) = (0, (0, 0), None, false);
     events.iter().position(|event| {
+        let misplaced = match &event.event {
+            EventKind::SetSignal { signal, level } => {
+                let mut released = released.iter();
+                let due = loaded && released.any(|(name, other)| (name, other) == (signal, level));
+                state.is_some() && !due
+            }
+            _ => false,
+        };
+        let complete = UsbLoad::Complete;
+        loaded |= event.event == EventKind::UsbLoad { result: complete };
         let next = match (&event.event, command(event).or(state)) {
-            (EventKind::ConsoleReady {}, _) => 0,
+            (EventKind::ConsoleReady {} | EventKind::CaptureReady {}, _)
+            | (EventKind::SetSignal { .. }, None) => 0,
             (EventKind::Power { .. } | EventKind::Reading { .. }, Some(Command::On)) => 1,
-            (EventKind::Send { .. }, _) => 2,
-            (EventKind::End { .. }, _) => 3,
-            (EventKind::Power { .. } | EventKind::Reading { .. }, _) => 4,
-            (EventKind::ConsoleClosed {}, _) => 5,
+            (EventKind::Attach { .. }, _) => 2,
+            (EventKind::UsbLoad { .. }, _) => 3,
+            (EventKind::SetSignal { .. }, _) => 4,
+            (
+                EventKind::Send { .. }
+                | EventKind::Inject { .. }
+                | EventKind::AwaitRegion { .. }
+                | EventKind::LogRequest { .. },
+                _,
+            ) => 5,
+            (EventKind::End { .. }, _) => 6,
+            (EventKind::Detach { .. }, _) => 7,
+            (EventKind::Power { .. } | EventKind::Reading { .. }, _) => 8,
+            (EventKind::ConsoleClosed {}, _) => 9,
             _ => phase,
         };
         state = command(event).or(state);
-        let out = next < phase || event.at_ns < last.0 || event.received < last.1;
+        let back = event.at_ns < last.0 || event.received < last.1;
+        let out = misplaced || next < phase || back;
         (phase, last) = (next, (event.at_ns, event.received));
         out
     })
@@ -268,7 +474,14 @@ mod tests {
 
     fn checks(events: &[Event], off_at: Option<u64>) -> Vec<Check> {
         let board = Board::parse(RASPBERRY_PI_5).unwrap();
-        cold_boot_checks(&board, &confirmation(1), events, &[], off_at)
+        cold_boot_checks(
+            &board,
+            &confirmation(1),
+            events,
+            &[],
+            off_at,
+            &Needs::default(),
+        )
     }
 
     /// The result of `rule` on `subject` among `checks`.
@@ -378,7 +591,14 @@ mod tests {
         let on = events.iter().find(|e| command(e) == Some(Command::On));
         let on = on.unwrap().at_ns;
         let rule = |events: &[Event], index: &[[u64; 2]]| {
-            let found = cold_boot_checks(&board, &confirmation(1), events, index, Some(100 * MS));
+            let found = cold_boot_checks(
+                &board,
+                &confirmation(1),
+                events,
+                index,
+                Some(100 * MS),
+                &Needs::default(),
+            );
             result(&found, "console.before_power_on", "console")
         };
         assert_eq!(rule(&events, &[[0, on], [5, on + MS]]), Outcome::Pass);
@@ -458,7 +678,14 @@ mod tests {
         let board = Board::parse(&text).unwrap();
         let mut events = worked();
         events[0].at_ns = 0;
-        let found = cold_boot_checks(&board, &confirmation(1), &events, &[], Some(100 * MS));
+        let found = cold_boot_checks(
+            &board,
+            &confirmation(1),
+            &events,
+            &[],
+            Some(100 * MS),
+            &Needs::default(),
+        );
         assert_eq!(result(&found, "power.off_interval", "on"), Outcome::Pass);
         // With the console opened right after a wait that comes first, it
         // counts as well.
@@ -467,7 +694,14 @@ mod tests {
             "order = [\"wait_off_interval\", \"open_console\", \"publish\", \"power_on\"]",
         );
         let board = Board::parse(&text).unwrap();
-        let found = cold_boot_checks(&board, &confirmation(1), &events, &[], Some(100 * MS));
+        let found = cold_boot_checks(
+            &board,
+            &confirmation(1),
+            &events,
+            &[],
+            Some(100 * MS),
+            &Needs::default(),
+        );
         assert_eq!(result(&found, "power.off_interval", "on"), Outcome::Fault);
         assert_eq!(
             result(&checks(&events, Some(100 * MS)), "power.off_interval", "on"),

@@ -80,7 +80,11 @@ fn runs(text: &str, test: &str) -> bool {
     let Some((before, _)) = text.split_once(&format!("\n#[test]\nfn {test}() {{\n")) else {
         return false;
     };
-    let above = before.trim_end().lines().last().unwrap_or("");
+    // A comment can stand between the attribute and the test.
+    let mut above = before.lines().rev().map(str::trim);
+    let above = above
+        .find(|line| !line.is_empty() && !line.starts_with("//"))
+        .unwrap_or("");
     let is_attribute = above.starts_with('#') || above.ends_with(']');
     !is_attribute && !text.contains("/*") && !text.contains("#![cfg")
 }
@@ -269,6 +273,8 @@ fn a_test_that_does_not_run_is_none() {
     for text in [
         format!("#[ignore]{test}"),
         format!("#[ignore]\n{test}"),
+        format!("#[ignore]\n// Too slow.{test}"),
+        format!("#[cfg(any())]\n\n/// Twice.{test}"),
         format!("#[cfg(any())]{test}"),
         format!("#[cfg(\n    any()\n)]{test}"),
         format!("/*{test}*/\n"),

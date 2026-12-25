@@ -1,9 +1,10 @@
 # The bench tool is a workspace of its own, apart from the repository tasks
-# in `xtask/`, with its own `Cargo.lock`. The self-test's image writer is a
-# member but not a default one, so that `cargo run` from here runs
-# `kyto-bench`; the checks build and test every member.
+# in `xtask/`, with its own `Cargo.lock`. The self-test's image writer and the
+# checks of the reference environment are members but not default ones, so that
+# `cargo run` from here runs `kyto-bench`; the checks build and test every
+# member.
 [workspace]
-members = ["kyto-bench-core", "kyto-bench-os", "kyto-bench", "self-test"]
+members = ["kyto-bench-core", "kyto-bench-os", "kyto-bench", "reference-environment", "self-test"]
 default-members = ["kyto-bench-core", "kyto-bench-os", "kyto-bench"]
 resolver = "3"
 

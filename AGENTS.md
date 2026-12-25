@@ -76,6 +76,12 @@
   configuration, such as addresses, relay channels, local paths or
   credentials; commit templates and examples only. Bench hardware design files
   go under `bench/`.
+- `tools/reference-environment/` holds the image, packages, settings and scripts
+  that measurements of the development boards run on. Its scripts must not
+  contain a command that writes an eMMC, an EEPROM or one-time programmable
+  memory. A change of a file that goes on a disk gives the environment a new
+  version. Write placeholders for user names, passwords, keys, networks and
+  addresses.
 - The rules that decide a verdict, check an image digest and power a board
   off after a failure need written requirements and a contract, contract
   tests with negative cases, and fuzz tests on untrusted input such as console

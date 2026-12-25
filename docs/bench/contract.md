@@ -43,11 +43,12 @@ functions on a receipt.
 | `payload::check_entry`, with `payload::check_variants` | `kyto-bench-core` | `run::check_sources`; `rejudge::rejudge` | `PROV-R01`, `PROV-R04`, `PROV-R05`, `PROV-R06` |
 | `payload::check_staged` | `kyto-bench-core` | `run::prepare_entry`; `rejudge::rejudge` | `PROV-R02`, `PROV-R04` |
 | `payload::check_served` | `kyto-bench-core` | `run::publish_entry`; `verdict::entry_checks`; `commands::publish` | `PROV-R03` |
-| `verdict::judge` | `kyto-bench-core` | `assemble::cold_boot`; `rejudge::rejudge` | `VERD-R05` to `VERD-R11`, `POWER-R03` |
+| `verdict::judge` | `kyto-bench-core` | `assemble::cold_boot`; `rejudge::rejudge` | `VERD-R05` to `VERD-R11`, `VERD-R13`, `VERD-R14`, `POWER-R03` |
+| `display::Shown::region_failure`, `display::Shown::latency_failure`, `display::Shown::no_signal` | `kyto-bench-core` | `verdict::judge` | `VERD-R14`, `POWER-R03` |
 | `verdict::entry_checks`, `verdict::close_entry` | `kyto-bench-core` | the flow of `run::run`; `rejudge::rejudge` | `VERD-R02`, `PROV-R03`, `POWER-R03` |
 | `verdict::cold_boot`, `verdict::entry`, `verdict::run` | `kyto-bench-core` | `assemble::cold_boot`, `assemble::finish`; `verdict::close_entry`; `rejudge::rejudge` | `VERD-R01`, `VERD-R02`, `VERD-R03` |
 | `power::Confirming`, `power::confirmed`, `power::off_confirmed_at` | `kyto-bench-core` | `run::readings_confirm`; the flow of `run::run`; `power::cold_boot_checks`; `rejudge::rejudge` | `POWER-R01`, `POWER-R02` |
-| `power::start_check`, `power::cold_boot_checks`, `power::device_errors` | `kyto-bench-core` | `verdict::entry_checks`; `verdict::judge` | `POWER-R02`, `POWER-R03` |
+| `power::start_check`, `power::start_detach`, `power::cold_boot_checks`, `power::input_checks`, `power::device_errors` | `kyto-bench-core` | `verdict::entry_checks`; `verdict::judge` | `POWER-R02`, `POWER-R03` |
 | `evidence::eligibility` | `kyto-bench-core` | `assemble::start`; `rejudge::rejudge` | `PROV-R07` |
 | `receipt::Receipt::parse` | `kyto-bench-core` | readers of a receipt | `VERD-R03`, `VERD-R09`, `VERD-R10`, `PROV-R07` |
 | `rejudge::rejudge` | `kyto-bench-core` | readers of a receipt | `VERD-R04`, `VERD-R12`, `PROV-R04` |
@@ -64,8 +65,8 @@ functions on a receipt.
 Every rule name that the code gives a check, a refusal or a reason, once
 each. **Group** is the requirement that the rule serves, whose prefix names
 its group of rules; **Result** is what the rule gives when it does not pass:
-`fail`, `fault`, `refusal` or `reason`; **Function** is the function that
-names it. Reading a receipt does not check the rule names of checks and
+`fail`, `fault`, `fail or fault` for a rule that tells one from the other,
+`refusal` or `reason`; **Function** is the function that names it. Reading a receipt does not check the rule names of checks and
 refusals, so such a rule can be refined without a new version of the
 receipt format. Reading checks the reasons of evidence against
 `receipt::EVIDENCE_RULES`, so adding, renaming or removing one of those
@@ -84,6 +85,13 @@ changes this table and the formats page in the same change.
 | `marker.before_first_send` | `VERD-R08` | fail | `verdict::Judging::markers` | [checks](formats.md#checks) |
 | `step.declared_none` | `VERD-R09` | fail | `verdict::Judging::steps` | [checks](formats.md#checks) |
 | `step.response` | `VERD-R09` | fail | `verdict::Judging::steps` | [checks](formats.md#checks) |
+| `boot.usb_load` | `VERD-R05` | fail or fault | `verdict::Judging::usb_load` | [new checks](formats.md#new-checks) |
+| `step.taken` | `VERD-R13` | fail or fault | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
+| `step.region` | `VERD-R14` | fail or fault | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
+| `step.latency` | `VERD-R14` | fail or fault | `verdict::Judging::steps` | [new checks](formats.md#new-checks) |
+| `display.no_signal` | `VERD-R14`, `POWER-R03` | fail or fault | `verdict::judge` | [new checks](formats.md#new-checks) |
+| `display.look_limit` | `VERD-R14` | fail | `verdict::Judging::look_limit` | [new checks](formats.md#new-checks) |
+| `system_log.incomplete` | `VERD-R13` | fail | `verdict::Judging::system_log` | [new checks](formats.md#new-checks) |
 | `firmware.version` | `VERD-R07` | fail | `verdict::Judging::firmware` | [checks](formats.md#checks) |
 | `segment.digest` | `VERD-R10` | fail | `verdict::Judging::segments` | [checks](formats.md#checks) |
 | `tftp.server` | `VERD-R11` | fail | `verdict::Judging::transfers` | [checks](formats.md#checks) |
@@ -106,6 +114,9 @@ changes this table and the formats page in the same change.
 | `power.order` | `POWER-R03` | fault | `power::cold_boot_checks` | [checks](formats.md#checks) |
 | `console.before_power_on` | `POWER-R03` | fault | `power::cold_boot_checks` | [checks](formats.md#checks) |
 | `device.error` | `POWER-R03` | fault | `power::device_errors` | [checks](formats.md#checks) |
+| `capture.not_ready` | `POWER-R03` | fault | `power::cold_boot_checks` | [new checks](formats.md#new-checks) |
+| `signal.not_set` | `POWER-R03` | fault | `power::signal_checks` | [new checks](formats.md#new-checks) |
+| `input.link` | `POWER-R03` | fault | `power::input_checks` | [new checks](formats.md#new-checks) |
 
 The rules of [public versions](formats.md#public-versions) name what a
 public version replaces or why it refuses one; they decide no verdict and
@@ -164,6 +175,13 @@ boot is not powered.
 - A cold boot captures at most the `max_capture_bytes` of its entry, at most
   16777216 bytes, in at most 65536 chunks; reaching either limit ends the
   cold boot and fails `console.byte_limit`.
+- What the steps of a cold boot saw on the display is kept in at most 65536
+  looks with at most 16 MiB of pixels, for which every step that looks counts
+  the whole of its region; a look that does not fit ends the cold boot and
+  fails `display.look_limit`. No whole frame is kept but the newest.
+- A receipt of version 2 has each step of a cold boot once, with at most two
+  reports and one request for the record after it, so the limits above bound
+  the work of judging it again too.
 - Every wait of a run ends: the boot timeout and the timeout of each step,
   the timeouts of the confirmations, the time the console may take to be
   ready, and the off interval are each at most one hour, counted on the
@@ -357,6 +375,7 @@ it.
 | [VERD-R05](requirements.md#verd-r05) | `a_boot_that_is_not_from_the_network_fails` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R05](requirements.md#verd-r05) | `a_recorded_boot_without_the_network_marker_fails` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R05](requirements.md#verd-r05) | `a_recorded_fall_back_to_the_sd_card_fails` | `tools/kyto-bench/tests/run.rs` | negative |
+| [VERD-R05](requirements.md#verd-r05) | `a_payload_handed_over_usb_shows_in_its_events_and_its_marker` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `the_end_marker_must_appear_by_the_boot_timeout` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `an_end_marker_without_its_line_feed_ends_no_cold_boot` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `a_cold_boot_ends_at_its_deadline_whatever_the_console_reports` | `tools/kyto-bench/tests/run.rs` | negative |
@@ -378,6 +397,7 @@ it.
 | [VERD-R09](requirements.md#verd-r09) | `a_response_without_its_line_feed_is_no_response` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `fuzz_transcripts` | `tools/kyto-bench/tests/fuzz.rs` | positive |
 | [VERD-R09](requirements.md#verd-r09) | `a_line_that_came_before_a_send_is_no_response` | `tools/kyto-bench/tests/run.rs` | negative |
+| [VERD-R09](requirements.md#verd-r09) | `a_send_before_its_step_was_armed_is_no_send` | `tools/kyto-bench-core/src/rejudge.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `a_send_inside_a_chunk_is_refused` | `tools/kyto-bench-core/src/receipt.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `fuzz_receipts` | `tools/kyto-bench/tests/fuzz.rs` | negative |
 | [VERD-R10](requirements.md#verd-r10) | `receipt_round_trips` | `tools/kyto-bench-core/src/receipt.rs` | positive |
@@ -399,6 +419,22 @@ it.
 | [VERD-R12](requirements.md#verd-r12) | `a_judgement_that_the_record_does_not_give_is_found` | `tools/kyto-bench-core/src/rejudge.rs` | negative |
 | [VERD-R12](requirements.md#verd-r12) | `fuzz_transcripts` | `tools/kyto-bench/tests/fuzz.rs` | positive |
 | [VERD-R12](requirements.md#verd-r12) | `fuzz_receipts` | `tools/kyto-bench/tests/fuzz.rs` | negative |
+| [VERD-R12](requirements.md#verd-r12) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
+| [VERD-R13](requirements.md#verd-r13) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
+| [VERD-R13](requirements.md#verd-r13) | `a_report_that_was_not_taken_is_told_from_an_injector_that_failed` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `a_step_that_started_before_it_could_does_not_pass` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `the_record_of_the_system_under_test_is_whole_and_covers_every_key` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
+| [VERD-R14](requirements.md#verd-r14) | `a_region_shows_what_its_key_did_and_in_time` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `frames_that_the_capture_device_lost_are_no_failure_of_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_display_without_a_signal_is_a_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_bench_that_does_not_know_its_latency_judges_the_time_of_the_match` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_step_that_started_before_it_could_does_not_pass` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_key_that_was_taken_too_late_gives_no_latency` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_frame_that_is_read_late_counts_by_when_it_arrived` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
+| [VERD-R14](requirements.md#verd-r14) | `a_look_that_a_step_never_took_does_not_pass_it` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_look_that_may_not_fit_ends_the_cold_boot` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `source_and_staged_digests_must_equal_the_plan` | `tools/kyto-bench-core/src/payload.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_source_file_of_another_digest_refuses_the_run_before_the_bench_opens` | `tools/kyto-bench/tests/run.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_refusal_is_rederived_from_the_recorded_digests_in_order` | `tools/kyto-bench-core/src/rejudge.rs` | negative |
@@ -458,6 +494,9 @@ it.
 | [POWER-R03](requirements.md#power-r03) | `rejudging_a_written_receipt_gives_the_recorded_verdicts` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `an_unconfirmed_power_on_ends_at_its_timeout_and_is_switched_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `an_unconfirmed_power_off_after_a_cold_boot_is_a_bench_fault` | `tools/kyto-bench/tests/run.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `the_bench_must_be_ready_and_stay_connected` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_display_without_a_signal_is_a_fault_of_the_bench` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_signal_that_an_earlier_cold_boot_had_is_missing_by_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `a_fault_that_leaves_the_supply_unconfirmed_switches_it_off_again` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `residual_voltage_above_the_off_threshold_is_not_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `say_to_writes_one_line_after_the_tool_name` | `tools/kyto-bench/src/env.rs` | positive |

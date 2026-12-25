@@ -107,8 +107,10 @@ comes from the bench clock, and running an external program; only the build
 script of `kyto-bench`, which asks Git for the commit and whether the working
 tree is clean, the tests that run the `kyto-bench` binary, the tests of
 `kyto-bench-os` that catch signals in a child process of their own test
-binary, and a test of the TFTP directory that runs its own test binary
-again through `sh` under the umask `077`, run one. `kyto-bench-os` is the
+binary, a test of the TFTP directory that runs its own test binary again
+through `sh` under the umask `077`, and the tests of the reference environment
+that have `bash` read or run its scripts and that run its check program, run
+one. `kyto-bench-os` is the
 one member that may use unsafe code, read the system clock and call the C
 library through `libc`: every other member forbids unsafe code, and within
 `kyto-bench-os` the bans are lifted only by `allow` attributes on the
@@ -502,9 +504,12 @@ supply; battery capacity and runtime are fixed only after the consumption at
 idle, under computation load, with the display and peripherals, and during
 shutdown and wake has been measured. Consumption and temperatures measured on
 the whole Raspberry Pi 5 do not stand for the Raspberry Pi Compute Module 5.
-Raw files of measurements taken by hand, not by the bench tool, and photos
-are kept outside this repository: each record names them by file name and
-SHA-256, and the repository holds the summary tables.
+A measurement that needs a running Linux on a development board uses the
+[reference environment](tools/reference-environment/README.md) and names its
+version; its results do not stand for krepi's. Raw files of measurements taken
+by hand, not by the bench tool, and photos are kept outside this repository:
+each record names them by file name and SHA-256, and the repository holds the
+summary tables.
 
 ## Mockups, prints and fit tests
 
@@ -715,10 +720,12 @@ change that adds it.
   of a run and the three commands, which reaches the meter's USB bridge
   through the `hidapi` crate, whose bundled C library its build compiles on
   macOS; and `kyto-self-test`, in `tools/self-test/`, which writes the
-  kernel of the bench self-test from its instruction words. External
-  dependencies come only from crates.io and are pinned to exact versions. The
-  tests of `kyto-bench` also use `firmware/link`, the packets of the key
-  injector, from the workspace of the firmware.
+  kernel of the bench self-test from its instruction words. The same workspace
+  holds `kyto-reference-environment`, in `tools/reference-environment/`, which
+  is not part of the tool: it checks the disks of the reference environment.
+  External dependencies come only from crates.io and are pinned to exact
+  versions. The tests of `kyto-bench` also use `firmware/link`, the packets of
+  the key injector, from the workspace of the firmware.
   The tool does not depend on any one bench or on the system under test:
   what it knows of a board is in the board's
   [description](docs/bench/formats.md#board-descriptions), and what

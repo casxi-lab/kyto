@@ -30,7 +30,7 @@ pub struct Inputs {
 }
 
 /// The reason given for a document of version 2, which the tool reads but
-/// cannot run yet: its receipts are of version 1, which hold none.
+/// cannot run yet: no run drives the devices that version 2 adds.
 const NOT_RUN_YET: &str = "this build runs documents of version 1 only";
 
 /// The reason given when a run plan holds a value to hide.

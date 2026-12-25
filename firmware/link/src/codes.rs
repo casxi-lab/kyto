@@ -77,10 +77,11 @@ codes! {
         NotAsked = 0,
         /// The board reset the bus in between.
         BusReset = 1,
-        /// The board configured the keyboard again, or halted its endpoint or
-        /// ended a halt.
+        /// The board configured the keyboard again or took the configuration
+        /// away, or halted its endpoint or ended a halt.
         Reconfigured = 2,
-        /// The time was over and the bus did not run.
+        /// The time was over, and the bus did not run at some time since the
+        /// report was given to the USB controller.
         BusStopped = 3,
         /// The injector found a fault in itself.
         ControllerFault = 4,
@@ -121,12 +122,12 @@ codes! {
     Usb {
         /// The pull-up is off.
         Detached = 0,
-        /// An `attach` turned the pull-up on, and the board has not reset the bus
-        /// since.
+        /// An `attach` was accepted, and the board has not reset the bus since.
         Attached = 1,
-        /// The board reset the bus.
+        /// The board reset the bus, took the configuration away or halted the
+        /// endpoint of the keyboard.
         Reset = 2,
-        /// The board configured the keyboard.
+        /// The board configured the keyboard, which can send reports.
         Configured = 3,
     }
 }

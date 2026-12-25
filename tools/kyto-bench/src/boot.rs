@@ -222,7 +222,7 @@ pub struct Boot<'a> {
     release_at: Option<Nanos>,
     /// Until when the step under way waits for its region.
     looks_until: Nanos,
-    /// Whether the loader is to be stopped.
+    /// Whether the loader was asked and is to be stopped.
     loading: bool,
 }
 
@@ -483,8 +483,8 @@ impl<'a> Boot<'a> {
 
     /// Hands `generation` over to a board that waits for it until `boot`,
     /// while it reads the console, and then releases the signals that only
-    /// this way of booting needs. The error is why the cold boot ended; the
-    /// loader is then still to be stopped, by [`Boot::unload`].
+    /// this way of booting needs. The error is why the cold boot ended. The
+    /// loader is stopped by [`Boot::close`], whether or not it is done.
     fn load(
         &mut self,
         bench: &mut Bench,
@@ -540,7 +540,7 @@ impl<'a> Boot<'a> {
                     }
                     self.event(bench, now, EventKind::UsbLoad { result });
                     let released = self.needs.released.clone();
-                    let done = self.set(bench, released) && self.unload(bench);
+                    let done = self.set(bench, released);
                     return if done { Ok(()) } else { failed };
                 }
                 Some(Loading::NoBoard) => waited = waited.or(Some(false)),
@@ -548,16 +548,6 @@ impl<'a> Boot<'a> {
                 None => return failed,
             }
         }
-    }
-
-    /// Stops the loader, unless it was stopped since it was asked last: the
-    /// hand-over of the next cold boot begins again. Whether it did.
-    pub fn unload(&mut self, bench: &mut Bench) -> bool {
-        if !std::mem::take(&mut self.loading) {
-            return true;
-        }
-        let stopped = device(&mut bench.loader, Role::UsbLoader).and_then(|loader| loader.stop());
-        self.passed(stopped).is_some()
     }
 
     /// What `read` makes of how far the steps are.
@@ -610,7 +600,10 @@ impl<'a> Boot<'a> {
             let got = match starts {
                 Some(at) if at <= now && held <= boot => {
                     match self.capture.receive_held(console, held) {
-                        Ok(Got::Deadline) => self.act(bench, &mut turn, now, boot),
+                        // Not when the board can have written more meanwhile.
+                        Ok(Got::Deadline) if clock.now() <= held.saturating_add(SLICE) => {
+                            self.act(bench, &mut turn, now, boot)
+                        }
                         got => got,
                     }
                 }
@@ -822,8 +815,14 @@ impl<'a> Boot<'a> {
         Ok(Got::Bytes)
     }
 
-    /// Closes the console and the capture device, if they are open.
+    /// Stops the loader if it was asked, then closes the console and the capture
+    /// device, if they are open. The supply was switched off before: a loader can
+    /// take seconds to stop.
     pub fn close(&mut self, bench: &mut Bench) {
+        if self.loading {
+            let stopped = device(&mut bench.loader, Role::UsbLoader);
+            self.passed(stopped.and_then(|loader| loader.stop()));
+        }
         self.capture.close(&mut *bench.console);
         let screen = self.beside.screen.as_mut();
         if screen.is_some_and(|screen| std::mem::take(&mut screen.is_open)) {

@@ -124,9 +124,12 @@ pub trait Console {
     /// or fails at `deadline` when the port is not ready by then.
     fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError>;
     /// The next input, or [`Received::Deadline`] when nothing arrives by
-    /// `deadline`. A chunk is stamped no later than `deadline`, and a
-    /// deadline that has passed does not wait: the console gives a chunk
-    /// that it holds already, or the deadline at once.
+    /// `deadline`. A chunk is stamped no later than `deadline`, and a deadline
+    /// that has passed does not wait: the console gives a chunk that it holds
+    /// already, or the deadline at once. Before it takes a step, the run asks
+    /// with a deadline that has just passed, and asks again when that took
+    /// more than 4 ms: a driver that always takes longer keeps every step from
+    /// starting, and a good board fails at the boot timeout.
     fn receive(&mut self, deadline: Nanos) -> Result<Received, DeviceError>;
     /// Hands every byte to the port; returns the time it accepted them.
     fn send(&mut self, bytes: &[u8]) -> Result<Nanos, DeviceError>;
@@ -197,15 +200,20 @@ pub trait UsbLoader {
     /// Begins to hand `generation` over, or goes on with it, until every file
     /// that the board asked for was sent or `until` has come, so that the run
     /// can read the console in between. An `until` that has passed does not
-    /// wait. The run stops the loader after every hand-over. The files are those
-    /// that the device of the role `delivery` staged, in the place that the
-    /// settings of the loader name.
+    /// wait. The run stops the loader after the power off that ends the cold
+    /// boot, whether or not it was done. The files are those that the device
+    /// of the role `delivery` staged, in the place that the settings of the
+    /// loader name. Once it said [`Loading::Complete`], it hands nothing over
+    /// any more until it was stopped: a board that starts again by itself
+    /// would get the payload a second time, which would hide its failure.
     fn load(&mut self, generation: &GenerationName, until: Nanos) -> Result<Loading, DeviceError>;
     /// Stops, complete or not, and also when nothing was handed over since it
-    /// stopped last; the next [`UsbLoader::load`] begins again. A driver that runs
-    /// another process has ended it by the time this returns `Ok`: it asks it to
-    /// end and, when it does not within a second, kills it. It fails, and does not
-    /// go on waiting, when the process has not ended after three seconds.
+    /// stopped last; the next [`UsbLoader::load`] begins again. A driver that
+    /// runs another process has ended it by the time this returns `Ok`: it
+    /// asks it to end and, when it does not within a second, kills it. It
+    /// fails, and does not go on waiting, when the process has not ended after
+    /// three seconds. The supply of the board is off by then: a process that
+    /// ended before by itself, because its board had gone, is no failure.
     fn stop(&mut self) -> Result<(), DeviceError>;
 }
 

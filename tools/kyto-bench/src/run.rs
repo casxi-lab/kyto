@@ -523,8 +523,6 @@ impl Flow<'_> {
         {
             boot.capture.event(EventKind::End { reason });
         }
-        // The cold boot has ended, however long the loader takes to stop.
-        boot.unload(&mut self.bench);
         let received = boot.capture.received();
         let events = &mut boot.capture.events;
         power_off_confirmed(&mut self.bench, parameters, events, received);

@@ -1158,14 +1158,25 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
         });
         loads.collect()
     };
+    // How long after the end the power off was sent.
+    let off = |cold_boot: &ColdBootRecord| {
+        let mut events = cold_boot.events.iter();
+        let ended = events.find(|event| matches!(event.event, EventKind::End { .. }));
+        let off = events.find(|event| matches!(event.event, EventKind::Power { .. }));
+        off.unwrap().at_ns - ended.unwrap().at_ns
+    };
     // No board waits for one until the boot timeout. The cold boot has ended
-    // then, however long the loader takes to stop, with every sample in it.
+    // then, with every sample in it, and the power off does not wait for a
+    // loader that takes long to stop.
+    let nobody = |knobs: &mut Knobs| knobs.loader.no_board = true;
+    let (cold_boot, ..) = boot("nobody-at-once", &pressing(), &instance(), nobody);
+    let soon = off(&cold_boot);
     let nobody = |knobs: &mut Knobs| {
-        knobs.loader.no_board = true;
+        nobody(knobs);
         knobs.loader.stop_takes = ms(2_000);
     };
     let (cold_boot, _, status) = boot("nobody", &pressing(), &instance(), nobody);
-    assert_eq!(lasted(&cold_boot), 1_500 * MS);
+    assert_eq!((lasted(&cold_boot), off(&cold_boot)), (1_500 * MS, soon));
     let running = &cold_boot.measurements[0];
     assert!(running.samples == 15 && running.lost == 0, "{running:?}");
     assert_eq!(
@@ -1257,14 +1268,20 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
     let link = checks.find(|check| check.rule == "input.link").unwrap();
     let untold = "no event says that the injector was told to";
     assert_eq!(link.detail.as_deref(), Some(untold));
-    // It does not stop once the board has all of it.
+    // A board that has all of it does not wait for a loader that takes long to
+    // stop either. One that does not stop at all has failed.
+    let slowly = |knobs: &mut Knobs| knobs.loader.stop_takes = ms(2_000);
+    let (cold_boot, _, status) = boot("slow-stop", &pressing(), &instance(), slowly);
+    assert_eq!((status, off(&cold_boot)), (cli::PASS, soon));
     let stuck = |knobs: &mut Knobs| knobs.loader.stop_fails = true;
     let (cold_boot, _, status) = boot("stuck-loader", &pressing(), &instance(), stuck);
     assert_eq!(
         (status, end(&cold_boot)),
-        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+        (cli::BENCH_FAULT, Some(EndReason::EndCondition))
     );
     assert_eq!(loads(&cold_boot), [UsbLoad::Complete]);
+    let detail = "the simulated loader does not stop";
+    assert_eq!(broken(&cold_boot), [(Role::UsbLoader, detail)]);
     // The console closes meanwhile: the bench failed, not the board.
     let gone = Nanos(moment("gone-at", "Power") + 400 * MS);
     let gone = |knobs: &mut Knobs| {

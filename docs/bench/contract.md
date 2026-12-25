@@ -222,15 +222,24 @@ boot is not powered.
   frames and the samples and looks for an interrupt all the same. Only a call
   that does not wait can keep it longer from the others, as long as the call
   takes: a send to the console, which returns once its port took the text, the
-  stop of the loader and the signals set after it handed the payload over, a
-  command to the injector, or a sample. The run then takes the frames that came
-  by the time of an event before it records the event, and what the console
-  gave meanwhile before it takes a step. A loader that did not hand the whole
-  payload over is stopped once the end of the cold boot is recorded. It reads
-  the console only once readings confirmed the power on; the port keeps what
-  came before, with its times. A capture device that is open before the off
-  interval has passed is watched during it too. The wait for the injector to
-  disconnect comes once the board is no longer watched.
+  signals set after the loader handed the payload over, a command to the
+  injector, or a sample. The run then takes the frames that came by the time of
+  an event before it records the event, and it takes a step only when it read
+  at most 4 ms before what the console held; output that is [still on its
+  way](formats.md#steps-and-the-end-of-a-cold-boot) then comes after the step.
+  A loader is stopped only after the power off: neither the board nor the power
+  off waits for it. The run reads the console only once readings confirmed the
+  power on; the port keeps what came before, with its times. A capture device
+  that is open before the off interval has passed is watched during it too. The
+  wait for the injector to disconnect comes once the board is no longer
+  watched.
+- A device that takes long within these bounds makes no board pass. It makes a
+  board that did everything in time fail in two cases only. Either the devices
+  took so long that the boot timeout came before the steps were done:
+  `boot_timeout_ms` has to leave room for that. Or one call kept the run away
+  for longer than the capture device holds frames, of which it holds at least
+  the newest 8, and those that it dropped were the only ones that showed the
+  picture within the time of the step.
 - A stretch of the supply has at most one sample for each `period_ms`, which
   is at least 10 ms, and its file one line for each.
 
@@ -364,6 +373,21 @@ boot is not powered.
   constant, or when this page or [CONTRIBUTING](../../CONTRIBUTING.md) does
   not give the factor of the deeper search that `fuzz_deeper` runs.
 
+- `tools/kyto-bench/tests/slow_devices.rs` runs plans of version 2 on devices
+  that work but now and then take long, up to the second that a call may take.
+  Each of its cases, as many as the constant `CASES` says, comes from the
+  constant `SEED` and its index: the plan, what the board does and when, which
+  calls take long, most of them just when a step is due or its time is nearly
+  over, and what the board does by itself meanwhile, such as the line that the
+  next step waits for. What the board really did is kept beside the run. A case
+  fails when a step passes whose board did not do its part after the step began
+  and in time; when a step begins after the boot timeout; when a response, a
+  match or the taking of a key counts outside its time; when a device failed or
+  events stand out of order; when a board that did all in good time fails, but
+  for the two cases of the [work bounds](#work-bounds); or when the receipt is
+  not read back as written or does not re-derive to itself. The test also fails
+  when too few of the good boards pass or of the others pass or fail.
+
 - `tools/kyto-bench/tests/contract.rs` reads the
   [requirements page](requirements.md), this page, the
   [formats page](formats.md), every source of `kyto-bench-core` and
@@ -432,6 +456,7 @@ it.
 | [VERD-R06](requirements.md#verd-r06) | `a_step_armed_after_the_boot_deadline_is_not_sent` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `no_wait_for_the_injector_goes_past_the_boot_timeout` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R06](requirements.md#verd-r06) | `a_slow_device_neither_passes_nor_fails_a_board` | `tools/kyto-bench/tests/slow_devices.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `a_picture_that_comes_after_the_boot_timeout_is_too_late` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `firmware_versions_and_segments_are_those_of_the_entry` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `a_firmware_version_other_than_expected_fails` | `tools/kyto-bench-core/src/verdict.rs` | negative |
@@ -451,6 +476,7 @@ it.
 | [VERD-R09](requirements.md#verd-r09) | `a_send_inside_a_chunk_is_refused` | `tools/kyto-bench-core/src/receipt.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `fuzz_receipts` | `tools/kyto-bench/tests/fuzz.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `what_the_board_said_while_another_device_kept_the_run_busy_is_no_response` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R09](requirements.md#verd-r09) | `a_slow_device_neither_passes_nor_fails_a_board` | `tools/kyto-bench/tests/slow_devices.rs` | negative |
 | [VERD-R10](requirements.md#verd-r10) | `receipt_round_trips` | `tools/kyto-bench-core/src/receipt.rs` | positive |
 | [VERD-R10](requirements.md#verd-r10) | `a_receipt_with_non_canonical_base64_is_rejected` | `tools/kyto-bench-core/src/receipt.rs` | negative |
 | [VERD-R10](requirements.md#verd-r10) | `bytes_are_kept_as_received` | `tools/kyto-bench-core/src/lines.rs` | positive |
@@ -481,6 +507,7 @@ it.
 | [VERD-R13](requirements.md#verd-r13) | `what_an_injector_said_in_time_counts_though_the_run_asks_for_it_later` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R13](requirements.md#verd-r13) | `a_record_that_does_not_come_ends_a_cold_boot_that_goes_on_after_a_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `a_slow_device_neither_passes_nor_fails_a_board` | `tools/kyto-bench/tests/slow_devices.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
 | [VERD-R14](requirements.md#verd-r14) | `a_region_shows_what_its_key_did_and_in_time` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `frames_that_the_capture_device_lost_are_no_failure_of_the_board` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
@@ -496,6 +523,7 @@ it.
 | [VERD-R14](requirements.md#verd-r14) | `a_region_that_does_not_show_what_the_key_does_fails_its_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `looks_that_do_not_fit_end_the_cold_boot` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `what_ended_a_cold_boot_first_is_why_it_ended` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `a_slow_device_neither_passes_nor_fails_a_board` | `tools/kyto-bench/tests/slow_devices.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `source_and_staged_digests_must_equal_the_plan` | `tools/kyto-bench-core/src/payload.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_source_file_of_another_digest_refuses_the_run_before_the_bench_opens` | `tools/kyto-bench/tests/run.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_refusal_is_rederived_from_the_recorded_digests_in_order` | `tools/kyto-bench-core/src/rejudge.rs` | negative |

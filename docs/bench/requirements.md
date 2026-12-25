@@ -145,7 +145,9 @@ and do not pass; one whose board shows what a step waits for less than a
 millisecond after the boot timeout, while a meter keeps the run busy, for more
 than ten frame periods too, which fails and is no fault; one whose loader is
 done only after the boot timeout, which fails; and one whose power on is
-confirmed only at the boot timeout, which connects no keyboard.
+confirmed only at the boot timeout, which connects no keyboard; and the fuzz
+test of slow devices, in which no step begins after the boot timeout and
+nothing that came after it counts, however late the run looks.
 
 ### VERD-R07
 
@@ -181,11 +183,11 @@ failing ones included, are fixed.
 ### VERD-R09
 
 **Steps are armed, sent and answered in time, and an entry that declares no
-sends sends nothing.** `step.response` fails for a step that its trigger
-line did not arm, that was not sent, or whose response line was not
-complete within its `timeout_ms` of the send. In an entry with
-`sends = false`, `step.declared_none` fails when a byte was sent. A run
-reads every chunk that the console holds before it sends a step, and records
+sends sends nothing.** `step.response` fails for a step that its trigger line
+did not arm, that was not sent, or whose response line was not complete within
+its `timeout_ms` of the send. In an entry with `sends = false`,
+`step.declared_none` fails when a byte was sent. A run reads every chunk that
+the console holds, at most 4 ms before it begins to send a step, and records
 every send between two chunks of its cold boot; reading a receipt refuses a
 send inside a chunk.
 
@@ -200,8 +202,10 @@ response, also when it came while a meter or the capture device kept the run
 busy; a receipt whose send, the first of its cold boot or a second one, was
 moved inside a chunk, which reading refuses at that send; a fuzz test in which
 the steps that the record of a run gives are those that the rules give from its
-lines and sends; and a fuzz test that moves the first send of each written
-receipt inside a chunk.
+lines and sends; a fuzz test that moves the first send of each written receipt
+inside a chunk; and the fuzz test of slow devices, in which a device takes long
+just when a step is due and the board writes the response by itself meanwhile,
+which is none.
 
 ### VERD-R10
 
@@ -301,7 +305,8 @@ and takes none, which fail, whose injector said in time that the board took one
 though the run asked for it later, which pass, whose injector cannot tell
 whether the board took one or says what cannot be so, which is `BENCH FAULT`,
 and whose board does not answer the request for its record, which ends the cold
-boot and fails.
+boot and fails; and the fuzz test of slow devices, in which a key counts as
+taken exactly when that word reached the host in time.
 
 ### VERD-R14
 
@@ -333,7 +338,8 @@ that ended at its limit of looks; and steps whose regions fit in that limit
 and, with one step more, do not. Runs on simulated devices whose display shows
 what the key does, never shows it, showed it before the key, or fills the limit
 of looks, also when the board writes more than there is room for at the same
-time.
+time; and the fuzz test of slow devices, in which the board shows the picture
+by itself before the step or too late, which does not pass it.
 
 ## Payload digests and the tool's revision
 

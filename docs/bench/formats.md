@@ -961,9 +961,10 @@ hour, of the send. Steps run in order:
   later step by the first line of its `after` marker that is read after the
   response of the step before it, which can be that response itself;
 - an armed step is sent once the chunk that holds its trigger line has been
-  read, and every chunk that the console holds already, stamped before the
-  run sends, which can end the cold boot first, at its capture limit or
-  once its boot timeout has passed;
+  read, and every chunk that the console held when the run looked last, at
+  most 4 ms before it begins to send ([work bounds](contract.md#work-bounds)),
+  which can end the cold boot first, at its capture limit or once its boot
+  timeout has passed;
 - its response is the first line that starts after the last byte received
   before the send and matches `expect`; it must be complete, ended by its
   LF, within `timeout_ms` of the send.

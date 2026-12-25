@@ -25,8 +25,8 @@ pub struct Chip {
     writes: RefCell<Vec<(Register, u32)>>,
     waited: Cell<u32>,
     waits: RefCell<Vec<(Option<Register>, u32)>>,
-    /// Whether the controller never leaves an endpoint alone.
-    pub busy: Cell<bool>,
+    /// The endpoints that the controller never leaves alone, as in EP_ABORT.
+    pub busy: Cell<u32>,
     next: RefCell<Option<(Register, Event)>>,
     pub phy: Phy,
 }
@@ -101,10 +101,8 @@ impl Registers for Chip {
                 let kept = if counts == 0 { 0 } else { ENDPOINT_ERROR };
                 old & !(value & STATUS_CLEARED & !kept)
             }
-            Register::AbortDone if !self.busy.get() => old & !value | self.get(Register::Abort),
-            Register::AbortDone | Register::TransmitErrors | Register::ReceiveErrors => {
-                old & !value
-            }
+            Register::AbortDone => old & !value | self.get(Register::Abort) & !self.busy.get(),
+            Register::TransmitErrors | Register::ReceiveErrors => old & !value,
             Register::StateWatchdog => (value & !FIRED) | (old & FIRED & !value),
             Register::UsbClock => self.clock(value),
             _ => value,
@@ -113,8 +111,9 @@ impl Registers for Chip {
         match register {
             // The tick generator says that it runs.
             Register::TickControl => self.set(register, value | (value & 1) << 1),
-            Register::Abort if !self.busy.get() => {
-                self.set(Register::AbortDone, self.get(Register::AbortDone) | value);
+            Register::Abort => {
+                let done = value & !self.busy.get();
+                self.set(Register::AbortDone, self.get(Register::AbortDone) | done);
             }
             Register::Reset if value & 1 << 28 != 0 => self.reset_controller(),
             Register::MainControl

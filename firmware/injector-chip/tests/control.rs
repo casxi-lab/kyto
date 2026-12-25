@@ -219,7 +219,8 @@ fn what_waits_is_kept_back_while_the_controller_leaves_it_alone() {
         (ANSWER, 0, (ANSWER & !FULL, FULL)),
         (18, AVAILABLE, (18, AVAILABLE | FULL)),
     ] {
-        for busy in [false, true] {
+        // Either of the two, or both.
+        for busy in 0..=0b11 {
             let chip = Chip::new(&[
                 (SerialStatus, SETUP_RECEIVED),
                 (ControlIn, answer),
@@ -230,7 +231,9 @@ fn what_waits_is_kept_back_while_the_controller_leaves_it_alone() {
             board_went_on(&chip);
             assert_eq!((chip.get(ControlIn), chip.get(ControlOut)), expected);
             assert_eq!(chip.get(Abort), IN_1);
-            if !busy {
+            // It waits for both of them, for longer than an exchange takes.
+            assert_eq!(chip.waited() < 15_000, busy == 0);
+            if busy == 0 {
                 assert_eq!(
                     chip.writes(),
                     [

@@ -145,9 +145,14 @@ fn the_boot_rom_is_not_the_watchdog() {
     let chip = chip();
     chip.set(WatchdogReason, RAN_OUT);
     assert_eq!(count(&chip), (1, Reset::BootRom));
-    // Another program that used the register.
-    let chip = Chip::new(&[(WatchdogReason, RAN_OUT), (Scratch1, 0x6ab7_3121)]);
-    assert_eq!(count(&chip), (1, Reset::BootRom));
+    // Another program that used the register: one bit is enough, but for those
+    // that hold the reason.
+    count(&chip);
+    let mark = chip.get(Scratch1);
+    for bit in 8..32 {
+        let chip = Chip::new(&[(WatchdogReason, RAN_OUT), (Scratch1, mark ^ 1 << bit)]);
+        assert_eq!(count(&chip), (1, Reset::BootRom), "{bit}");
+    }
 }
 
 #[test]

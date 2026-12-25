@@ -209,7 +209,7 @@ fn a_controller_that_does_not_do_its_part_is_a_fault() {
         chip.set(KeyboardBuffer, FULL | AVAILABLE | 8);
         assert_eq!(connected.submit(TICKET, KeyReport::NONE), Some(fault));
         assert_eq!(connected.look()[0], Input::Fault(Faults::NONE));
-        chip.busy.set(true);
+        chip.busy.set(u32::MAX);
         assert_eq!(connected.take_back(TICKET), Some(fault));
         assert_eq!(connected.look()[0], Input::Fault(Faults::NONE));
         board(Act::Configure(true));

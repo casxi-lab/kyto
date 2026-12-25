@@ -184,7 +184,7 @@ fn what_the_controller_said_the_last_time_does_not_count() {
     assert_eq!(keyboard.take_back(), Back::Returned);
     chip.set(KeyboardBuffer, WAITS);
     // It is sending the next one.
-    chip.busy.set(true);
+    chip.busy.set(IN_1);
     assert_eq!(keyboard.take_back(), Back::Stuck);
 }
 
@@ -239,7 +239,7 @@ fn no_report_is_written_after_a_bus_reset_that_the_library_has_not_seen() {
 #[test]
 fn a_controller_that_does_not_leave_the_report_alone_is_stuck() {
     let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
-    chip.busy.set(true);
+    chip.busy.set(IN_1);
     assert_eq!(Keyboard::new(&chip).take_back(), Back::Stuck);
     assert_eq!(chip.get(KeyboardBuffer), WAITS);
     assert_eq!(chip.get(Abort), 0);
@@ -437,7 +437,7 @@ fn what_the_board_asks_for_is_done_even_when_the_controller_is_stuck() {
         let slot = Keyboard::new(&chip);
         let mut bus = configured(&chip, &slot);
         chip.set(KeyboardBuffer, WAITS);
-        chip.busy.set(true);
+        chip.busy.set(IN_1);
         assert_eq!(slot.faults(), Faults::NONE);
         act(&mut bus);
         assert_eq!(chip.get(KeyboardBuffer), buffer);
@@ -450,7 +450,7 @@ fn what_the_board_asks_for_is_done_even_when_the_controller_is_stuck() {
 fn nothing_is_waited_for_at_an_endpoint_that_is_off() {
     // The manual does not say that the controller ever calls it left alone.
     let chip = Chip::new(&[(KeyboardBuffer, 0)]);
-    chip.busy.set(true);
+    chip.busy.set(IN_1);
     let slot = Keyboard::new(&chip);
     let mut bus = Bus::new(Library::new(&chip), &slot);
     bus.endpoint_set_stalled(keyboard(), true);
@@ -538,6 +538,26 @@ fn a_bus_reset_ends_what_came_before_it() {
     bus.endpoint_set_enabled(keyboard(), false);
     assert_eq!(slot.heard(), Some(Heard::Deconfigured));
     assert_eq!(slot.heard(), None);
+}
+
+#[test]
+fn a_bus_reset_that_the_image_has_not_heard_of_disturbs_the_report() {
+    let chip = Chip::default();
+    let slot = Keyboard::new(&chip);
+    let library = Library::new(&chip);
+    library.events.replace([Event::Reset].into());
+    let mut bus = Bus::new(library, &slot);
+    bus.endpoint_set_enabled(keyboard(), true);
+    // The library has cleared the bit of the controller, and the configuration
+    // from before the reset is over.
+    assert_eq!(once(bus.poll()), Poll::Ready(Event::Reset));
+    assert_eq!(chip.get(SerialStatus) & BUS_RESET, 0);
+    assert!(!slot.is_taken());
+    assert_eq!(slot.take_back(), Back::Disturbed);
+    assert!(!slot.will_write());
+    assert_eq!(slot.heard(), Some(Heard::Reset));
+    assert_eq!(slot.heard(), None);
+    assert!(slot.will_write());
 }
 
 // The frames.

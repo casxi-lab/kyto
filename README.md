@@ -221,6 +221,8 @@ states the rules in full.
   each part.
 - [Revisions](docs/revisions.md): how revisions, device configurations and
   releases of the hardware are named, marked and listed.
+- [Measurements](docs/measurement.md): how a measurement by hand is made and what
+  its record states.
 - [Contributing](CONTRIBUTING.md) and [repository instructions](AGENTS.md).
 
 ## License

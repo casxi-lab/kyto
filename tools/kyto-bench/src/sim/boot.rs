@@ -71,6 +71,8 @@ pub struct LoaderKnobs {
     pub fails: bool,
     /// It does not stop.
     pub stop_fails: bool,
+    /// How long it takes to stop.
+    pub stop_takes: Nanos,
 }
 
 impl SimUsbLoader {
@@ -115,7 +117,8 @@ impl UsbLoader for SimUsbLoader {
 
     fn stop(&mut self) -> Result<(), DeviceError> {
         (self.asked_at, self.complete) = (None, false);
-        let world = self.world.borrow();
+        let mut world = self.world.borrow_mut();
+        world.now = world.now.saturating_add(world.knobs.loader.stop_takes);
         match world.knobs.loader.stop_fails {
             true => Err(DeviceError::new(
                 Role::UsbLoader,

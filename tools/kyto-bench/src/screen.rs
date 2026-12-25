@@ -139,13 +139,16 @@ impl<'a> Screen<'a> {
                     self.later = Some(next);
                     return Ok(());
                 }
-                // Of before it was ready, which can only be the first ones.
-                Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
-                    if at < self.ready && self.from == Nanos(0) => {}
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
                     if at < self.from =>
                 {
                     return fault("it gave a frame or a change of its signal out of order");
+                }
+                // Of before it was ready.
+                Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
+                    if at < self.ready =>
+                {
+                    self.from = at;
                 }
                 Captured::Frame(frame) => self.frame(frame, events, received)?,
                 Captured::Signal { at, state } => {

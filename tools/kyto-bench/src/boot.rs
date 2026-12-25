@@ -21,7 +21,7 @@ use kyto_bench_core::instance::Parameters;
 use kyto_bench_core::names::GenerationName;
 use kyto_bench_core::observe::Matcher;
 use kyto_bench_core::plan::{AfterFailedStep, Entry};
-use kyto_bench_core::power::Needs;
+use kyto_bench_core::power::{self, Needs};
 use kyto_bench_core::progress::{Progress, requests};
 use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, KeyAction, Taken, UsbLoad};
 use kyto_bench_core::records::Measurement;
@@ -151,26 +151,32 @@ fn linked(connect: bool, said: Option<LinkSaid>) -> EventKind {
 /// What a cold boot does beside reading its console: it looks at the display
 /// and measures the supply.
 struct Beside<'a> {
+    entry: &'a Entry,
     screen: Option<Screen<'a>>,
     measuring: Measuring<'a>,
     /// Whether the capture device failed; its failure is recorded.
     failed: bool,
-    /// The boot timeout once the steps begin: no frame after it is taken.
-    until: Nanos,
 }
 
 impl Beside<'_> {
-    /// Takes the frames that arrived by `now`, but none that came after the boot
-    /// timeout, and the samples that are due by `now`, for the console output that
-    /// `matcher` read; what happened is recorded in `events`.
-    fn tend(
-        &mut self,
-        bench: &mut Bench,
-        matcher: &Matcher<'_>,
-        events: &mut Vec<Event>,
-        now: Nanos,
-    ) {
-        let (received, by) = (matcher.received(), now.min(self.until));
+    /// Takes the samples that are due, for the console output that `matcher`
+    /// read and `events`; the time then, since a meter can take a while.
+    fn measure(&mut self, bench: &mut Bench, matcher: &Matcher<'_>, events: &[Event]) -> Nanos {
+        if !self.measuring.is_empty() {
+            // A stretch that has just ended is asked for its last sample first.
+            let now = bench.clock.now();
+            self.measuring.sample(bench, now);
+            self.measuring
+                .bound(&matcher.progress(events, &|_, _| None));
+        }
+        bench.clock.now()
+    }
+
+    /// Takes the frames that arrived by `at`, but none that came after the boot
+    /// timeout; what happened is recorded in `events` after `received` bytes.
+    fn look(&mut self, bench: &mut Bench, events: &mut Vec<Event>, received: u64, at: Nanos) {
+        let timeout = power::boot_timeout(self.entry, events);
+        let by = timeout.map_or(at, |timeout| at.min(Nanos(timeout)));
         let open = |screen: &&mut Screen<'_>| screen.is_open;
         if let Some(screen) = self.screen.as_mut().filter(open)
             && !self.failed
@@ -178,14 +184,9 @@ impl Beside<'_> {
             let taken = device(&mut bench.capture, Role::Capture)
                 .and_then(|capture| screen.take(capture, by, events, received));
             if let Err(error) = taken {
-                record::failed(events, now, received, &error);
+                record::failed(events, at, received, &error);
                 self.failed = true;
             }
-        }
-        if !self.measuring.is_empty() {
-            self.measuring
-                .bound(&matcher.progress(events, &|_, _| None));
-            self.measuring.sample(bench, now);
         }
     }
 
@@ -221,6 +222,8 @@ pub struct Boot<'a> {
     release_at: Option<Nanos>,
     /// Until when the step under way waits for its region.
     looks_until: Nanos,
+    /// Whether the loader is to be stopped.
+    loading: bool,
 }
 
 /// What a cold boot recorded.
@@ -251,13 +254,14 @@ impl<'a> Boot<'a> {
             needs,
             capture: Capture::new(matcher, entry.max_capture_bytes, clock),
             beside: Beside {
+                entry,
                 screen: shown.map(|capture| Screen::new(inputs, entry, capture)),
                 measuring: Measuring::new(entry, &parameters.meters, bench),
                 failed: false,
-                until: Nanos(u64::MAX),
             },
             release_at: None,
             looks_until: Nanos(0),
+            loading: false,
         }
     }
 
@@ -287,10 +291,9 @@ impl<'a> Boot<'a> {
     }
 
     /// Records `event`, which came at `at`, a time that has passed, after the
-    /// frames and the samples that came by then; whether the capture device
-    /// still works.
+    /// frames that came by then; whether the capture device still works.
     fn event(&mut self, bench: &mut Bench, at: Nanos, event: EventKind) -> bool {
-        self.tend(bench, at);
+        self.look(bench, at);
         let received = self.capture.received();
         record::add(&mut self.capture.events, at, received, event);
         !self.beside.failed
@@ -343,8 +346,8 @@ impl<'a> Boot<'a> {
             bench,
             &mut capture.events,
             &mut |bench, events, until| loop {
-                let now = bench.clock.now();
-                beside.tend(bench, matcher, events, now.min(until));
+                let now = beside.measure(bench, matcher, events);
+                beside.look(bench, events, matcher.received(), now.min(until));
                 let wake = beside.wake(now).map_or(until, |wake| wake.min(until));
                 let now = bench.clock.wait_until(wake);
                 if now >= until {
@@ -375,12 +378,11 @@ impl<'a> Boot<'a> {
     ) -> Option<EndReason> {
         let timeout = Nanos::from_millis(self.entry.boot_timeout_ms);
         let boot = on.saturating_add(timeout);
-        self.beside.until = boot;
         if bench.interrupt.caught() {
             return None;
         }
         let now = bench.clock.now();
-        if let Some(reason) = self.tend(bench, now) {
+        if let Some(reason) = self.look(bench, now) {
             return Some(reason);
         }
         let steps = self.entry.steps();
@@ -407,11 +409,10 @@ impl<'a> Boot<'a> {
         let failed = Some(EndReason::DeviceError);
         let sent = device(&mut bench.input, Role::Input).and_then(|input| input.link(true));
         let at = self.passed(sent).ok_or(failed)?;
-        self.tend(bench, at);
+        let mut ended = self.look(bench, at);
         let received = self.capture.received();
         let events = &mut self.capture.events;
         let link = Link::new(true, at, self.parameters, boot, events, received);
-        let mut ended = None;
         loop {
             let received = self.capture.received();
             match link.said(bench, &mut self.capture.events, received) {
@@ -440,10 +441,11 @@ impl<'a> Boot<'a> {
             Some(_) => Ok(Got::Deadline),
         };
         // What the others gave by now stands before a failure of the console.
-        let tended = self.tend(bench, now);
+        self.measure(bench);
+        let looked = self.look(bench, now);
         *ended = match got {
             Ok(Got::End(reason)) => Some(reason),
-            Ok(_) => ended.or(tended),
+            Ok(_) => ended.or(looked),
             Err(error) => {
                 let received = self.capture.received();
                 record::failed(&mut self.capture.events, now, received, &error);
@@ -452,13 +454,25 @@ impl<'a> Boot<'a> {
         };
     }
 
-    /// Takes the frames and the samples of `now`; the reason to end the cold
-    /// boot when the capture device failed or a look did not fit.
-    fn tend(&mut self, bench: &mut Bench, now: Nanos) -> Option<EndReason> {
-        let Capture {
-            matcher, events, ..
-        } = &mut self.capture;
-        self.beside.tend(bench, matcher, events, now);
+    /// Takes the samples that are due; the time then.
+    fn measure(&mut self, bench: &mut Bench) -> Nanos {
+        let capture = &self.capture;
+        self.beside
+            .measure(bench, &capture.matcher, &capture.events)
+    }
+
+    /// Takes the frames that came by `at`; the reason to end the cold boot, if
+    /// there is one.
+    fn look(&mut self, bench: &mut Bench, at: Nanos) -> Option<EndReason> {
+        let received = self.capture.received();
+        self.beside
+            .look(bench, &mut self.capture.events, received, at);
+        self.unseen()
+    }
+
+    /// The reason to end the cold boot when the capture device failed or a look
+    /// did not fit.
+    fn unseen(&self) -> Option<EndReason> {
         let full = |screen: &Screen<'_>| screen.watcher.is_full();
         match self.beside.failed {
             true => Some(EndReason::DeviceError),
@@ -469,7 +483,8 @@ impl<'a> Boot<'a> {
 
     /// Hands `generation` over to a board that waits for it until `boot`,
     /// while it reads the console, and then releases the signals that only
-    /// this way of booting needs. The error is why the cold boot ended.
+    /// this way of booting needs. The error is why the cold boot ended; the
+    /// loader is then still to be stopped, by [`Boot::unload`].
     fn load(
         &mut self,
         bench: &mut Bench,
@@ -483,13 +498,14 @@ impl<'a> Boot<'a> {
         };
         // Whether the board waited for it, once the loader was asked.
         let mut waited: Option<bool> = None;
-        let ended = loop {
+        self.loading = true;
+        loop {
             if bench.interrupt.caught() {
-                break Err(None);
+                return Err(None);
             }
-            let now = bench.clock.now();
-            if let Some(reason) = self.tend(bench, now) {
-                break Err(Some(reason));
+            let now = self.measure(bench);
+            if let Some(reason) = self.look(bench, now) {
+                return Err(Some(reason));
             }
             let console = &mut *bench.console;
             let got = match now < boot {
@@ -499,10 +515,10 @@ impl<'a> Boot<'a> {
             match got {
                 Ok(Got::Bytes) => continue,
                 Ok(Got::Deadline) => {}
-                Ok(Got::End(reason)) => break Err(Some(reason)),
+                Ok(Got::End(reason)) => return Err(Some(reason)),
                 Err(error) => {
                     self.capture.failed(&error);
-                    break failed;
+                    return failed;
                 }
             }
             if let Some(waited) = waited.filter(|_| now >= boot) {
@@ -510,7 +526,7 @@ impl<'a> Boot<'a> {
                     let result = UsbLoad::NoBoard;
                     self.event(bench, now, EventKind::UsbLoad { result });
                 }
-                break Err(Some(EndReason::BootTimeout));
+                return Err(Some(EndReason::BootTimeout));
             }
             let until = boot.min(now.saturating_add(SLICE));
             let loaded = device(&mut bench.loader, Role::UsbLoader)
@@ -519,24 +535,29 @@ impl<'a> Boot<'a> {
                 Some(Loading::Complete) => {
                     let result = UsbLoad::Complete;
                     let now = bench.clock.now();
+                    if now > boot {
+                        return Err(Some(EndReason::BootTimeout));
+                    }
                     self.event(bench, now, EventKind::UsbLoad { result });
                     let released = self.needs.released.clone();
-                    break match self.set(bench, released) {
-                        true => Ok(()),
-                        false => failed,
-                    };
+                    let done = self.set(bench, released) && self.unload(bench);
+                    return if done { Ok(()) } else { failed };
                 }
                 Some(Loading::NoBoard) => waited = waited.or(Some(false)),
                 Some(Loading::Underway) => waited = Some(true),
-                None => break failed,
+                None => return failed,
             }
-        };
-        // Complete or not: the hand-over of the next cold boot begins again.
-        let stopped = device(&mut bench.loader, Role::UsbLoader).and_then(|loader| loader.stop());
-        match self.passed(stopped) {
-            Some(()) => ended,
-            None => ended.and(failed),
         }
+    }
+
+    /// Stops the loader, unless it was stopped since it was asked last: the
+    /// hand-over of the next cold boot begins again. Whether it did.
+    pub fn unload(&mut self, bench: &mut Bench) -> bool {
+        if !std::mem::take(&mut self.loading) {
+            return true;
+        }
+        let stopped = device(&mut bench.loader, Role::UsbLoader).and_then(|loader| loader.stop());
+        self.passed(stopped).is_some()
     }
 
     /// What `read` makes of how far the steps are.
@@ -557,8 +578,8 @@ impl<'a> Boot<'a> {
         let clock = Rc::clone(&bench.clock);
         let mut turn = Turn::Step(0);
         while !bench.interrupt.caught() {
-            let now = clock.now();
-            if let Some(reason) = self.tend(bench, now) {
+            let now = self.measure(bench);
+            if let Some(reason) = self.look(bench, now) {
                 return Some(reason);
             }
             // Without an answer, a step that did all of its part, and a
@@ -584,9 +605,11 @@ impl<'a> Boot<'a> {
                 Turn::Answer(_) => None,
             };
             let console = &mut *bench.console;
+            // The capture device can have taken a while too.
+            let held = clock.now();
             let got = match starts {
-                Some(at) if at <= now && now <= boot => {
-                    match self.capture.receive_held(console, now) {
+                Some(at) if at <= now && held <= boot => {
+                    match self.capture.receive_held(console, held) {
                         Ok(Got::Deadline) => self.act(bench, &mut turn, now, boot),
                         got => got,
                     }
@@ -687,7 +710,7 @@ impl<'a> Boot<'a> {
     /// had them, so that what they show stands before the event of that time.
     fn write(&mut self, bench: &mut Bench, bytes: &[u8]) -> Result<Nanos, DeviceError> {
         let at = bench.console.send(bytes)?;
-        self.tend(bench, at);
+        self.look(bench, at);
         Ok(at)
     }
 
@@ -727,7 +750,7 @@ impl<'a> Boot<'a> {
         let received = self.capture.received();
         let sent_at = device(&mut bench.input, Role::Input)?.send(report)?;
         // The last frame before the key is the baseline of its picture.
-        self.tend(bench, sent_at);
+        self.look(bench, sent_at);
         let event = EventKind::Inject {
             step,
             action,
@@ -746,7 +769,7 @@ impl<'a> Boot<'a> {
         }
         let within = Nanos::from_millis(inject.taken_within_ms);
         let limit = boot.min(sent_at.saturating_add(within));
-        let mut ended = None;
+        let mut ended = self.unseen();
         let answer = loop {
             let asked = bench.clock.now();
             let until = limit.min(asked.saturating_add(SLICE));

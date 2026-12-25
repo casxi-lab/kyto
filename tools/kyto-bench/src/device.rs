@@ -203,8 +203,9 @@ pub trait UsbLoader {
     fn load(&mut self, generation: &GenerationName, until: Nanos) -> Result<Loading, DeviceError>;
     /// Stops, complete or not, and also when nothing was handed over since it
     /// stopped last; the next [`UsbLoader::load`] begins again. A driver that runs
-    /// another process has ended it by the time this returns: it asks it to end
-    /// and, when it does not within a second, kills it.
+    /// another process has ended it by the time this returns `Ok`: it asks it to
+    /// end and, when it does not within a second, kills it. It fails, and does not
+    /// go on waiting, when the process has not ended after three seconds.
     fn stop(&mut self) -> Result<(), DeviceError>;
 }
 
@@ -333,13 +334,14 @@ pub trait DisplayCapture {
     /// `deadline` that has passed. The device holds at least its newest 8
     /// frames: one that it dropped before this call shows as a gap in their
     /// numbers. It holds fewer than 4096 of both, of which it drops the oldest
-    /// frames. Each comes once, and none is stamped earlier than the one
-    /// before it: the driver stamps both with the clock of the bench in the one
-    /// place where they arrive, not with a time that the device gives them. Once
-    /// this method returned [`Captured::Deadline`], or one that came after
-    /// `deadline`, nothing stamped at `deadline` or before may follow. A driver
-    /// that is still copying a frame that came by then returns once it has it,
-    /// also when that is after `deadline`. A device that breaks this has failed.
+    /// frames; it fails when the changes alone are that many. Each comes once,
+    /// and none is stamped earlier than the one before it: the driver stamps
+    /// both with the clock of the bench in the one place where they arrive,
+    /// not with a time that the device gives them. Once this method returned
+    /// [`Captured::Deadline`], or one that came after `deadline`, nothing
+    /// stamped at `deadline` or before may follow. A driver that is still
+    /// copying a frame that came by then returns once it has it, also when
+    /// that is after `deadline`. A device that breaks this has failed.
     fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError>;
     /// Closes the device; what it still holds is discarded.
     fn close(&mut self) -> Result<(), DeviceError>;

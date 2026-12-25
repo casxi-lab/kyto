@@ -224,11 +224,13 @@ boot is not powered.
   takes: a send to the console, which returns once its port took the text, the
   stop of the loader and the signals set after it handed the payload over, a
   command to the injector, or a sample. The run then takes the frames that came
-  by the time of an event before it records the event. It reads the console
-  only once readings confirmed the power on; the port keeps what came before,
-  with its times. A capture device that is open before the off interval has
-  passed is watched during it too. The wait for the injector to disconnect
-  comes once the board is no longer watched.
+  by the time of an event before it records the event, and what the console
+  gave meanwhile before it takes a step. A loader that did not hand the whole
+  payload over is stopped once the end of the cold boot is recorded. It reads
+  the console only once readings confirmed the power on; the port keeps what
+  came before, with its times. A capture device that is open before the off
+  interval has passed is watched during it too. The wait for the injector to
+  disconnect comes once the board is no longer watched.
 - A stretch of the supply has at most one sample for each `period_ms`, which
   is at least 10 ms, and its file one line for each.
 
@@ -448,6 +450,7 @@ it.
 | [VERD-R09](requirements.md#verd-r09) | `a_send_before_its_step_was_armed_is_no_send` | `tools/kyto-bench-core/src/rejudge.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `a_send_inside_a_chunk_is_refused` | `tools/kyto-bench-core/src/receipt.rs` | negative |
 | [VERD-R09](requirements.md#verd-r09) | `fuzz_receipts` | `tools/kyto-bench/tests/fuzz.rs` | negative |
+| [VERD-R09](requirements.md#verd-r09) | `what_the_board_said_while_another_device_kept_the_run_busy_is_no_response` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R10](requirements.md#verd-r10) | `receipt_round_trips` | `tools/kyto-bench-core/src/receipt.rs` | positive |
 | [VERD-R10](requirements.md#verd-r10) | `a_receipt_with_non_canonical_base64_is_rejected` | `tools/kyto-bench-core/src/receipt.rs` | negative |
 | [VERD-R10](requirements.md#verd-r10) | `bytes_are_kept_as_received` | `tools/kyto-bench-core/src/lines.rs` | positive |
@@ -492,6 +495,7 @@ it.
 | [VERD-R14](requirements.md#verd-r14) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R14](requirements.md#verd-r14) | `a_region_that_does_not_show_what_the_key_does_fails_its_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `looks_that_do_not_fit_end_the_cold_boot` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R14](requirements.md#verd-r14) | `what_ended_a_cold_boot_first_is_why_it_ended` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `source_and_staged_digests_must_equal_the_plan` | `tools/kyto-bench-core/src/payload.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_source_file_of_another_digest_refuses_the_run_before_the_bench_opens` | `tools/kyto-bench/tests/run.rs` | negative |
 | [PROV-R01](requirements.md#prov-r01) | `a_refusal_is_rederived_from_the_recorded_digests_in_order` | `tools/kyto-bench-core/src/rejudge.rs` | negative |

@@ -6,7 +6,7 @@
 //! display that a key changes. Every time is one of the bench clock.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::ops::Range;
@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use kyto_bench::cli;
 use kyto_bench::device::{
-    Answer, Captured, Clock, Console, DeviceError, Doubt, Frame, Key, KeyInjector, LinkSaid,
-    Measurement, MeterConfirm, Nanos, PixelFormat, PowerConfirm, PowerState, Quantity, Received,
-    Report, Sample, SignalSeen, SupplyMeter, Word,
+    Answer, CaptureCapabilities, Captured, Clock, Console, DeviceError, DisplayCapture, Doubt,
+    Frame, Key, KeyInjector, LinkSaid, Measurement, MeterConfirm, Nanos, PixelFormat, PowerConfirm,
+    PowerState, Quantity, Received, Report, Sample, SignalSeen, SupplyMeter, Word,
 };
 use kyto_bench::env::{self, Bench, Env, Interrupt};
 use kyto_bench::sim::{
@@ -1158,9 +1158,16 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
         });
         loads.collect()
     };
-    // No board waits for one until the boot timeout.
-    let nobody = |knobs: &mut Knobs| knobs.loader.no_board = true;
+    // No board waits for one until the boot timeout. The cold boot has ended
+    // then, however long the loader takes to stop, with every sample in it.
+    let nobody = |knobs: &mut Knobs| {
+        knobs.loader.no_board = true;
+        knobs.loader.stop_takes = ms(2_000);
+    };
     let (cold_boot, _, status) = boot("nobody", &pressing(), &instance(), nobody);
+    assert_eq!(lasted(&cold_boot), 1_500 * MS);
+    let running = &cold_boot.measurements[0];
+    assert!(running.samples == 15 && running.lost == 0, "{running:?}");
     assert_eq!(
         (status, end(&cold_boot)),
         (cli::BENCH_FAULT, Some(EndReason::BootTimeout))
@@ -1217,6 +1224,22 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
         assert_eq!(end(&cold_boot), Some(EndReason::BootTimeout), "{dir}");
         assert_eq!(loads(&cold_boot), seen, "{dir}");
     }
+    // One that has all of it only after the boot timeout did not get it in time,
+    // and no signal that comes only then counts.
+    let late = edited(&at_once, "boot_timeout_ms = 200", "boot_timeout_ms = 150");
+    let set = |knobs: &mut Knobs| {
+        knobs.loader.takes = Nanos(0);
+        knobs.capture.signal_after = ms(170);
+    };
+    let (cold_boot, _, status) = boot("asked-late", &late, &instance(), set);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::FAIL, Some(EndReason::BootTimeout))
+    );
+    assert_eq!(loads(&cold_boot), []);
+    let state = SignalSeen::Locked;
+    let locked = EventKind::DisplaySignal { state };
+    assert!(cold_boot.events.iter().all(|event| event.event != locked));
     // The keyboard is not connected any more by then.
     let keys = edited(
         &pressing(),
@@ -1560,26 +1583,33 @@ fn the_events_of_two_devices_that_fail_at_once_stand_in_order() {
     assert!(lost(&cold_boot) == Some(at) && ordered(&cold_boot));
 }
 
+/// The board of [`script`], which writes more than 1000 bytes at once at `at` ms
+/// after the power on.
+fn noisy(at: u64) -> ScriptProvider {
+    let mut quiet = script();
+    Box::new(move |power_on, files| {
+        let mut script = quiet(power_on, files);
+        let noise = vec![chunk(at, "syn noise of a board that stopped"); 40];
+        script.chunks.extend(noise);
+        script.chunks.sort_by_key(|(at, _)| *at);
+        script
+    })
+}
+
+/// `plan` with room for 1000 bytes of console output.
+fn small(plan: &str) -> String {
+    let limit = "cold_boots = 1\nmax_capture_bytes = 1000\n";
+    edited(plan, "cold_boots = 1\n", limit)
+}
+
 #[test]
 fn a_hold_that_is_not_taken_does_not_hide_why_the_cold_boot_ended() {
-    // The board takes no key and writes without end while the run waits for it
-    // to take one.
+    // The board takes no key and writes a lot while the run waits for it to take
+    // one.
     let untaken: fn(&mut Knobs) = |knobs| knobs.injector.never_taken = true;
-    let plan = edited(
-        &alone(HOLD),
-        "cold_boots = 1\n",
-        "cold_boots = 1\nmax_capture_bytes = 1000\n",
-    );
-    let mut quiet = script();
-    let much: ScriptProvider = Box::new(move |power_on, files| {
-        let mut script = quiet(power_on, files);
-        let noise = (310..390).map(|at| chunk(at, "syn noise of a board that stopped"));
-        script.chunks.splice(2..2, noise);
-        script
-    });
     let env = TestEnv::new(untaken);
-    env.script.replace(Some(much));
-    let ran = Files::new("hold-full", &plan, &instance()).run("out", &[], &env);
+    env.script.replace(Some(noisy(350)));
+    let ran = Files::new("hold-full", &small(&alone(HOLD)), &instance()).run("out", &[], &env);
     let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
     assert_eq!(
         (ran.status, end(&cold_boot)),
@@ -1609,6 +1639,38 @@ fn a_hold_that_is_not_taken_does_not_hide_why_the_cold_boot_ended() {
         (status, end(&cold_boot)),
         (cli::BENCH_FAULT, Some(EndReason::DeviceError))
     );
+}
+
+#[test]
+fn what_ended_a_cold_boot_first_is_why_it_ended() {
+    // The capture device is unplugged when the injector is told to connect, and
+    // the board writes more than there is room for just after.
+    let slow: fn(&mut Knobs) = |knobs| {
+        knobs.injector.sends_after = ms(1);
+        knobs.injector.says_after = ms(400);
+    };
+    let (whole, ..) = boot("first-at", &pressing(), &instance(), slow);
+    let at = |name: &str| {
+        let place = names(&whole.events).iter().position(|seen| seen == name);
+        whole.events[place.unwrap()].at_ns
+    };
+    let (on, attach) = (at("Power"), at("Attach"));
+    let env = TestEnv::new(|knobs| {
+        slow(knobs);
+        knobs.capture.fails_from = Some(Nanos(attach));
+    });
+    env.script.replace(Some(noisy((attach - on) / MS + 2)));
+    let ran = Files::new("first-link", &small(&pressing()), &instance()).run("out", &[], &env);
+    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+    assert_eq!(end(&cold_boot), Some(EndReason::DeviceError));
+    // The steps that wait for the picture of a key do not fit once it is sent,
+    // and the board writes as much while it takes the key.
+    let plan = small(&plan_with_too_many_looks());
+    let env = TestEnv::new(|knobs| knobs.injector.taken_after = ms(50));
+    env.script.replace(Some(noisy(402)));
+    let ran = Files::new("first-key", &plan, &instance()).run("out", &[], &env);
+    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+    assert_eq!(end(&cold_boot), Some(EndReason::LookLimit));
 }
 
 /// The simulated injector, on a host that does something else for this long
@@ -1819,6 +1881,20 @@ fn a_capture_device_that_fails_before_the_power_on_keeps_the_supply_off() {
         let late = first(&cold_boot, "DeviceError") - gone;
         assert!(late <= takes / 2, "{dir}: {late}");
     }
+    // On a board whose supply goes on right after the off interval, it fails in
+    // the last millisecond of it.
+    let last =
+        "[\"publish\", \"open_console\", \"set_signals\", \"wait_off_interval\", \"power_on\"]";
+    let board: &'static str = edited(BOARD, order, last).leak();
+    let run_last = |dir: &str, gone: Option<Nanos>| {
+        let mut env = TestEnv::new(|knobs| knobs.capture.fails_from = gone);
+        env.boards[1] = board;
+        let ran = Files::new(dir, &pressing(), &instance).run("out", &[], &env);
+        ran.receipt().entries[0].cold_boots[0].clone()
+    };
+    let on = first(&run_last("fails-never", None), "Power");
+    let cold_boot = run_last("fails-last", Some(Nanos(on - MS)));
+    assert!(!powered(&cold_boot));
     // The console is ready only once the off interval has passed, and only then
     // does the device give a change of its signal from before.
     let late = |knobs: &mut Knobs| knobs.console.ready_after = ms(2_500);
@@ -1870,8 +1946,8 @@ fn a_capture_device_that_gives_later_frames_is_not_silent() {
     );
 }
 
-/// The simulated meter of the supply, whose samples take this long from a time
-/// on.
+/// The simulated meter of the supply, whose first sample from a time on takes
+/// this long.
 struct Slow(SimWorld, SimSupplyMeter, Nanos, Nanos);
 
 impl SupplyMeter for Slow {
@@ -1879,9 +1955,165 @@ impl SupplyMeter for Slow {
         let sample = SupplyMeter::sample(&mut self.1);
         if self.0.now() >= self.3 {
             self.0.wait_until(self.0.now().saturating_add(self.2));
+            self.3 = Nanos(u64::MAX);
         }
         sample
     }
+}
+
+/// The simulated capture device, which takes this long once from a time on.
+struct Copies(SimWorld, Box<dyn DisplayCapture>, Nanos, Nanos);
+
+impl DisplayCapture for Copies {
+    fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError> {
+        self.1.open(deadline)
+    }
+
+    fn capabilities(&mut self) -> Result<CaptureCapabilities, DeviceError> {
+        self.1.capabilities()
+    }
+
+    fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError> {
+        if self.0.now() >= self.3 {
+            self.0.wait_until(self.0.now().saturating_add(self.2));
+            self.3 = Nanos(u64::MAX);
+        }
+        self.1.next(deadline)
+    }
+
+    fn close(&mut self) -> Result<(), DeviceError> {
+        self.1.close()
+    }
+}
+
+/// A console that stamps each chunk when it arrives, as a real port does, also
+/// when the run asks for it later. It answers nothing.
+struct Arrives(SimWorld, VecDeque<(Nanos, Vec<u8>)>);
+
+impl Console for Arrives {
+    fn open(&mut self, _: Nanos) -> Result<Nanos, DeviceError> {
+        Ok(self.0.now())
+    }
+
+    fn receive(&mut self, deadline: Nanos) -> Result<Received, DeviceError> {
+        let held = self.1.pop_front_if(|(at, _)| *at <= deadline);
+        let until = held.as_ref().map_or(deadline, |(at, _)| *at);
+        let now = self.0.wait_until(until);
+        Ok(match held {
+            Some((at, bytes)) => Received::Bytes { at, bytes },
+            None => Received::Deadline { at: now },
+        })
+    }
+
+    fn send(&mut self, _: &[u8]) -> Result<Nanos, DeviceError> {
+        Ok(self.0.now())
+    }
+
+    fn close(&mut self) -> Result<(), DeviceError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn what_the_board_said_while_another_device_kept_the_run_busy_is_no_response() {
+    let send =
+        "{ after = \"ready\", send = \"?\\r\", expect = '^STATS seq=1', timeout_ms = 500 },\n";
+    let plan = plan_of(&(send.to_string() + &shows(OLD, 500)));
+    let on = moment("busy-at", "Power");
+    // The board says it by itself 50 ms after it is ready. Just then a meter, or
+    // the capture device, takes 200 ms, in which the boot timeout can pass: then
+    // the run sends nothing any more.
+    for (busy, timeout) in [
+        ("meter", 1_500),
+        ("capture", 1_500),
+        ("meter", 400),
+        ("capture", 400),
+    ] {
+        let timeout_ms = format!("boot_timeout_ms = {timeout}");
+        let plan = edited(&plan, "boot_timeout_ms = 60000", &timeout_ms);
+        let env = TestEnv::new(|_| {});
+        let world = env.world.clone();
+        env.change.replace(Some(Box::new(move |bench| {
+            let (from, takes) = (Nanos(on + 300 * MS), ms(200));
+            let lines = [
+                (1, "syn waits for usb"),
+                (300, "ready"),
+                (350, "STATS seq=1"),
+            ];
+            let lines = lines.map(|(at, line)| (Nanos(on + at * MS), chunk(at, line).1));
+            bench.console = Box::new(Arrives(world.clone(), lines.into()));
+            if busy == "meter" {
+                let slow = Slow(world.clone(), SimSupplyMeter::new(&world), takes, from);
+                bench.meters.insert("running".into(), Box::new(slow));
+            } else {
+                let capture = bench.capture.take().unwrap();
+                bench.capture = Some(Box::new(Copies(world, capture, takes, from)));
+            }
+        })));
+        let dir = format!("busy-{busy}-{timeout}");
+        let ran = Files::new(&dir, &plan, &instance()).run("out", &[], &env);
+        let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+        assert_eq!(ran.status, cli::FAIL, "{busy}");
+        let sent = names(&cold_boot.events).contains(&"Send".into());
+        assert_eq!(sent, timeout > 500, "{busy} {timeout}");
+        let failed = failures(&cold_boot);
+        assert!(
+            failed.contains(&("step.response", "0", Outcome::Fail)),
+            "{busy}: {failed:?}"
+        );
+    }
+}
+
+/// The simulated meter of the supply when each sample takes it 50 ms, from this
+/// time on, and is there half a millisecond before the next one begins.
+struct Converts(SimSupplyMeter, SimWorld, u64, u64);
+
+impl SupplyMeter for Converts {
+    fn sample(&mut self) -> Result<Option<Sample>, String> {
+        let done = (self.1.now().0 + MS / 2).saturating_sub(self.2) / (50 * MS);
+        if done <= self.3 {
+            return Ok(None);
+        }
+        self.3 = done;
+        let at_ns = self.2 + done * 50 * MS - MS / 2;
+        let sample = SupplyMeter::sample(&mut self.0)?;
+        Ok(sample.map(|sample| Sample { at_ns, ..sample }))
+    }
+}
+
+#[test]
+fn a_stretch_that_ends_has_the_sample_of_its_last_period() {
+    let plan = edited(
+        &pressing(),
+        "period_ms = 1000, max_lost = 2",
+        "period_ms = 50, max_lost = 0",
+    );
+    let plan = edited(
+        &plan,
+        "end = { marker = \"ready\" }",
+        "end = { marker = \"halted\" }",
+    );
+    let on = moment("converts-at", "Power");
+    let mut quiet = script();
+    let halts: ScriptProvider = Box::new(move |power_on, files| {
+        let mut script = quiet(power_on, files);
+        script.chunks.insert(2, chunk(500, "halted"));
+        script
+    });
+    let env = TestEnv::new(|_| {});
+    env.script.replace(Some(halts));
+    let world = env.world.clone();
+    env.change.replace(Some(Box::new(move |bench| {
+        let converts = Converts(SimSupplyMeter::new(&world), world, on + 300 * MS, 0);
+        bench.meters.insert("core".into(), Box::new(converts));
+    })));
+    let ran = Files::new("converts", &plan, &instance()).run("out", &[], &env);
+    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+    assert_eq!((failures(&cold_boot), ran.status), (Vec::new(), cli::PASS));
+    let core = &cold_boot.measurements[1];
+    assert_eq!(core.to_ns, Some(on + 500 * MS));
+    assert_eq!((core.samples, core.lost), (4, 0), "{core:?}");
+    assert!(core.current.is_some());
 }
 
 #[test]
@@ -2128,6 +2360,15 @@ fn a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault() {
         let times = cold_boot.events.iter().filter(|event| event.event == lost);
         assert!(times.count() <= 2, "{dir}");
     }
+    // So is one whose changes from before it was ready are out of order.
+    static EARLY: AtomicU64 = AtomicU64::new(3);
+    let back: fn(Nanos) -> Captured = |_| Captured::Signal {
+        at: Nanos(EARLY.fetch_sub(1, Ordering::SeqCst)),
+        state: SignalSeen::Lost,
+    };
+    let set = |knobs: &mut Knobs| knobs.capture.gives = Some((Nanos(0), back));
+    let (cold_boot, ..) = boot("back-early", &pressing(), &instance(), set);
+    assert!(!powered(&cold_boot) && broken(&cold_boot)[0].1.contains("out of order"));
     // One that fails before the board is watched keeps the injector out.
     let early = Nanos(moment("on-at", "Power") + 50 * MS);
     let set = |knobs: &mut Knobs| knobs.capture.fails_from = Some(early);
@@ -2282,16 +2523,26 @@ fn a_meter_that_stops_costs_its_numbers_and_no_verdict() {
     );
 }
 
+/// The regions of a plan with one more, whose pixels take more than a
+/// twenty-second of the 16 MiB for the looks of a cold boot.
+const MOST: &str = "regions = [\n  { name = \"most\", x = 0, y = 0, width = 640, height = 409 },\n";
+
+/// A step that waits for the picture of the key `one` in that region.
+fn waits_for_most() -> String {
+    let region = "{ expect_region = \"most\", method = \"exact\", sha256 = \"DIGEST\", timeout_ms = 100, since = \"one\" },\n";
+    region.replace("DIGEST", Sha256::of(b"").as_str())
+}
+
+/// The plan with 22 such steps for one key.
+fn plan_with_too_many_looks() -> String {
+    let press = PRESS.replace("taken_within_ms", "label = \"one\", taken_within_ms");
+    let plan = plan_of(&(press + &waits_for_most().repeat(22)));
+    edited(&plan, "regions = [\n", MOST)
+}
+
 #[test]
 fn looks_that_do_not_fit_end_the_cold_boot() {
-    // 22 steps that wait for the picture of one key, each of a region whose
-    // pixels take more than a twenty-second of the 16 MiB.
-    let region = "{ expect_region = \"most\", method = \"exact\", sha256 = \"DIGEST\", timeout_ms = 100, since = \"one\" },\n";
-    let region = region.replace("DIGEST", Sha256::of(b"").as_str());
-    let press = PRESS.replace("taken_within_ms", "label = \"one\", taken_within_ms");
-    let plan = plan_of(&(press + &region.repeat(22)));
-    let most = "regions = [\n  { name = \"most\", x = 0, y = 0, width = 640, height = 409 },\n";
-    let plan = edited(&plan, "regions = [\n", most);
+    let plan = plan_with_too_many_looks();
     let (cold_boot, _, status) = boot("look-limit", &plan, &instance(), |_| {});
     assert_eq!(
         (status, end(&cold_boot)),
@@ -2305,11 +2556,11 @@ fn looks_that_do_not_fit_end_the_cold_boot() {
     // One after the other fit, however many: a step that is done with a match
     // holds no pixels.
     let seen = Sha256::of(&frame(OLD)[..3 * 640 * 409]);
-    let looks = edited(&region, Sha256::of(b"").as_str(), seen.as_str());
+    let looks = edited(&waits_for_most(), Sha256::of(b"").as_str(), seen.as_str());
     let looks = edited(&looks, "since = \"one\"", "since = \"none\"");
     let first = edited(&looks, "{ expect", "{ after = \"ready\", expect");
     let plan = plan_of(&(first + &looks.repeat(24)));
-    let plan = edited(&plan, "regions = [\n", most);
+    let plan = edited(&plan, "regions = [\n", MOST);
     let plan = edited(
         &plan,
         "end = { marker = \"halted\" }",

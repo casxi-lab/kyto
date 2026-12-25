@@ -125,9 +125,9 @@ was already waiting for it before its bench clock reached that deadline.
 On a bench of version 2, the waits for a board to take a report of a key and
 for the injector to connect its keyboard end at the boot timeout too, whatever
 their own timeouts are. A frame that arrives after the boot timeout is not
-looked at, even when the run was busy with another device until then, and a
-keyboard is not connected any more once readings confirmed the power on only
-then.
+looked at, even when the run was busy with another device until then, a payload
+that is handed over only then was not handed over in time, and a keyboard is
+not connected any more once readings confirmed the power on only then.
 
 **Evidence.** A unit test of an end marker that comes late, never comes or has
 no LF, and of an entry that ends at the timeout; runs on simulated devices
@@ -143,8 +143,9 @@ board takes a key, or whose injector says that it connected, only after the
 boot timeout but within the timeout of its own, which end at the boot timeout
 and do not pass; one whose board shows what a step waits for less than a
 millisecond after the boot timeout, while a meter keeps the run busy, for more
-than ten frame periods too, which fails and is no fault; and one whose power on
-is confirmed only at the boot timeout, which connects no keyboard.
+than ten frame periods too, which fails and is no fault; one whose loader is
+done only after the boot timeout, which fails; and one whose power on is
+confirmed only at the boot timeout, which connects no keyboard.
 
 ### VERD-R07
 
@@ -195,11 +196,12 @@ send came before its trigger line, or without one, and one with a second send
 of a step, which counts for nothing, and which reading refuses in version 2; a
 run on simulated devices whose response has no LF; a run on a console that
 holds a line that came after the trigger line but before the send, which is no
-response; a receipt whose send, the first of its cold boot or a second one,
-was moved inside a chunk, which reading refuses at that send; a fuzz test in
-which the steps that the record of a run gives are those that the rules give
-from its lines and sends; and a fuzz test that moves the first send of each
-written receipt inside a chunk.
+response, also when it came while a meter or the capture device kept the run
+busy; a receipt whose send, the first of its cold boot or a second one, was
+moved inside a chunk, which reading refuses at that send; a fuzz test in which
+the steps that the record of a run gives are those that the rules give from its
+lines and sends; and a fuzz test that moves the first send of each written
+receipt inside a chunk.
 
 ### VERD-R10
 
@@ -330,7 +332,8 @@ limit and a millisecond above it, with and without missing frames; a cold boot
 that ended at its limit of looks; and steps whose regions fit in that limit
 and, with one step more, do not. Runs on simulated devices whose display shows
 what the key does, never shows it, showed it before the key, or fills the limit
-of looks.
+of looks, also when the board writes more than there is room for at the same
+time.
 
 ## Payload digests and the tool's revision
 

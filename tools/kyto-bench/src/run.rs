@@ -501,7 +501,8 @@ impl Flow<'_> {
                 Step::SetSignals => boot.set_signals(bench),
                 Step::PowerOn => {
                     let confirmation = &parameters.confirmation;
-                    if boot.ask_server(bench) {
+                    // Nothing is switched on once the capture device failed.
+                    if boot.ask_server(bench) && boot.wait(bench, Nanos(0)) {
                         on = boot.with_waits(bench, |bench, events, wait| {
                             switch(bench, confirmation, Command::On, events, 0, wait)
                         });
@@ -522,6 +523,8 @@ impl Flow<'_> {
         {
             boot.capture.event(EventKind::End { reason });
         }
+        // The cold boot has ended, however long the loader takes to stop.
+        boot.unload(&mut self.bench);
         let received = boot.capture.received();
         let events = &mut boot.capture.events;
         power_off_confirmed(&mut self.bench, parameters, events, received);

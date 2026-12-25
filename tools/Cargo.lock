@@ -203,6 +203,7 @@ dependencies = [
  "hidapi",
  "kyto-bench-core",
  "kyto-bench-os",
+ "kyto-link",
  "serde",
  "toml",
 ]
@@ -226,6 +227,10 @@ dependencies = [
  "libc",
  "serde_json",
 ]
+
+[[package]]
+name = "kyto-link"
+version = "0.0.0"
 
 [[package]]
 name = "kyto-reference-environment"

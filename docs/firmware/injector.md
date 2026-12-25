@@ -253,14 +253,16 @@ reports are the same.
    that gets its payload over USB does not run yet then. It counts into the
    `taken_within_ms` of the step, and the report counts as sent when it begins.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
-   When no more than 30 ms are left, send no `keys`, and wait for the answer to
-   the last command until the time is over. The board was too slow when that
-   answer came, no answer is missing since the last state in which USB was not
-   `configured`, and the newest state shows a healthy injector: the pull-up is on,
-   `faults` is zero and the session is that of the program. Then `taken` is
-   `"no"`. Else the injector is to blame, or the line, which can use up the time
-   of a board that was ready: `taken` is `"unknown"`. `usb` is that of the newest
-   state, or `null` when the answer to the last command did not come.
+   When no more than 30 ms are left and no `keys` went out, or the last one was
+   refused, send none any more. Wait for the answer to the command that is under
+   way, or ask `status` one last time when none is. This answer alone counts, and
+   only when it came before the time was over and within 30 ms of its command. The
+   board was too slow when it says that USB is still not `configured`, and shows a
+   healthy injector: the pull-up is on, `faults` is zero and the session is that
+   of the program. Then `taken` is `"no"`. Else nobody can tell, and `taken` is
+   `"unknown"`: the board was ready, but too late to get the report, or a lost or
+   late answer used up its time, or the injector has a fault, or no answer came in
+   time. `usb` is that of this answer, or `null` without one.
 6. **One `keys` for each change** of the keys that are held, and the next one
    only after the word on the one before. To release every key is a `keys`
    without keys and modifiers.
@@ -307,8 +309,8 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 | --- | --- |
 | `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
 | `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000. Both are `null` when it is not confirmed |
-| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because the board was too slow (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` other than `not-configured`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
-| `inject`: `usb` | The USB field of `not-taken`, or of the newest state; `null` when the answer to the last command did not come |
+| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because USB was not `configured` up to the end (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` other than `not-configured`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
+| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, that of the last answer in step 5. `null` when no such packet came |
 | `inject`: `injector_ns` | The time in `taken`, times 1,000, else `null` |
 | `device_error` | Between the `done` of `attach` and the `detach`: a `started`, a `detached`, or a refused `beat` |
 

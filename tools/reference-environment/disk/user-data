@@ -1,0 +1,17 @@
+#cloud-config
+# The user of a disk of the reference environment. Before the first start, put
+# a value in place of each of the three words in capitals, with its two marks;
+# leave everything else as it is. The filled-in file stays with the operator.
+# The first start reads it once; later changes have no effect.
+hostname: reference
+enable_ssh: true
+ssh_pwauth: false
+package_update: false
+package_upgrade: false
+users:
+  - name: "@USER_NAME@"
+    lock_passwd: false
+    passwd: "@PASSWORD_HASH@"
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - "@SSH_PUBLIC_KEY@"

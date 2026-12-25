@@ -82,11 +82,13 @@ fn a_watchdog_that_is_not_as_it_was_set_is_a_fault() {
         chip.write(register, value);
         assert_eq!(watchdog::faults(&chip), fault, "{register:?}: {value:#x}");
     }
-    // Enabled, but its tick stands still.
-    let chip = Chip::new(&AFTER_RESET);
-    watchdog::start(&chip, 500_000);
-    chip.set(TickControl, 1);
-    assert_eq!(watchdog::faults(&chip), Faults::WATCHDOG_SCOPE);
+    // Enabled, but its tick stands still, or is about to.
+    for tick in [1, 2] {
+        let chip = Chip::new(&AFTER_RESET);
+        watchdog::start(&chip, 500_000);
+        chip.set(TickControl, tick);
+        assert_eq!(watchdog::faults(&chip), Faults::WATCHDOG_SCOPE);
+    }
     // As a reset leaves it.
     let both = Faults::WATCHDOG_SCOPE.with(Faults::WATCHDOG_PAUSE);
     assert_eq!(watchdog::faults(&Chip::new(&AFTER_RESET)), both);
@@ -112,4 +114,11 @@ fn a_reset_that_is_asked_for_has_the_whole_scope() {
             (WatchdogControl, ENABLE | TRIGGER),
         ]
     );
+    // While other parts run, and before the watchdog was started. What is asked
+    // for is only this reset, and no part goes back into its own.
+    let chip = Chip::new(&[(Reset, 0x0000_00ff), (WatchdogControl, 0x0700_0000)]);
+    watchdog::reset(&chip);
+    let writes = chip.writes();
+    assert_eq!(writes[0], (Reset, 0x0000_00ff));
+    assert_eq!(writes[3], (WatchdogControl, 0x0700_0000 | TRIGGER));
 }

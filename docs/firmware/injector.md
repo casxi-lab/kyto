@@ -50,6 +50,8 @@ zero in it, and then one zero. It has at most 160 bytes with that zero.
 - `firmware/link/tests/frames.txt` has one frame of each kind.
 - A new kind or value gives the link version the next number, and so does a change
   of the form of a frame, of a field, or of the byte or the meaning of a value.
+  Version 1 is still open to changes until the first image is written to any
+  microcontroller. After that, each such change gives it the next number.
 
 ## Commands
 
@@ -130,7 +132,7 @@ from one packet to the next:
 | pull-up | 1 | 1 when its register said at the last look that it is on. The firmware looks after every change, at its start and every few milliseconds |
 | USB | 1 | 0 `detached`, 1 `attached`: an `attach` was accepted, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured`. A board that takes the configuration away or halts the endpoint of the keyboard brings it back to 2. When it ends the halt and the keyboard still has a configuration, it is 3 again |
 | frames | 1 | 0 the bus stands still, 1 it runs, 2 it is suspended |
-| faults | 1 | One bit each: 0 the register of the line states lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller says that its state machine hung |
+| faults | 1 | One bit each: 0 the register of the line states or that of the pull-downs lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller hung, did not leave the endpoint of the keyboard alone in time, or is not as it was set |
 | waiting | 1 | 1 while a report waits to be taken |
 | dropped | 2 | The commands and frames that were dropped, up to 65535 |
 
@@ -262,15 +264,20 @@ reports are the same.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
    When fewer than 40 ms are left and no `keys` went out, or the last one was
    refused, send none any more. Wait for the answer to a command that is still
-   under way, as in step 1, and then ask `status` one last time. Only the answer to
-   this last one counts, when it comes before the time is over: an earlier one can
-   be from when the board still had time. The board was too slow when it says that
-   USB is still not `configured`, and shows a healthy injector: the pull-up is on,
-   `faults` is zero and the session is that of the program. Then `taken` is
-   `"no"`. Else nobody can tell, and `taken` is `"unknown"`: the board was ready,
-   but too late to get the report, or a lost or late answer used up its time, or
-   the injector has a fault, or this answer did not come in time. `usb` is that of
-   this answer, or `null` without one.
+   under way, as in step 1, and then ask `status` one last time. Wait for that
+   answer as in step 1 too, also when the time of the step is over by then: so the
+   step ends 160 ms after its time at the latest. This answer alone counts, however
+   late in these 100 ms it comes. The injector gave it when no report could go out
+   any more, while an earlier one can be from when the board still had time. The
+   board was too slow when it says that USB is still not `configured`, and shows a
+   healthy injector: the pull-up is on, `faults` is zero and the session is that of
+   the program. Then `taken` is `"no"`. Else nobody can tell, and `taken` is
+   `"unknown"`: the board was ready, but too late to get the report, or lost or late
+   answers used up its time, or the injector has a fault, or this answer did not
+   come. `usb` is that of this answer, or `null` without one. So the driver of the
+   injector must not say that a report was not taken just because the time is over:
+   while this answer is to come, it waits for it, and says `"unknown"` when it is
+   overdue.
 6. **One `keys` for each change** of the keys that are held, and the next one only
    after the word on the one before, or after the end of its time when none came.
    To release every key is a `keys` without keys and modifiers.
@@ -322,9 +329,9 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 | --- | --- |
 | `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
 | `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000. Both are `null` when it is not confirmed |
-| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because USB was not `configured` up to the end (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` other than `not-configured`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
+| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent, or the last one refused, because USB was not `configured` up to the end (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` for another reason, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
 | `inject`: `taken_at_ns` | When `taken` arrived, by the clock of the host, else `null` |
-| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, that of the answer that counts in step 5. `null` when no such packet came |
+| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, or the last one was refused, that of the answer that counts in step 5. `null` when no such packet came |
 | `inject`: `injector_ns` | The time in `taken`, times 1,000, else `null` |
 | `device_error` | Between the `done` of `attach` and the `detach`: a `started`, a `detached`, or a refused `beat` |
 
@@ -404,8 +411,9 @@ to be less than `link_timeout_ms`. With 1,500 ms, that time has to be less than
 740 ms.
 
 When the firmware restarts the chip itself, after a fault or because its main loop
-hung, it has turned the pull-up off before, and the latches keep it off. No reset
-of the table shows that.
+hung, it has turned the pull-up off before. It stays off over the reset whether
+the latches keep what they had or not, since the registers do not ask for it after
+a reset. No reset of the table shows that.
 
 - The main loop does not have to hang for the reset by the watchdog, and that
   could not be used: the watch on the loop turns the pull-up off before the

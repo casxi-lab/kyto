@@ -10,7 +10,9 @@ use embassy_usb::{Builder, Config, Handler, UsbDevice, UsbVersion};
 
 use crate::KEYBOARD;
 
-/// The numbers of pid.codes for tests. Others use them too.
+/// Test numbers of pid.codes. Others use them too, and they are for use inside a
+/// workshop only: no device with them is sold or given away. The manifest of the
+/// images says so as well.
 const VENDOR: u16 = 0x1209;
 const PRODUCT: u16 = 0x0001;
 

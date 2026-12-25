@@ -137,7 +137,7 @@ impl<P: ControlPipe, R: Registers> ControlPipe for Control<'_, P, R> {
     }
 
     async fn reject(&mut self) {
-        self.library.reject().await;
+        Self::unless_given_up(self.registers, self.library.reject()).await;
     }
 
     async fn accept_set_address(&mut self, address: u8) {

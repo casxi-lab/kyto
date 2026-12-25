@@ -65,6 +65,9 @@ fn a_controller_that_is_not_as_it_was_set_is_a_fault() {
         (LineStateTuning, 0, Faults::LINE_STATE),
         // One of the corrections is off.
         (LineStateTuning, 0xf0, Faults::LINE_STATE),
+        (PullDownTrim, 0, Faults::LINE_STATE),
+        // That of one line.
+        (PullDownTrim, 0x1f00, Faults::LINE_STATE),
         // The state machine hung.
         (StateWatchdog, 0x17_ffff, Faults::CONTROLLER),
         // Nobody watches it.
@@ -87,8 +90,10 @@ fn what_the_controller_saw_before_the_pull_up_was_on_is_not_the_board() {
     let chip = Chip::new(&[(SerialStatus, before | TRANSACTION | SUSPENDED)]);
     let keyboard = Keyboard::new(&chip);
     keyboard.begin();
-    // After the line had 5 us to rise, at 150 MHz.
-    assert!(chip.waited() >= 750);
+    // First the line had 5 us to rise, at 150 MHz: until then it is low, and the
+    // controller would take that for a reset again.
+    let waits = chip.waits();
+    assert!(matches!(waits[..], [(None, 750..)]), "{waits:?}");
     assert_eq!(chip.get(SerialStatus), TRANSACTION | SUSPENDED);
     assert!(keyboard.will_write());
     // One that comes afterwards is the board.
@@ -241,7 +246,7 @@ fn a_controller_that_does_not_leave_the_report_alone_is_stuck() {
     // It waited for longer than an exchange with the endpoint takes, 0.1 ms at
     // 150 MHz, and for less than a millisecond, also when each of these cycles is
     // three.
-    assert!((15_000..50_000).contains(&chip.waited()));
+    assert!((15_000..45_000).contains(&chip.waited()));
 }
 
 // The bus of the library.
@@ -351,6 +356,16 @@ fn a_halt_drops_the_report_and_begins_again_with_data0() {
         bus.endpoint_set_stalled(keyboard(), false);
         // The library flips the bit before it writes, so this gives DATA0.
         assert_eq!(chip.get(KeyboardBuffer), DATA1);
+        assert_eq!(
+            chip.writes(),
+            [
+                (AbortDone, IN_1),
+                (Abort, IN_1),
+                (KeyboardBuffer, DATA1),
+                (Abort, 0),
+                (KeyboardBuffer, DATA1),
+            ]
+        );
         assert!(!bus.endpoint_is_stalled(keyboard()));
         assert_eq!(slot.heard(), Some(Heard::Configured));
         assert_eq!(slot.heard(), None);
@@ -418,15 +433,31 @@ fn what_the_board_asks_for_is_done_even_when_the_controller_is_stuck() {
         (|bus| bus.endpoint_set_enabled(keyboard(), true), DATA1),
     ];
     for (act, buffer) in acts {
-        let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
-        chip.busy.set(true);
+        let chip = Chip::default();
         let slot = Keyboard::new(&chip);
+        let mut bus = configured(&chip, &slot);
+        chip.set(KeyboardBuffer, WAITS);
+        chip.busy.set(true);
         assert_eq!(slot.faults(), Faults::NONE);
-        act(&mut Bus::new(Library::new(&chip), &slot));
+        act(&mut bus);
         assert_eq!(chip.get(KeyboardBuffer), buffer);
         // It may have written the buffer afterwards.
         assert_eq!(slot.faults(), Faults::CONTROLLER);
     }
+}
+
+#[test]
+fn nothing_is_waited_for_at_an_endpoint_that_is_off() {
+    // The manual does not say that the controller ever calls it left alone.
+    let chip = Chip::new(&[(KeyboardBuffer, 0)]);
+    chip.busy.set(true);
+    let slot = Keyboard::new(&chip);
+    let mut bus = Bus::new(Library::new(&chip), &slot);
+    bus.endpoint_set_stalled(keyboard(), true);
+    bus.endpoint_set_stalled(keyboard(), false);
+    bus.endpoint_set_enabled(keyboard(), true);
+    assert_eq!(chip.get(KeyboardBuffer), DATA1);
+    assert_eq!((slot.faults(), chip.waited()), (Faults::NONE, 0));
 }
 
 #[test]

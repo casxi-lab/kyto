@@ -105,8 +105,8 @@
   repository states; do not read sources under a license of the GPL family or
   without a stated license. The rules are in `CONTRIBUTING.md`.
 - **Do not write an image of the firmware to a board.** Only a person does that,
-  with an authorization that names the digest of the image, and only with an
-  image that CI built. The rules are in `CONTRIBUTING.md`. Never write the
+  with an authorization that names the version and the digest of the image and the
+  microcontroller, and only with an image that CI built. The rules are in `CONTRIBUTING.md`. Never write the
   programs in `xtask/otp-samples/` to a board: they write the one-time
   programmable memory, for the check that has to refuse them.
 - Write all documentation and comments in English, from the point of view of

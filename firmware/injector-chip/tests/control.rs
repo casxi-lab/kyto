@@ -75,6 +75,9 @@ impl ControlPipe for Library<'_> {
     }
 
     async fn setup(&mut self) -> [u8; 8] {
+        // Its handler of the interrupt did this just before.
+        let enabled = self.chip.get(InterruptEnable);
+        self.chip.set(InterruptEnable, enabled & !SETUP_INTERRUPT);
         self.calls.borrow_mut().push("setup");
         [1; 8]
     }
@@ -113,6 +116,10 @@ async fn part(control: &mut impl ControlPipe, name: &str) -> Result<usize, Endpo
         }
         "accept_set_address" => {
             control.accept_set_address(1).await;
+            Ok(0)
+        }
+        "reject" => {
+            control.reject().await;
             Ok(0)
         }
         _ => unreachable!(),
@@ -167,12 +174,15 @@ fn a_transfer_ends_when_the_board_starts_another_or_resets_the_bus() {
 
 #[test]
 fn nothing_is_handed_over_for_a_transfer_that_is_over() {
-    for name in PARTS {
+    // Also no refusal: the board would take it for that of its next request.
+    for name in PARTS.into_iter().chain(["reject"]) {
         for event in [SETUP_RECEIVED, BUS_RESET] {
             let chip = Chip::new(&[(SerialStatus, event)]);
-            let mut control = Control::new(Library::new(&chip), &chip);
+            let library = Library::new(&chip);
+            let mut control = Control::new(library.clone(), &chip);
             assert!(once(part(&mut control, name)).is_ready(), "{name}");
             assert_eq!(chip.writes(), [], "{name}");
+            assert!(library.calls.borrow().is_empty(), "{name}");
         }
     }
 }
@@ -246,8 +256,7 @@ fn what_waits_is_kept_back_while_the_controller_leaves_it_alone() {
 
 #[test]
 fn the_interrupt_for_the_next_request_is_on_during_a_transfer() {
-    // The library's handler turned it off.
-    let chip = Chip::new(&[(InterruptEnable, OTHERS)]);
+    let chip = Chip::new(&[(InterruptEnable, OTHERS | SETUP_INTERRUPT)]);
     let mut control = Control::new(Library::new(&chip), &chip);
     assert_eq!(once(control.setup()), Poll::Ready([1; 8]));
     assert_eq!(chip.get(InterruptEnable), OTHERS | SETUP_INTERRUPT);

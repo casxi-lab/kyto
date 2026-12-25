@@ -169,9 +169,10 @@ a moment, and it ends. It opens the latches between the registers and the pins:
 they may keep the pull-up on over a reset by the watchdog, of which the datasheet
 does not say what they hold after it (sections 9.7 and 12.7.2.2.1). In this image
 only the start of the USB driver turns the pull-up on. It reads as off only when
-the registers reach the pins and none of them asks for it. One case is not seen,
-and this image does not lead to it: a clock of the USB controller that says that
-it runs while its source has stopped.
+the registers reach the pins and none of them asks for it. Two cases are not
+seen, and this image leads to neither: a clock of the USB controller that says
+that it runs while its source has stopped, and one that stands still with the
+divider that turning off leaves, when the registers were changed since.
 
 ### CHIP-R02
 
@@ -187,8 +188,9 @@ is that of the look, which is one pass of the main loop later at most.
 
 **A report is taken back without losing track of it.** That happens only while
 the controller leaves the endpoint alone, and when it does not do so in 0.4 ms at
-150 MHz, that is a fault. So it is when the board configures the keyboard or halts
-its endpoint. A report that the board took at the last moment is
+150 MHz, that is a fault. So it is when the board halts the endpoint of a keyboard
+with a configuration, or gives it another one; without one the endpoint is off, and
+nothing is waited for. A report that the board took at the last moment is
 taken. That a report still waited is said only when, since it was written, no
 acknowledgment was missing and the controller counted no error of the line; else
 the board may have it. The next report goes out in the data packet of the one that
@@ -199,8 +201,8 @@ anything else that the board did and that the decisions have not been told yet.
 ### CHIP-R04
 
 **What the libraries set wrongly holds what it must, or a fault is given.** That
-is the tuning of the USB controller and the watchdog on its state machine, set
-before the pull-up goes on, and the scope of a reset by the watchdog, which counts
+is the tuning of the USB controller and of its pull-downs and the watchdog on its
+state machine, set before the pull-up goes on, and the scope of a reset by the watchdog, which counts
 on while a debugger holds the processor. The registers are read back.
 
 ### CHIP-R05

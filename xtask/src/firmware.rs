@@ -105,13 +105,21 @@ pub struct Image {
     pub name: &'static str,
     pub target: &'static str,
     pub chip: &'static Chip,
+    /// The vendor and the product number by which a computer knows the device.
+    usb: (u16, u16),
 }
+
+/// What holds for the USB numbers of every image so far.
+const TEST_NUMBERS: &str = "test numbers of pid.codes, which others use too: only for use inside a \
+     workshop, and not for a device that is sold or given away";
 
 /// Every image.
 pub static IMAGES: [Image; 1] = [Image {
     name: "injector",
     target: "thumbv8m.main-none-eabihf",
     chip: &RP2350,
+    // As in `firmware/injector-chip/src/device.rs`; a test compares them.
+    usb: (0x1209, 0x0001),
 }];
 
 /// Clippy on the code of each image that is compiled only for its chip.
@@ -586,6 +594,11 @@ fn manifest(
                 "chip": image.chip.name,
                 "target": image.target,
                 "address": format!("{:#010x}", image.chip.flash.start),
+                "usb": {
+                    "vendor": format!("{:#06x}", image.usb.0),
+                    "product": format!("{:#06x}", image.usb.1),
+                    "limit": TEST_NUMBERS,
+                },
                 "image": { "bytes": product.image.len(), "sha256": digest(&product.image) },
                 "uf2": file(image, "uf2", &product.uf2),
                 "elf": file(image, "elf", &product.elf),
@@ -703,6 +716,11 @@ mod tests {
             let text = fs::read_to_string(root.join(sample)).unwrap();
             assert!(!crates::one_time_words(&text).is_empty(), "{sample}");
         }
+        // Each program of that directory is one of them.
+        let files = fs::read_dir(root.join("xtask/otp-samples")).unwrap();
+        let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+        files.sort();
+        assert_eq!(files, SAMPLES.map(|(sample, _)| root.join(sample)));
     }
 
     #[test]
@@ -950,6 +968,14 @@ mod tests {
         assert_eq!(image["version"], "0.1.0");
         assert_eq!(image["chip"], "RP2350");
         assert_eq!(image["address"], "0x10000000");
+        assert_eq!(image["usb"]["vendor"], "0x1209");
+        assert_eq!(image["usb"]["product"], "0x0001");
+        assert!(
+            image["usb"]["limit"]
+                .as_str()
+                .unwrap()
+                .contains("only for use inside")
+        );
         assert_eq!(image["image"]["bytes"], 0);
         assert_eq!(
             image["image"]["sha256"],
@@ -961,6 +987,18 @@ mod tests {
                 image[file]["sha256"],
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             );
+        }
+    }
+
+    #[test]
+    fn the_usb_numbers_are_those_of_the_program() {
+        let program = include_str!("../../firmware/injector-chip/src/device.rs");
+        let (vendor, product) = IMAGES[0].usb;
+        for line in [
+            format!("const VENDOR: u16 = {vendor:#06x};"),
+            format!("const PRODUCT: u16 = {product:#06x};"),
+        ] {
+            assert!(program.lines().any(|found| found == line), "{line}");
         }
     }
 

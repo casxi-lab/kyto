@@ -50,7 +50,7 @@ manual says is among the [open obligations](#open-obligations).
 
 | What is wrong | Where | What is done | Tests in `firmware/injector-chip/tests/` |
 | --- | --- | --- | --- |
-| `Driver::new` clears the register that keeps five corrections of the USB controller on, and the trim of the pull-downs of the data lines (datasheet, sections 12.7.2 and 12.7.5) | `embassy-rp`: `src/usb.rs`, lines 115 to 121 | `tune` writes both again before the pull-up goes on; the main loop reads the first one back in every pass | `the_tuning_that_the_library_clears_is_put_back`, `a_controller_that_is_not_as_it_was_set_is_a_fault` |
+| `Driver::new` clears the register that keeps five corrections of the USB controller on, and the trim of the pull-downs of the data lines (datasheet, sections 12.7.2 and 12.7.5) | `embassy-rp`: `src/usb.rs`, lines 115 to 121 | `tune` writes both again before the pull-up goes on; the main loop reads both back in every pass | `the_tuning_that_the_library_clears_is_put_back`, `a_controller_that_is_not_as_it_was_set_is_a_fault` |
 | The watchdog resets the parts whose bits those are on the RP2040, both when it runs out and when it is asked to | `embassy-rp`: `src/watchdog.rs`, lines 74 to 79 and 120 to 128 | `watchdog::start` and `watchdog::reset` set the whole scope; the main loop reads it back in every pass | `the_watchdog_runs_only_with_its_whole_scope`, `a_watchdog_that_is_not_as_it_was_set_is_a_fault`, `a_reset_that_is_asked_for_has_the_whole_scope` |
 | A halt of the endpoint lets a report that waits go out, and the endpoint does not begin again with DATA0 after it, so the board drops the next report. A report that is written during a halt ends it | `embassy-rp`: `src/usb.rs`, lines 431 to 454 and 635 to 646 | `Bus` takes the report away first and sets the data packet; a halt counts as the loss of the configuration, during which none is written | `a_halt_drops_the_report_and_begins_again_with_data0`, `what_the_board_asks_for_is_done_even_when_the_controller_is_stuck`, `a_buffer_that_something_else_emptied_is_not_a_report_that_was_taken` |
 | `Driver::new` writes only zeros, and what the controller took for a bus reset while the pull-up was off is cleared by a one: it comes as a reset by the board just after the connection | `embassy-rp`: `src/usb.rs`, lines 115 to 121 and 393 to 412 | `Connected::new` clears it | `what_the_controller_saw_before_the_pull_up_was_on_is_not_the_board`, `the_time_before_the_connection_does_not_count` |
@@ -62,10 +62,10 @@ manual says is among the [open obligations](#open-obligations).
 Two more are put right in the image itself, `firmware/injector/src/serial.rs`, which
 has no tests:
 
-- `init` of `embassy-rp` resets the parts whose bits those are on the RP2040, and
-  waits for them (`src/reset.rs`, line 5; `src/clocks.rs`, lines 975 to 984 and
-  1313). UART0 and the USB controller have other bits on this chip. A reset of the
-  processor alone would leave UART0 with the bytes from before, and nobody would
+- `init` of `embassy-rp` resets the parts of the bits 0 to 24 and waits for them,
+  which are all that the RP2040 has (`src/reset.rs`, line 5; `src/clocks.rs`, lines
+  975 to 984 and 1313). On this chip the bits 25 to 28 are parts too, and UART0 and
+  the USB controller are among them. A reset of the processor alone would leave UART0 with the bytes from before, and nobody would
   wait until either is out of its reset. The image resets UART0 and waits for it.
   `pullup::off` waits for the USB controller, before `init`.
 - The driver of the serial line turns the pull-up and the hysteresis of the pin for
@@ -82,9 +82,23 @@ These are left as they are:
 - It carries out a SET_INTERFACE without a configuration, which a device refuses
   (section 9.4.10). The injector then says `configured`.
 - It neither answers nor refuses a request for no bytes. The board gives it up.
+- It lets a board turn on that the keyboard may wake it, which its descriptor says
+  it cannot, and it accepts requests to halt or ask for an endpoint that is not
+  there. The keyboard wakes no board, and has only the one endpoint.
 - `embassy-rp` clears the sign of a SETUP packet after it read the packet
   (`src/usb.rs`, lines 682 to 686). One that comes in between, in less than a
-  microsecond, is lost, and the board asks again.
+  microsecond, is lost: the library answers the request before it, and the board
+  takes that for the answer to its new one.
+- It never clears the sign that the bus was suspended or went on again, unless the
+  bus is still suspended when it looks (`src/usb.rs`, lines 415 to 425). After a
+  suspension the interrupt of the USB controller so comes once for each time that
+  the library looks. That costs time and changes nothing else.
+
+The image relies on one thing more: the library's handler of the USB interrupt
+turns off the interrupt that it was called for and leaves its sign in the
+controller (`embassy-rp`: `src/usb.rs`, lines 274 to 290). So what the controller
+saw before the keyboard was connected is still there for `Connected::new` to clear,
+and brings the handler back only once.
 
 ## Requirement tests
 
@@ -208,8 +222,8 @@ counts.
   and sets the controller up before it is connected (`image.rs`); that the timer
   calls the watch on the main loop, that the interrupt of the USB controller keeps
   back what the board does not wait for, that interrupts are off and nothing runs on
-  once a run ends (`board.rs`); that a register is read and written at its address
-  (`registers.rs`); that the bytes of the serial line are moved (`serial.rs`); and
+  once a run ends (`board.rs`); that a register is read and written at its address,
+  and that a wait lasts as many cycles as it was told to (`registers.rs`); that the bytes of the serial line are moved (`serial.rs`); and
   that the digest is taken over the whole image (`identity.rs`).
 - The tests of `firmware/injector-chip` take the manual at its word. That a chip
   does what they expect of its registers has to be seen on one: that the tuning
@@ -220,7 +234,8 @@ counts.
   controller stays quiet on a bus that is reset or suspended, since the datasheet
   names neither its clock nor whether that counts as idle.
 - That the interrupt keeps an answer back before the board asks for the next one:
-  it has a few microseconds after the packet of the new request.
+  it has a few microseconds after the packet of the new request, also when its code
+  is not in the cache and has to come from the flash first.
 - No time has been measured: how late the word on a report is, how long the
   injector takes from a reset until the pull-up is off, how long a board needs to
   see that the keyboard went away, and how much of the 500 ms of the watchdog goes

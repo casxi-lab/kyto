@@ -15,7 +15,7 @@ use injector_chip::{Keyboard, begin, controller_faults, pullup, tune, watchdog};
 use injector_logic::{Injector, Input, Output, WATCHDOG_US};
 use kyto_link::{Faults, Reset};
 
-use crate::board::{self, BoardWentOn, MAIN_LOOP, restart};
+use crate::board::{self, BoardWentOn, BoardWentOnSince, MAIN_LOOP, restart};
 use crate::identity::identity;
 use crate::registers::Hardware;
 use crate::serial::Serial;
@@ -25,7 +25,7 @@ use crate::serial::Serial;
 const PASS: Duration = Duration::from_micros(100);
 
 bind_interrupts!(struct Interrupts {
-    USBCTRL_IRQ => BoardWentOn, usb::InterruptHandler<USB>;
+    USBCTRL_IRQ => BoardWentOn, usb::InterruptHandler<USB>, BoardWentOnSince;
 });
 
 type Connected<'a> = injector_chip::Connected<'a, 'static, Endpoint<'a, USB, In>, Hardware>;

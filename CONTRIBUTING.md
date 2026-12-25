@@ -96,10 +96,11 @@ CI runs the check as the job `cargo xtask check` of
 `.github/workflows/check.yml` on a GitHub-hosted `ubuntu-24.04-arm` runner,
 for the head commit of every pull request to `main` and for every push to
 `main`. It sets `CHECK_BASE` to the base commit of the pull request or to the
-commit before the push, installs the toolchain of `rust-toolchain.toml` with
-rustup, and uploads the receipt as the artifact
-`check-receipt-<commit>-<attempt>`. When every step passed, it also uploads
-`artifacts/firmware/` as the artifact `firmware-<commit>-<attempt>`.
+commit before the push, and `CHECK_HEAD_REPOSITORY` to the repository that the
+branch of the pull request is in, for the manifest of the firmware. It installs
+the toolchain of `rust-toolchain.toml` with rustup, and uploads the receipt as
+the artifact `check-receipt-<commit>-<attempt>`. When every step passed, it also
+uploads `artifacts/firmware/` as the artifact `firmware-<commit>-<attempt>`.
 
 In the `tools` workspace, Clippy reads `tools/clippy.toml`, which bans
 sleeping and reading the system clock, since every time and wait of a run
@@ -436,7 +437,9 @@ allow, not the authorization to do it.
 
 - **Only images that CI built.** An image from a local build is never written to
   a board. Whoever writes one needs the authorization for it, which is given
-  outside this repository and names the image by its digest.
+  outside this repository. It names the version of the image, its digest and the
+  label on the microcontroller. Another microcontroller needs another one, also for
+  the same image.
   - What a run on a board is to prove needs the files of a run of the check on
     `main`.
   - To look for a fault, the files of a run on the head of a pull request will
@@ -475,6 +478,7 @@ allow, not the authorization to do it.
   digests too. The log does not: the digest that it shows is that of the archive
   that was uploaded. Where there is no `shasum`, `sha256sum` prints the same.
 
+  Look at the label on the microcontroller: it is the one in the authorization.
   Ask the microcontroller for `identify` over the serial line as well, and note
   the version and the digest of the image that is on it, or that no answer came,
   as from a new one.
@@ -488,13 +492,13 @@ allow, not the authorization to do it.
   its `image.bytes` as the length and its `image.sha256`, and a state in which the
   pull-up is off and `faults` is zero. When it does not, or no answer comes, the
   writing counts as failed, and no board is connected.
-- **`D+` of a key injector.** After each writing of another image, and still
-  before a board is connected, measure `D+` as
+- **`D+` of a key injector.** On each microcontroller, after each writing of
+  another image and before a board is connected, measure `D+` as
   [its page](docs/firmware/injector.md#what-to-measure-before-a-board-is-connected)
   says. When `D+` is not low although nobody gave `attach`, no board is connected.
-- **The record of a writing** holds the number of the run, the commit, the name
-  of the file, both digests, what was on the microcontroller before, and what it
-  answered afterwards.
+- **The record of a writing** holds the label on the microcontroller, the number of
+  the run, the commit, the name of the file, both digests, what was on it before,
+  what it answered afterwards, and where the measurement of `D+` is.
 - **A copy of every image that was written.** GitHub deletes the files of a run
   after 90 days. Before that, copy all of them, with the manifest and the
   licenses, to a place outside this repository.
@@ -505,7 +509,7 @@ The files of a run are:
 | --- | --- |
 | `<image>.uf2` | What is copied to the drive that the boot ROM of the chip shows |
 | `<image>.elf` | The linked program with its symbols |
-| `manifest.json` | The commit, the run with its event and its repositories, the compiler, whether the images may be written to a board, and for each image its chip, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
+| `manifest.json` | The commit, the run with its event and its repositories, the compiler, whether the images may be written to a board, and for each image its chip, its USB numbers with their limit, its size and the SHA-256 of the flat image, the UF2 file and the ELF file |
 | `licenses.txt` | The license, with its text, of the parts of Rust's own library that every image links and of every package that an image can hold |
 
 ## Measurements and records

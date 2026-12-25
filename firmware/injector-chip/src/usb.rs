@@ -83,7 +83,9 @@ pub fn tune(registers: &impl Registers) {
 /// What the registers of the controller say that is not as [`tune`] left it.
 pub fn controller_faults(registers: &impl Registers) -> Faults {
     let mut faults = Faults::NONE;
-    if registers.read(Register::LineStateTuning) != LINE_STATE_TUNING {
+    if registers.read(Register::LineStateTuning) != LINE_STATE_TUNING
+        || registers.read(Register::PullDownTrim) != PULL_DOWN_TRIM
+    {
         faults = faults.with(Faults::LINE_STATE);
     }
     let watchdog = registers.read(Register::StateWatchdog);
@@ -294,6 +296,13 @@ impl<'r, R: Registers> Keyboard<'r, R> {
     /// does not leave it alone that is a fault, and better at once than not at
     /// all.
     fn change(&self, mut change: impl FnMut()) {
+        // Without a configuration the endpoint is off, so that nothing is on its
+        // way, and the manual does not say whether the controller ever calls such
+        // an endpoint left alone.
+        if !self.has_configuration.get() {
+            change();
+            return;
+        }
         if alone(self.registers, KEYBOARD_ABORT, |_| change()).is_none() {
             change();
             self.is_stuck.set(true);
@@ -304,7 +313,8 @@ impl<'r, R: Registers> Keyboard<'r, R> {
 /// Carries out `change` while the controller leaves these endpoints alone and
 /// answers the board that they have nothing (section 12.7.5, EP_ABORT and
 /// EP_ABORT_DONE). `None` if the controller does not leave them. An interrupt
-/// may do the same with other endpoints in between: it puts EP_ABORT back.
+/// may do the same in between, and puts EP_ABORT back. With the same endpoints it
+/// makes the same change, and this one may then wait in vain for their bits.
 pub(crate) fn alone<R: Registers, T>(
     registers: &R,
     endpoints: u32,

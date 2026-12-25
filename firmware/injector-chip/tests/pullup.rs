@@ -82,7 +82,7 @@ fn attached() -> Chip {
 type Change = fn(&Chip);
 
 /// How the run before can have ended, from a chip whose pull-up is on.
-const ENDS: [(&str, Change); 6] = [
+const ENDS: [(&str, Change); 8] = [
     ("power, brown-out, the RUN pin", |chip| chip.lose_power()),
     ("the watchdog", |chip| chip.reset()),
     ("the watchdog and the boot ROM, which releases it", |chip| {
@@ -97,6 +97,17 @@ const ENDS: [(&str, Change); 6] = [
     ("the processor, while the clock has no source", |chip| {
         chip.phy.stopped.set(Some(PLL));
         chip.set(UsbClock, ASKED_TO_RUN);
+    }),
+    ("the processor, while the clock stops", |chip| {
+        chip.write(UsbClock, 0);
+    }),
+    ("the processor, while `off` stops its slow clock", |chip| {
+        chip.write(UsbClock, 0);
+        chip.wait(1000);
+        chip.write(UsbClockDivider, 4 << 16);
+        chip.write(UsbClock, RING << 5 | ASKED_TO_RUN);
+        chip.wait(1000);
+        chip.write(UsbClock, RING << 5);
     }),
 ];
 
@@ -171,7 +182,7 @@ fn every_way_to_turn_it_on_is_taken_back() {
 
 #[test]
 fn turning_it_off_never_turns_it_on_for_a_moment() {
-    let held_back: [(&str, Change); 5] = [
+    let held_back: [(&str, Change); 6] = [
         ("by an override", |chip| {
             chip.write(PhyOverride, PLUS.1);
             chip.write(SerialControl, STARTED);
@@ -189,6 +200,15 @@ fn turning_it_off_never_turns_it_on_for_a_moment() {
             chip.write(MainControl, CLOSED);
             chip.wait(1000);
             chip.write(SerialControl, STARTED);
+        }),
+        // They must not open before the slowest clock started and carried what
+        // `off` wrote.
+        ("by the latches, and the clock stands still", |chip| {
+            chip.write(MainControl, CLOSED);
+            chip.wait(1000);
+            chip.write(SerialControl, STARTED);
+            chip.wait(1000);
+            chip.write(UsbClock, 0);
         }),
         ("by a clock that stands still", |chip| {
             chip.write(UsbClock, 0);
@@ -271,13 +291,45 @@ fn it_does_not_wait_forever() {
     pullup::off(&chip);
     // Nothing is missing: only for the registers and for the latches.
     assert_eq!(chip.waited() - before, 2 * pullup::SETTLE);
+    // The controller leaves its reset at the last look, or never.
+    for (lingers, waits) in [(7200, 15_000), (u32::MAX, 13_000)] {
+        chip.reset();
+        chip.phy.lingers.set(lingers);
+        let before = chip.waited();
+        pullup::off(&chip);
+        assert_eq!(chip.waited() - before, waits);
+        assert_eq!(pullup::is_on(&chip), lingers == u32::MAX);
+    }
+}
+
+#[test]
+fn a_controller_that_stays_in_its_reset_is_left_alone() {
+    let chip = attached();
     chip.reset();
-    // Without a clock the controller does not leave its reset.
-    chip.phy.stopped.set(Some(RING));
-    let before = chip.waited();
-    pullup::off(&chip);
-    assert_eq!(chip.waited() - before, 13_000);
+    chip.phy.lingers.set(u32::MAX);
+    chip.before(MainControl, |chip| assert_ne!(chip.get(ResetDone), 0));
+    for _ in 0..2 {
+        pullup::off(&chip);
+        assert!(chip.is_pulled_up() && pullup::is_on(&chip));
+    }
+    for (register, _) in chip.writes() {
+        let elsewhere = matches!(register, Reset | UsbClock | UsbClockDivider);
+        assert!(elsewhere, "{register:?}");
+    }
+    // Nor does `off` say that it carried anything.
+    chip.set(ResetDone, CONTROLLER);
+    chip.set(MainControl, RUNS);
     assert!(pullup::is_on(&chip));
+}
+
+#[test]
+fn a_clock_that_does_not_stop_keeps_its_source() {
+    let chip = attached();
+    chip.phy.stopped.set(Some(PLL));
+    chip.write(UsbClock, 0);
+    pullup::off(&chip);
+    assert_eq!(chip.get(UsbClock), CLOCK_RUNS);
+    assert!(chip.is_pulled_up() && pullup::is_on(&chip));
 }
 
 /// Stops the clock of the controller and the source that `off` would give it.
@@ -294,7 +346,7 @@ fn without_a_clock_it_stays_on_and_counts_as_on() {
     let before = chip.waited();
     pullup::off(&chip);
     // The controller left its reset long ago.
-    assert_eq!(chip.waited() - before, 3 * pullup::SETTLE);
+    assert_eq!(chip.waited() - before, 5 * pullup::SETTLE);
     assert!(chip.is_pulled_up() && pullup::is_on(&chip));
     // The clock of the library carries what `off` wrote.
     library_init(&chip);
@@ -330,6 +382,7 @@ fn what_cannot_be_told_counts_as_on() {
         (SerialControl, PULL_UP),
         (SerialControl, DIRECT),
         (UsbClock, ASKED_TO_RUN),
+        (UsbClock, CLOCK_RUNS),
         (Muxing, TO_PHY & !1),
         // Another than the controller has a say.
         (Muxing, AS_GPIO | TO_PHY),
@@ -337,6 +390,13 @@ fn what_cannot_be_told_counts_as_on() {
         let chip = ready();
         chip.set(register, value);
         assert!(pullup::is_on(&chip), "{register:?}: {value:#x}");
+    }
+    // The clock stands still, with each divider that the library may set.
+    for divider in 1..=4 {
+        let chip = ready();
+        chip.set(UsbClock, 0);
+        chip.set(UsbClockDivider, divider << 16);
+        assert!(pullup::is_on(&chip), "divider {divider}");
     }
     // Any override counts. The other bits have no meaning.
     for bit in 0..32 {

@@ -34,10 +34,11 @@ const AS_GPIO: u32 = 1 << 4;
 const SOFTCON: u32 = 1 << 3;
 const TO_PHY: u32 = 1;
 
-/// Section 8.1.7, CLK_USB_CTRL: the clock runs, it is asked to run, and its
-/// source is the ring oscillator.
+/// Section 8.1.7, CLK_USB_CTRL: the clock runs, it is asked to run, both, and
+/// its source is the ring oscillator.
 const RUNS: u32 = 1 << 28;
 const ENABLE: u32 = 1 << 11;
+const GOES_ON: u32 = RUNS | ENABLE;
 const RING: u32 = 2 << 5;
 
 /// Section 8.1.7, CLK_USB_DIV: a quarter of the ring oscillator, which the boot
@@ -51,14 +52,15 @@ const QUARTER: u32 = 4 << 16;
 /// clock (`src/clocks.rs`, lines 1226 and 1242).
 const CARRIED: u32 = 5 << 16;
 
-/// How often to look whether the controller left its reset, and the cycles of
-/// the processor between two looks.
+/// How often to look again whether the controller left its reset, and the cycles
+/// of the processor between two looks.
 const LOOKS: u32 = 100;
 const BETWEEN_LOOKS: u32 = 100;
 
 /// How long to wait, in cycles of the processor, until the clock of the
-/// controller started or stopped, or carried a register to the latches. Two
-/// cycles of it are enough (sections 8.1.3.2 and 12.7.3.9). At 150 MHz this is
+/// controller started, until it stopped, or until it carried a register to the
+/// latches. Each takes up to three cycles of that clock (sections 8.1.3.2,
+/// 8.1.6.1, and 12.7.3.9), so each gets a wait of its own. At 150 MHz this is
 /// more than three cycles of the slowest clock that is started here, a quarter
 /// of 2.3 MHz: the ring oscillator gives at least 4.6 MHz with the divider of
 /// its reset, 8 (sections 8.3.1 and 8.3.7), and the library's `init` sets 16
@@ -70,36 +72,43 @@ pub const SETTLE: u32 = 1000;
 /// clocks, while the USB device runs, and in an exception. The device does not
 /// work afterwards, but the library may go on with it.
 ///
-/// It asks [`Registers::wait`] for 13,000 cycles of the processor at most. On the
-/// chip they are three times as many, 0.26 ms at 150 MHz, since a turn of the
-/// loop that waits takes three cycles and not one (section 3.7.4.9.7). [`is_on`]
-/// says whether it worked.
+/// It asks [`Registers::wait`] for 15,000 cycles of the processor at most. On the
+/// chip they are three times as many, 0.3 ms at 150 MHz, since a turn of the loop
+/// that waits takes three cycles and not one (section 3.7.4.9.7). [`is_on`] says
+/// whether it worked.
 pub fn off(registers: &impl Registers) {
     let resets = registers.read(Register::Reset);
-    if resets & CONTROLLER == 0 {
-        // Before the clock may start below: it would carry on what was asked
-        // for while it stood still.
-        ask_for_none(registers);
-    } else {
+    if resets & CONTROLLER != 0 {
         // Section 7.5.3, RESET: only out of its reset can the controller open
         // the latches. The reset left registers that ask for no pull-up
         // (section 12.7.5). The bit is set only until the library's `init`, so
         // nobody else changes the register in between.
         registers.write(Register::Reset, resets & !CONTROLLER);
+    } else if registers.read(Register::ResetDone) & CONTROLLER != 0 {
+        // Before the clock may start below: it would carry on what was asked
+        // for while it stood still. A controller that has not left its reset
+        // yet asks for nothing.
+        ask_for_none(registers);
     }
     let clock = registers.read(Register::UsbClock);
-    if clock & RUNS != 0 {
+    if clock & GOES_ON == GOES_ON {
         open_latches(registers);
+        return;
+    }
+    // It may be about to start or to stop, and its source must not change before
+    // it stands still (section 8.1.3.2). A clock whose source is gone never does.
+    registers.write(Register::UsbClock, clock & !ENABLE);
+    registers.wait(SETTLE);
+    if registers.read(Register::UsbClock) & RUNS != 0 {
         return;
     }
     // The controller requires its clock (section 12.7.3.1), perhaps also to
     // leave its reset: without the clock the library's `init` would not wait for
     // that (`src/clocks.rs`, lines 1244 to 1247). The ring oscillator runs from
-    // the reset on (section 8.3.1). The source and the divider change while the
-    // clock stands still (section 8.1.3.2).
-    registers.write(Register::UsbClock, RING);
+    // the reset on (section 8.3.1).
     registers.write(Register::UsbClockDivider, QUARTER);
     registers.write(Register::UsbClock, RING | ENABLE);
+    registers.wait(SETTLE);
     let carried = open_latches(registers);
     // Back to what was there, but for the divider, which the library sets first.
     // It sets the source and starts the clock with one write (`src/clocks.rs`,
@@ -131,13 +140,16 @@ fn ask_for_none(registers: &impl Registers) {
     registers.write(Register::Muxing, TO_PHY | SOFTCON);
 }
 
-/// Lets the registers through to the resistor, and says whether the clock ran.
-/// Without it nothing gets there.
+/// Lets the registers through to the resistor, and says whether they got there:
+/// not from a controller that stays in its reset, and not without its clock.
 fn open_latches(registers: &impl Registers) -> bool {
-    for _ in 0..LOOKS {
-        if registers.read(Register::ResetDone) & CONTROLLER != 0 {
-            break;
+    let mut looks = 0;
+    while registers.read(Register::ResetDone) & CONTROLLER == 0 {
+        if looks == LOOKS {
+            // The manual does not say what a read or a write does in the reset.
+            return false;
         }
+        looks += 1;
         registers.wait(BETWEEN_LOOKS);
     }
     // The latches must not open on what the registers said before.
@@ -155,13 +167,19 @@ fn open_latches(registers: &impl Registers) -> bool {
 }
 
 /// Whether the pull-up is on, or could be: `false` only when the registers of
-/// the controller reach the resistor and none of them asks for it. It cannot see
-/// that the source of a clock has stopped while the clock says that it runs.
+/// the controller reach the resistor and none of them asks for it.
+///
+/// It cannot see two cases, and this image leads to neither: the clock says that
+/// it runs while its source has stopped, or it stands still with the divider that
+/// [`off`] leaves, but the registers were changed since. Here only `off` stops
+/// the clock, and before anything writes the registers, the library's `init` sets
+/// another divider and starts the clock.
 pub fn is_on(registers: &impl Registers) -> bool {
     let has = |register, bits| registers.read(register) & bits != 0;
-    // A clock that stands still carries nothing, but may have done so in `off`.
-    let carried =
-        has(Register::UsbClock, RUNS) || registers.read(Register::UsbClockDivider) == CARRIED;
+    // A clock that stands still or stops carries nothing, but may have done so in
+    // `off`.
+    let carried = registers.read(Register::UsbClock) & GOES_ON == GOES_ON
+        || registers.read(Register::UsbClockDivider) == CARRIED;
     !carried
         || !has(Register::ResetDone, CONTROLLER)
         || has(Register::MainControl, CLOSED)

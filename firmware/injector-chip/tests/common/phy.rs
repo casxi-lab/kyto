@@ -19,11 +19,17 @@ const ENABLE: u32 = 1 << 11;
 /// Its source: the ring oscillator. The others stand for the PLL.
 const RING: u32 = 2;
 
-/// Two cycles of each source in cycles of the processor at 150 MHz. The ring
-/// oscillator is at 2.3 MHz at least: half of the 4.6 MHz of section 8.3.1, since
-/// the library doubles its divider. The PLL is at 48 MHz.
-const TWO_OF_RING: u32 = 131;
-const TWO_OF_PLL: u32 = 7;
+/// The processor and each source in kHz. The ring oscillator is at 2.3 MHz at
+/// least: half of the 4.6 MHz of section 8.3.1, since the library doubles its
+/// divider.
+const PROCESSOR: u32 = 150_000;
+const SLOWEST_RING: u32 = 2_300;
+const PLL: u32 = 48_000;
+
+/// The cycles of the clock in which it starts or stops (section 8.1.6.1), and in
+/// which a register gets to the latches (section 12.7.3.9).
+const TO_START: u32 = 3;
+const TO_CARRY: u32 = 2;
 
 /// The cycles of the processor until the controller left its reset.
 const RELEASED: u32 = 3000;
@@ -36,6 +42,8 @@ pub struct Phy {
     pub slow_latches: Cell<bool>,
     /// The source in CLK_USB_CTRL that was stopped.
     pub stopped: Cell<Option<u32>>,
+    /// How much longer than `RELEASED` the controller stays in its reset.
+    pub lingers: Cell<u32>,
     started: Cell<u32>,
     released: Cell<u32>,
     coming: RefCell<Vec<Step>>,
@@ -57,6 +65,15 @@ fn source(clock: u32) -> u32 {
     clock >> 5 & 0b111
 }
 
+/// Spends what is `left` on something that takes `needed` cycles, and says
+/// whether it is `done`.
+fn is_done(done: &Cell<u32>, needed: u32, left: &mut u32) -> bool {
+    let spent = needed.saturating_sub(done.get()).min(*left);
+    done.set(done.get() + spent);
+    *left -= spent;
+    done.get() >= needed
+}
+
 #[allow(dead_code, reason = "each test file uses a part")]
 impl Chip {
     /// Whether `D+` is pulled up, or something else can hold it high.
@@ -74,24 +91,26 @@ impl Chip {
         self.set(Reset, 0x1fff_ffff);
         self.set(UsbClock, 0);
         self.set(UsbClockDivider, 1 << 16);
+        self.phy.started.set(0);
         self.reset_controller();
     }
 
     /// A reset that clears the latches as well.
     pub fn lose_power(&self) {
         self.phy.on.set(false);
+        self.phy.asked.set(false);
         self.reset();
     }
 }
 
 impl Chip {
     /// The latches close before the registers get their reset values (section
-    /// 12.7.5), so they keep the pull-up.
+    /// 12.7.5), so they keep the pull-up. Those values too need the clock to get to
+    /// the latches.
     pub(super) fn reset_controller(&self) {
         self.phy.closed.set(true);
         self.phy.released.set(0);
-        self.phy.coming.take();
-        self.phy.asked.set(false);
+        self.phy.coming.replace(vec![Step::Asked(false)]);
         self.phy.direct.set(0);
         self.set(ResetDone, 0);
         self.set(MainControl, 1 << 2);
@@ -108,18 +127,18 @@ impl Chip {
     }
 
     /// What CLK_USB_CTRL holds after a write. The source must not change while
-    /// the clock runs or stays enabled (section 8.1.3.2). The ring oscillator is
-    /// at up to 96 MHz, and the controller must get less than 48 MHz from it.
+    /// the clock runs or is enabled (section 8.1.3.2). The ring oscillator is at
+    /// up to 96 MHz, and the controller must get less than 48 MHz from it.
     pub(super) fn clock(&self, value: u32) -> u32 {
         let old = self.get(UsbClock);
         let value = value & !RUNS;
-        let goes_on = old & RUNS | old & value & ENABLE != 0;
-        assert!(!goes_on || source(old) == source(value), "a glitch");
+        let stands_still = old & (RUNS | ENABLE) == 0;
+        assert!(stands_still || source(old) == source(value), "a glitch");
         if value & ENABLE == 0 {
             self.phy.started.set(0);
         } else {
             let ring = source(value) == RING;
-            assert!(!ring || self.get(UsbClockDivider) >> 16 > 2, "too fast");
+            assert!(!ring || self.divider() > 2, "too fast");
         }
         value | old & RUNS
     }
@@ -176,45 +195,50 @@ impl Chip {
         }
     }
 
-    /// The cycles of the processor until a register is at the latches, or the
-    /// clock started or stopped: two cycles of the clock, behind its divider
-    /// (sections 8.1.3.2 and 12.7.3.9).
-    fn late(&self) -> u32 {
-        let ring = source(self.get(UsbClock)) == RING;
-        let two = if ring { TWO_OF_RING } else { TWO_OF_PLL };
-        two * (self.get(UsbClockDivider) >> 16)
+    /// INT in CLK_USB_DIV: 0 divides by one more than its maximum (section 8.1.7).
+    fn divider(&self) -> u32 {
+        match self.get(UsbClockDivider) >> 16 & 0xf {
+            0 => 16,
+            divider => divider,
+        }
     }
 
-    /// To be called when this many cycles of the processor went by.
+    /// The cycles of the processor in so many of the clock, behind its divider.
+    fn late(&self, cycles: u32) -> u32 {
+        let ring = source(self.get(UsbClock)) == RING;
+        let khz = if ring { SLOWEST_RING } else { PLL };
+        (PROCESSOR * cycles * self.divider()).div_ceil(khz)
+    }
+
+    /// To be called when this many cycles of the processor went by. One thing
+    /// waits for the other: the clock starts, the controller leaves its reset,
+    /// and only what is left then carries the registers.
     pub(super) fn clock_goes_on(&self, cycles: u32) {
-        let late = self.late();
-        let mut clock = self.get(UsbClock);
-        if clock & (RUNS | ENABLE) == ENABLE && self.phy.stopped.get() != Some(source(clock)) {
-            let started = self.phy.started.get() + cycles;
-            self.phy.started.set(started);
-            if started >= late {
-                clock |= RUNS;
-                self.set(UsbClock, clock);
-            }
-        }
-        if clock & RUNS == 0 {
+        let phy = &self.phy;
+        let clock = self.get(UsbClock);
+        if phy.stopped.get() == Some(source(clock)) {
             return;
         }
         if clock & ENABLE == 0 {
-            if cycles >= late {
+            if cycles >= self.late(TO_START) {
                 self.set(UsbClock, clock & !RUNS);
             }
             return;
         }
-        if self.get(Reset) & CONTROLLER == 0 {
-            let released = self.phy.released.get() + cycles;
-            self.phy.released.set(released);
-            if released >= RELEASED {
-                self.set(ResetDone, CONTROLLER);
+        let mut left = cycles;
+        if clock & RUNS == 0 {
+            if !is_done(&phy.started, self.late(TO_START), &mut left) {
+                return;
             }
+            self.set(UsbClock, clock | RUNS);
         }
-        if cycles >= late {
-            for step in self.phy.coming.take() {
+        let released = RELEASED.saturating_add(phy.lingers.get());
+        if self.get(Reset) & CONTROLLER != 0 || !is_done(&phy.released, released, &mut left) {
+            return;
+        }
+        self.set(ResetDone, CONTROLLER);
+        if left >= self.late(TO_CARRY) {
+            for step in phy.coming.take() {
                 self.step(step);
             }
         }

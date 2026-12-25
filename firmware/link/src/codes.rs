@@ -189,7 +189,8 @@ pub struct Faults(u8);
 
 impl Faults {
     pub const NONE: Faults = Faults(0);
-    /// The register that tunes the USB line states does not hold its value.
+    /// A register that tunes the USB lines does not hold its value: that of the
+    /// line states or that of the pull-downs.
     pub const LINE_STATE: Faults = Faults(1);
     /// The watchdog would not reset the parts that it must.
     pub const WATCHDOG_SCOPE: Faults = Faults(1 << 1);
@@ -197,7 +198,8 @@ impl Faults {
     pub const WATCHDOG_PAUSE: Faults = Faults(1 << 2);
     /// The pull-up does not read back as it was set.
     pub const PULL_UP: Faults = Faults(1 << 3);
-    /// The USB controller says that its own state machine hung.
+    /// The USB controller says that its own state machine hung, did not leave an
+    /// endpoint alone in time, or is not as it was set.
     pub const CONTROLLER: Faults = Faults(1 << 4);
 
     const ALL: u8 = (1 << 5) - 1;

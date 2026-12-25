@@ -37,8 +37,14 @@ pub fn restart(why: Reset) -> ! {
     }
 }
 
-/// In the interrupt of the USB controller, before the handler of the library.
+/// In the interrupt of the USB controller, before the handler of the library:
+/// what waits is to be kept back as soon as it can.
 pub struct BoardWentOn;
+
+/// After that handler. It turns the interrupt off that a SETUP packet asks for,
+/// and one that came only after the first look would find nobody to keep back
+/// what waits.
+pub struct BoardWentOnSince;
 
 #[allow(
     unsafe_code,
@@ -47,6 +53,17 @@ pub struct BoardWentOn;
 impl Handler<USBCTRL_IRQ> for BoardWentOn {
     // SAFETY: it may be called at any time: it touches no memory of the program,
     // and its registers as `injector_chip` lets an interrupt do.
+    unsafe fn on_interrupt() {
+        injector_chip::board_went_on(&Hardware);
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "the only function of this trait of the library is unsafe"
+)]
+impl Handler<USBCTRL_IRQ> for BoardWentOnSince {
+    // SAFETY: as above.
     unsafe fn on_interrupt() {
         injector_chip::board_went_on(&Hardware);
     }

@@ -23,12 +23,17 @@ const BUS_RESET: u32 = 1 << 19;
 /// SIE_STATUS, RX_TIMEOUT.
 const NO_ACKNOWLEDGMENT: u32 = 1 << 27;
 
+/// The time at the start of a test.
 const NOW: u64 = 1_234_567;
 const TICKET: u32 = 7;
 const TAKEN: Input = Input::Report(TICKET, Outcome::Taken { taken_us: NOW });
 
+thread_local! {
+    static CLOCK: Cell<u64> = const { Cell::new(NOW) };
+}
+
 fn now() -> u64 {
-    NOW
+    CLOCK.get()
 }
 
 /// The library's endpoint of the keyboard.
@@ -241,4 +246,9 @@ fn the_time_before_the_connection_does_not_count() {
     chip.set(FrameNumber, 701);
     assert_eq!(connected.look()[1], frames(Frames::Running));
     assert_eq!(connected.event(), None);
+    // The board stops the bus, and nothing but the time shows it.
+    CLOCK.set(NOW + 4_999);
+    assert_eq!(connected.look()[1], frames(Frames::Running));
+    CLOCK.set(NOW + 5_000);
+    assert_eq!(connected.look()[1], frames(Frames::Stopped));
 }

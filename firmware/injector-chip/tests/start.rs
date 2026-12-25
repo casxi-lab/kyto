@@ -72,6 +72,8 @@ fn started_is_said_only_after_the_pull_up_was_turned_off() {
             // The library can wait here for a crystal that does not run.
             assert!(!chip.is_pulled_up());
             assert_eq!(watchdog::faults(&chip), Faults::NONE);
+            // Then the watchdog ends it, and the next start counts on from this.
+            assert_eq!(chip.get(Scratch0), 2);
             if on_again {
                 connect(&chip);
             }
@@ -169,6 +171,8 @@ fn the_pull_up_is_off_before_the_chip_restarts() {
         let writes = chip.writes();
         let (last, value) = writes.last().unwrap();
         assert_eq!((*last, value >> 31), (WatchdogControl, 1));
+        let last = |register| writes.iter().rposition(|(written, _)| *written == register);
+        assert!(last(MainControl).is_some() && last(MainControl) < last(Scratch1));
         // The reset keeps the latches as they are, and the next start knows.
         chip.reset();
         assert!(!chip.is_pulled_up());

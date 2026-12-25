@@ -1458,6 +1458,19 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
         *at -= 510;
     }
     assert!(!stalled(&cut, limit, limit));
+    // A run that is busy with another device can end the cold boot long after
+    // the boot timeout, from which on it takes no frame. The last frame came 11
+    // ms before the timeout, or 215 ms.
+    let mut busy = passing();
+    busy.retain(|(at, _)| *at <= 2745 || *at >= 3310);
+    let timeout = "boot_timeout_ms = 670";
+    for (frames, stalls) in [(15, false), (3, true)] {
+        let mut busy = busy.clone();
+        busy.extend((0..frames).map(|n| (2751 + 17 * n, Act::Frame(OLD))));
+        busy.sort_by_key(|(at, _)| *at);
+        let found = stalled(&busy, "boot_timeout_ms = 60000", timeout);
+        assert_eq!(found, stalls, "{frames} frames");
+    }
     // A step without a key sees no frame before its start: nothing tells
     // before two frame periods, 33.3 ms, have passed.
     let mut blind = passing();
@@ -1468,6 +1481,10 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
         let found = stalled(&blind, "timeout_ms = 1000, since = \"none\"", &to);
         assert_eq!(found, stalls, "{timeout} ms");
     }
+    // Nor does the boot timeout tell when it ends the wait after 40 ms, just as
+    // the end of the cold boot does not.
+    let timeout = "boot_timeout_ms = 420";
+    assert!(!stalled(&blind, "boot_timeout_ms = 60000", timeout));
 }
 
 #[test]
@@ -1619,6 +1636,10 @@ fn reading_checks_what_ties_the_new_keys_together() {
         ("/series/previous_sha256".into(), |r| {
             r.series.as_mut().unwrap().previous_sha256 = None
         }),
+        // The first part comes after none.
+        ("/series/previous_sha256".into(), |r| {
+            r.series.as_mut().unwrap().index = 0
+        }),
         ("/bench/devices".into(), |r| r.bench.devices.swap(0, 1)),
         ("/bench/devices".into(), |r| {
             r.bench
@@ -1675,6 +1696,9 @@ fn reading_checks_what_ties_the_new_keys_together() {
         (at("measurements/0/voltage"), |r| {
             let seen = &mut boot(r).measurements[0];
             (seen.samples, seen.lost) = (8, 1);
+        }),
+        (at("measurements/0/file_sha256"), |r| {
+            boot(r).measurements[0].file_sha256 = None
         }),
         (at("measurements/0/file"), |r| {
             boot(r).measurements[0].file = Some("supply-0-0-1.txt".into())
@@ -1935,6 +1959,13 @@ fn a_look_that_a_step_never_took_does_not_pass_it() {
     };
     assert_eq!(lasts(3245), []);
     assert!(lasts(3246).contains(&fails("step.region", 3)));
+    // The match of step 3, at 2768, is a millisecond after the boot timeout.
+    let matched = |timeout: u64| {
+        let to = format!("boot_timeout_ms = {timeout}");
+        let plan = plan_text().replace("boot_timeout_ms = 60000", &to);
+        !failures(&planned(&passing(), &plan)).contains(&fails("step.region", 3))
+    };
+    assert!(matched(438) && !matched(437));
 }
 
 #[test]

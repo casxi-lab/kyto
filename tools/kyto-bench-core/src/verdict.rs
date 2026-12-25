@@ -18,8 +18,8 @@ use crate::plan::{BOARD_MARKER, End, Entry, Picture};
 use crate::power::{self, Needs, nanos};
 use crate::progress::{released_early, taken_in_time};
 use crate::receipt::{
-    Check, Command, EndReason, EntryRecord, Event, EventKind, KeyAction, Outcome, PayloadFile,
-    Receipt, Taken, Unmet, UsbLoad, UsbState, Verdict,
+    Check, EndReason, EntryRecord, Event, EventKind, KeyAction, Outcome, PayloadFile, Receipt,
+    Taken, Unmet, UsbLoad, UsbState, Verdict,
 };
 use crate::records::SystemLogSeen;
 use crate::steps::{Action, InjectStep, SendStep, Step};
@@ -216,12 +216,8 @@ impl Judging<'_> {
 
     /// `boot.end` (VERD-R06).
     fn boot_end(&mut self) {
-        let (entry, events, lines) = (self.c.entry, self.c.events, self.lines);
-        let on = events
-            .iter()
-            .find(|e| power::command(e) == Some(Command::On));
-        let timeout = nanos(entry.boot_timeout_ms);
-        let deadline = on.map_or(0, |on| on.at_ns.saturating_add(timeout));
+        let (entry, lines) = (self.c.entry, self.lines);
+        let deadline = power::boot_timeout(entry, self.c.events).unwrap_or(0);
         // Only a complete line of the end marker ends a cold boot.
         let complete = |m: &MarkerSeen| self.line(m.line).is_some_and(|at| lines[at].terminated);
         let ends = |name: &str| {

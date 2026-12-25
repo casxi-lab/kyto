@@ -1,6 +1,7 @@
 //! The commands that use a bench without a run, and write no receipt.
-//! `power-off` switches the supply off once, without a retry, and waits for
-//! readings to confirm it; it takes no lock and does not stop for an
+//! `power-off` disconnects the keyboard of the injector, on a bench with one,
+//! and switches the supply off once, without a retry, and waits for readings
+//! to confirm it; it takes no lock and does not stop for an
 //! interrupt. `publish` checks the payload of one entry of a run plan,
 //! stages it and checks the staged copy, as a run does, then makes it the
 //! generation that the board is served, without a power command and only
@@ -28,20 +29,31 @@ receipt does not show this power off and is no evidence";
 const UNCHANGED: &str = "the board is served what it was served before";
 
 /// The command `power-off` on the bench of the instance configuration at
-/// `instance`; its exit status. A failure of a device, and readings that do
-/// not confirm the power off, are a fault of the bench.
+/// `instance`; its exit status. A failure of a device, an injector that does
+/// not say that it disconnected its keyboard and readings that do not confirm
+/// the power off are a fault of the bench.
 pub fn power_off(env: &dyn Env, instance: &Path) -> Result<u8, String> {
     let read = inputs::read_instance(instance, env.boards())?;
     let mut bench = env.open_bench(&read.board, &read.instance, &read.instance_dir)?;
     if env.bench_in_use(&read.instance) {
         env.say(IN_USE);
     }
-    let (confirmation, mut events) = (&read.instance.parameters().confirmation, Vec::new());
-    let off = run::power_off_confirmed(&mut bench, confirmation, &mut events, 0);
+    let (parameters, mut events) = (read.instance.parameters(), Vec::new());
+    let off = run::power_off_confirmed(&mut bench, parameters, &mut events, 0);
     let last = last_reading(&events);
+    let silent = events.iter().any(|event| match event.event {
+        EventKind::Detach { confirmed, .. } => !confirmed,
+        _ => false,
+    });
+    if silent {
+        env.say("the injector did not say that it disconnected its keyboard");
+    }
     if off.is_some() {
         let _ = writeln!(io::stdout(), "OFF: readings confirmed it; {last}");
-        return Ok(PASS);
+        // Of the devices that a confirmed power off uses, only the injector
+        // can have failed.
+        let failed = say_failures(env, &events);
+        return Ok(if silent || failed { BENCH_FAULT } else { PASS });
     }
     say_failures(env, &events);
     let sent = (events.iter()).any(|event| matches!(event.event, EventKind::Power { .. }));
@@ -49,7 +61,7 @@ pub fn power_off(env: &dyn Env, instance: &Path) -> Result<u8, String> {
         env.say("the power off was not sent");
         return Ok(BENCH_FAULT);
     }
-    let within = confirmation.off_timeout_ms;
+    let within = parameters.confirmation.off_timeout_ms;
     env.say(&format!(
         "readings did not confirm the power off within {within} ms; {last}"
     ));

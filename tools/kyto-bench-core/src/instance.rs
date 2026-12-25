@@ -54,7 +54,7 @@ const MAX_TIMEOUT_MS: u64 = 3_600_000;
 pub(crate) const MAX_SIDE: u32 = 65_535;
 
 /// The key in a table of `[local]` that says which device of the host it is.
-const BIND: &str = "bind";
+pub const BIND: &str = "bind";
 
 /// Where the board finds its files over TFTP: instance values that a public
 /// receipt never shows.

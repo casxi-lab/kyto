@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::instance::{CaptureParameters, Parameters};
 use crate::plan::{Entry, MAX_PICTURE_PIXELS, Picture, Region};
-use crate::power::nanos;
+use crate::power::{self, nanos};
 use crate::progress::{Outcome, taken_in_time};
 use crate::receipt::{Base64, Event, EventKind, KeyAction, SignalSeen, Unmet};
 use crate::region::{Brightness, Reading, cut};
@@ -186,11 +186,13 @@ impl<'a> Shown<'a> {
         Some(self.started(step)?.saturating_add(nanos(expect.timeout_ms)))
     }
 
-    /// When the cold boot ended, once it has.
-    fn end(&self) -> Option<u64> {
+    /// After which time no step looks at a frame: the boot timeout or, when it
+    /// came first, the end of the cold boot.
+    fn over(&self) -> Option<u64> {
         let mut events = self.events.iter();
         let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
-        end.map(|event| event.at_ns)
+        let timeout = power::boot_timeout(self.entry, self.events);
+        end.map(|end| end.at_ns).into_iter().chain(timeout).min()
     }
 
     /// Whether the region of `step` matched in `look`.
@@ -209,7 +211,7 @@ impl<'a> Shown<'a> {
     /// The looks that `step` can have taken: its baseline, which came by the
     /// time its key was sent, and, unless it failed at once, those all of
     /// whose frames came from then on or, without a key, from its start on,
-    /// until its time was over or the cold boot ended.
+    /// until its time, or that of the cold boot, was over.
     fn looks(&self, step: usize) -> (Option<&'a Look>, Vec<&'a Look>) {
         let key = key_of(self.entry.steps(), step);
         let from = match key {
@@ -219,7 +221,7 @@ impl<'a> Shown<'a> {
         let Some(from) = from else {
             return (None, Vec::new());
         };
-        let ends = self.limit(step).into_iter().chain(self.end());
+        let ends = self.limit(step).into_iter().chain(self.over());
         let until = ends.min().unwrap_or(u64::MAX);
         let looks = self.display.map_or(&[][..], |display| &display.looks);
         let own = looks.iter().filter(|look| look.step == step);
@@ -440,7 +442,7 @@ impl<'a> Shown<'a> {
     }
 
     /// When `step`, which started and has no match, stopped looking: when its
-    /// time was over or the cold boot ended. One that failed at once did not
+    /// time, or that of the cold boot, was over. One that failed at once did not
     /// wait: what counts for it is what came until its key was sent.
     fn looked_until(&self, step: usize) -> Option<u64> {
         if self.fails_at_once(step, self.looks(step).0) {
@@ -448,7 +450,7 @@ impl<'a> Shown<'a> {
             return Some(self.pressed(key)?.0);
         }
         let limit = self.limit(step)?;
-        Some(self.end().map_or(limit, |end| end.min(limit)))
+        Some(self.over().map_or(limit, |over| over.min(limit)))
     }
 
     /// Whether the capture device stalled while `step`, which has no match,
@@ -598,7 +600,9 @@ impl<'a> Watcher<'a> {
         self.full
     }
 
-    /// Takes the frame `sequence` of the board, which arrived at `at_ns`.
+    /// Takes the frame `sequence` of the board, which arrived at `at_ns`. The
+    /// caller gives the frames in the order in which they arrived, and none
+    /// that arrived after the end of the cold boot; nothing here checks that.
     pub fn frame(&mut self, sequence: u64, at_ns: u64, bytes: Vec<u8>) {
         let frame = FrameSeen { sequence, at_ns };
         if let Some((last, _)) = &self.newest
@@ -621,16 +625,17 @@ impl<'a> Watcher<'a> {
         self.newest = Some((frame, bytes));
     }
 
-    /// Takes `frame` as the baseline of each step whose key was sent after it
-    /// arrived, when the capture device gave it only then. Frames come in the
-    /// order in which they arrived, so the step has looked at none after it.
+    /// Takes `frame` as the baseline of each step whose key was not sent before
+    /// it arrived, when the capture device gave it only then. Frames come in the
+    /// order in which they arrived, so the step has looked at none that arrived
+    /// later.
     fn renew_baselines(&mut self, frame: FrameSeen, bytes: &[u8]) {
         if self.full {
             return;
         }
         let steps = self.entry.steps();
         let late = |(step, watch): &(&usize, &mut Watch)| {
-            frame.at_ns < watch.from && !watch.settled && key_of(steps, **step).is_some()
+            frame.at_ns <= watch.from && !watch.settled && key_of(steps, **step).is_some()
         };
         let late = self.watches.iter_mut().filter(late);
         let mut renewed = Vec::new();
@@ -921,5 +926,11 @@ mod tests {
         watcher.settle(3, &plan.pictures, parameters, &[]);
         watcher.frame(3, 7, frame());
         assert_eq!(seen(&watcher), ([2, 3], 2));
+        // One that arrived just when the key was sent did before the board
+        // could take it; the next one is no baseline.
+        watcher.frame(4, 10, frame());
+        assert_eq!(seen(&watcher), ([2, 4], 2));
+        watcher.frame(5, 11, frame());
+        assert_eq!(seen(&watcher), ([2, 4], 3));
     }
 }

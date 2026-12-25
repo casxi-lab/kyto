@@ -79,6 +79,31 @@ pub struct Series {
 }
 
 impl Series {
+    /// Part 0 of the series `id`, which is to have `count` parts when that is
+    /// known; `unrecorded` runs were started as this part before.
+    pub fn first(id: &str, count: Option<u64>, unrecorded: u64) -> Result<Self, ReceiptError> {
+        let first = Self {
+            id: id.into(),
+            index: 0,
+            count,
+            previous_sha256: None,
+            unrecorded,
+        };
+        first.check().map(|()| first)
+    }
+
+    /// The part after this one, whose receipt has the digest `receipt`;
+    /// `unrecorded` runs were started as the next part before.
+    pub fn next(&self, receipt: Sha256, unrecorded: u64) -> Result<Self, ReceiptError> {
+        let next = Self {
+            index: self.index.saturating_add(1),
+            previous_sha256: Some(receipt),
+            unrecorded,
+            ..self.clone()
+        };
+        next.check().map(|()| next)
+    }
+
     pub(crate) fn check(&self) -> Result<(), ReceiptError> {
         check! {
             "/series/id" => is_name(&self.id), "the id is a name";
@@ -253,9 +278,7 @@ impl PictureRecord {
     /// Whether this is the record of `picture` and holds its pixels.
     pub(crate) fn is_of(&self, picture: &Picture) -> bool {
         let pixels = &self.pixels_base64.0;
-        self == &Self::new(picture, pixels.clone())
-            && pixels.len() as u64 == 3 * picture.pixels()
-            && self.sha256.matches(pixels)
+        self == &Self::new(picture, pixels.clone()) && picture.is(pixels)
     }
 }
 

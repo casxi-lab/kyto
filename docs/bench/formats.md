@@ -17,13 +17,15 @@ and checks public versions.
 The command of the tool, `kyto-bench`, has three subcommands. `run` reads a
 run plan and an instance configuration, checks the payload of every entry,
 runs the plan on the bench that the configuration describes, and writes the
-receipt of the run, `receipt.json`, and its public version,
-`receipt.public.json`, into a new directory. `power-off` and `publish`
-switch the supply of a bench off and publish the payload of one entry, as
-[commands without a run](#commands-without-a-run) describes. The tool drives
-devices of four real kinds, one for each role, and devices of the kind
-`simulated` for every role, which the [local settings](#local-settings)
-describe; a bench's devices are all simulated or all real. From the
+receipt of the run, `receipt.json`, its public version,
+`receipt.public.json`, and the [samples of each
+measurement](#measurements-in-a-receipt) into a new directory. `power-off` and
+`publish` switch the supply of a bench off and publish the payload of one
+entry, as [commands without a run](#commands-without-a-run) describes. The
+tool drives devices of four real kinds, one for each role of version 1, and
+devices of the kind `simulated` for every role, which the
+[local settings](#local-settings) describe; a bench's devices are all
+simulated or all real. From the
 repository root, this command runs the example run plan on the simulated
 devices of the example instance configuration,
 [`tools/examples/instance.toml`](../../tools/examples/instance.toml), whose
@@ -42,18 +44,19 @@ It prints its result and the path of the receipt,
 `PASS: tools/target/example-run/receipt.json`. `--payload-root` is the
 directory that holds the `payload_dir` of every entry, and `--out` a
 directory that does not exist yet, which the command creates, so another
-run needs another one. The exit status gives the result:
+run needs another one. Four more options make the run one
+[part of a longer one](#parts-of-a-series). The exit status gives the result:
 
 | Status | Result |
 | --- | --- |
 | 0 | The run is `"PASS"` |
 | 1 | The run is `"FAIL"` |
-| 2 | A usage or input error: the command line is not valid, the run plan or the instance configuration cannot be read, a document does not pass its checks, the bench cannot be opened or the output directory cannot be created; or the receipt cannot be written, and the error gives the result of the run. No receipt is left: a receipt that cannot be written whole is removed |
+| 2 | A usage or input error: the command line is not valid, the run plan, the instance configuration, a picture of the plan or the receipt of the part before cannot be read, a document does not pass its checks, the bench cannot be opened or the output directory cannot be created; or the receipt cannot be written, and the error gives the result of the run. No receipt is left: a receipt that cannot be written whole is removed, and so are the samples written before it |
 | 3 | The run is `"BENCH FAULT"` |
 | 4 | The run was [refused](#refused-runs) before any power command; the receipt says why |
 | 5 | The receipt was written, but not its public version: the [leak check](#the-leak-check) refused it, and the error names the rule and the field of each value found, or it cannot be written, and the error says why. The receipt gives the verdict or the refusal |
-| 101 | The run stopped on an error of the tool itself, a panic. A panic while the entries ran switched the supply off once more and says on standard error whether readings confirmed it; one before them sent no power command. No receipt is left, and the output directory is removed |
-| 130 | An interrupt, SIGINT, SIGTERM or SIGHUP, stopped a run on a bench of real devices after the run opened the bench. One that came after the run's first power command let the cold boot under way end with its power off, then switched the supply off once more and says on standard error whether readings confirmed it; one before sent no power command, and gives this status even when staging the payloads then refused the run. No receipt is left, and the output directory is removed. An interrupt before the run opens the bench, while the inputs and the payload sources are read and checked, is not caught: it ends the process as the signal does by default and can leave the empty output directory |
+| 101 | The run stopped on an error of the tool itself, a panic. A panic while the entries ran switched the supply off once more and says on standard error whether readings confirmed it, also when the driver of the meter that takes these readings panics then; one before them sent no power command. No receipt is left, and the output directory is removed |
+| 130 | An interrupt, SIGINT, SIGTERM or SIGHUP, stopped a run on a bench of real devices after the run opened the bench. One that came after the run's first power command let the cold boot under way end with its power off, then switched the supply off once more and says on standard error whether readings confirmed it, also when the driver of the meter that takes these readings panics then; one before sent no power command, and gives this status even when staging the payloads then refused the run. No receipt is left, and the output directory is removed. An interrupt before the run opens the bench, while the inputs and the payload sources are read and checked, is not caught: it ends the process as the signal does by default and can leave the empty output directory |
 
 A message or result that cannot be written, as when nothing reads standard
 output or standard error any more, changes no exit status. The tool's own
@@ -62,23 +65,25 @@ messages on standard error start with `kyto-bench: `.
 ### Commands without a run
 
 `kyto-bench power-off --instance <file>` opens the bench of an instance
-configuration, sends one power off, without a retry, and takes readings
-until they confirm it, as a run confirms a power off, or `off_timeout_ms`
-has passed. It writes no receipt and does not stop for an interrupt. It
-takes no lock, so that it works while a run holds the bench; on a bench of
-real devices it first says when a run or a publication holds the
-[TFTP directory](#local-settings) of the bench, since that run's receipt
-does not show this power off and is no evidence. Such a run or
-publication also holds the meter's USB bridge, exclusively on macOS, the
+configuration, sends one power off, without a retry, and takes readings until
+they confirm it, as a run confirms a power off, or `off_timeout_ms` has passed.
+On a bench with an [injector](#instance-configurations-of-version-2) it tells
+the injector to disconnect its keyboard first, as a run does before every power
+off, and sends the power off whatever the injector says. It writes no receipt
+and does not stop for an interrupt. It takes no lock, so that it works while a
+run holds the bench; on a bench of real devices it first says when a run or a
+publication holds the [TFTP directory](#local-settings) of the bench, since
+that run's receipt does not show this power off and is no evidence. Such a run
+or publication also holds the meter's USB bridge, exclusively on macOS, the
 host of a bench, so `power-off` then still sends its power off but cannot
-confirm it and exits with 3; run `power-off` again once that run has ended
-to confirm the supply off. Its exit status:
+confirm it and exits with 3; run `power-off` again once that run has ended to
+confirm the supply off. Its exit status:
 
 | Status | Result |
 | --- | --- |
 | 0 | Readings confirmed the power off; standard output gives the last reading |
 | 2 | A usage or input error: the command line is not valid, the instance configuration cannot be read or does not pass its checks, or the bench cannot be opened |
-| 3 | `BENCH FAULT`: readings did not confirm the power off, or a device failed: the power switch, so that the power off was not sent, or the meter, such as one that cannot be opened, after it was sent; standard error says which, and whether the power off was sent, with the last reading |
+| 3 | `BENCH FAULT`: readings did not confirm the power off, or a device failed: the power switch, so that the power off was not sent, or the meter, such as one that cannot be opened, after it was sent; standard error says which, and whether the power off was sent, with the last reading. Or the injector did not say within `link_timeout_ms` that it disconnected its keyboard, also when readings confirmed the power off |
 | 101 | An error of the tool itself |
 
 `kyto-bench publish --plan <file> --instance <file> --payload-root <dir>
@@ -123,12 +128,11 @@ and their public versions are JSON; the other documents are TOML. The tool
 reads these two keys first, so a document of another format or version is
 refused with its format and version named. This version of the tool reads
 versions 1 and 2 of every document and writes receipts and their public
-versions in version 2; it runs documents of version 1 only, and
-[version 2](#version-2) is a draft. A document is checked against exactly the
-version it declares. Until
+versions in version 2; the sections before [version 2](#version-2) describe
+version 1. A document is checked against exactly the version it declares. Until
 a bench keeps the first record of a run made with a version of a format, that
-version may still change; from then on, any change to the format gives it a
-new version.
+version may still change; from then on, any change to the format gives it a new
+version.
 
 A run reads the run plan and the instance configuration once, into memory,
 and each source file of a payload once for each entry whose payload lists
@@ -681,8 +685,8 @@ required, and the list can be empty. `[devices]` holds no address, relay
 channel or local path. Reading a configuration checks only the form of
 `kind`. A run opens the device of each role with the driver of its kind, and
 a kind that the tool has no driver for is an input error. The tool has the
-kind `simulated` for every role, and for each role one kind of real device:
-`lcus-1`, `ina228-mcp2221`, `serial` and `tftp-directory`, which the
+kind `simulated` for every role, and for each of these four one kind of real
+device: `lcus-1`, `ina228-mcp2221`, `serial` and `tftp-directory`, which the
 [local settings](#local-settings) describe. A bench's devices are all
 simulated or all real, and a mix is an input error.
 
@@ -911,7 +915,7 @@ Each entry has these keys:
 | `payload_dir` | yes | The directory that holds the source files of the payload, below the payload root that a run is given: a relative path in the form of a payload name |
 | `payload` or `payload_pin` | exactly one of the two | `payload`, the payload files, at least one `{ name, sha256 }` of a payload name and its SHA-256, whose names keep the rule for the names in one list; or `payload_pin`, the name of a pinned set of the [instance configuration](#instance-configurations), whose files are the payload. An empty `payload` is an error, beside `payload_pin` too |
 | `cold_boots` | yes | 1 to 100 |
-| `boot_timeout_ms` | yes | The longest cold boot, counted from the power-on command, 1 ms to one hour |
+| `boot_timeout_ms` | yes | The longest cold boot, counted from the power-on command, 1 ms to one hour. The steps begin once readings confirmed the power on, so it has to be longer than that takes |
 | `end` | yes | When a cold boot [ends](#steps-and-the-end-of-a-cold-boot): `{ marker = "<marker>" }` or `"timeout"` |
 | `max_capture_bytes` | no | The most bytes a cold boot captures, 1 to 16777216; 4194304 when not given |
 | `[entries.firmware.<name>]` | no | The expected values of groups of the board's firmware version line `name`, as `<group> = "<value>"`, each value a line of text |
@@ -957,9 +961,10 @@ hour, of the send. Steps run in order:
   later step by the first line of its `after` marker that is read after the
   response of the step before it, which can be that response itself;
 - an armed step is sent once the chunk that holds its trigger line has been
-  read, and every chunk that the console holds already, stamped before the
-  run sends, which can end the cold boot first, at its capture limit or
-  once its boot timeout has passed;
+  read, and every chunk that the console held when the run looked last, at
+  most 4 ms before it begins to send ([work bounds](contract.md#work-bounds)),
+  which can end the cold boot first, at its capture limit or once its boot
+  timeout has passed;
 - its response is the first line that starts after the last byte received
   before the send and matches `expect`; it must be complete, ended by its
   LF, within `timeout_ms` of the send.
@@ -1912,15 +1917,21 @@ plan. Re-deriving gives:
 
 ## Version 2
 
-**This section is a draft: the tool reads all six formats of version 2 and
-writes its receipts and public versions, but it does not yet run a board
-description, an instance configuration or a run plan of version 2.** The
-section describes version 2 of the six formats,
-which adds what a bench needs to press keys, look at the board's display,
-choose how a board boots and measure its supply. Everything that this page
-says of version 1 holds for version 2 too, unless this section says
-otherwise. Version 2 takes no key of version 1 away and changes the meaning
-of none.
+This section describes version 2 of the six formats, which adds what a bench
+needs to press keys, look at the board's display, choose how a board boots and
+measure its supply. Everything that this page says of version 1 holds for
+version 2 too, unless this section says otherwise. Version 2 takes no key of
+version 1 away and changes the meaning of none.
+
+The tool runs documents of version 2 on simulated devices of every role. It
+has no driver yet for a real device of the roles `input`, `capture`,
+`boot_control` and `usb_loader`, for a real instrument, for measuring the
+supply with the real device of `power_confirmation`, or for finding a real
+device by its `bind`: an instance configuration of real devices with one of
+these is an input error. The simulated board of the command takes every key,
+shows a black display, takes a payload over USB at once and draws the same
+current whenever it is on; and a simulated device can have a `bind`, which
+finds nothing.
 
 ### Versions together
 
@@ -2227,7 +2238,8 @@ is not.
 
 - `bind` is a key of this format, which every driver takes beside its own. A
   driver whose settings name a port opens it only when that port belongs to
-  the bound device.
+  the bound device. No driver of a real device takes it yet: a configuration
+  that gives one is refused as an input error before anything is powered.
 - A device without `bind` is found as in version 1, so a driver that finds
   more than one of its kind opens none.
 - Two tables have the same `bind` only when another setting tells their
@@ -2332,10 +2344,10 @@ which presses a key and releases it `hold_ms` after the press was sent, or
   and the keyboard page `0x07` when left out; `"release_all"` has neither. A
   page or a usage that the injector cannot send is an input error;
 - `taken_within_ms`, the longest wait for the board to take a report, at most
-  `hold_ms` for a `"hold"`. A report that is not taken in time fails the step.
-  When that is the press of a `"hold"` and the cold boot goes on, its release
-  is sent all the same, `hold_ms` after the press, so that the key does not
-  stay held;
+  `hold_ms` for a `"hold"`; the boot timeout ends it too. A report that is not
+  taken in time fails the step. When that is the press of a `"hold"` and the
+  cold boot goes on, its release is sent all the same, `hold_ms` after the
+  press, so that the key does not stay held;
 - `label`, optional, a name for the step other than `none`, distinct in the
   entry, that says what it is for, such as `cancel`;
 - `trace`, optional, a line pattern with the group `value`, the number under
@@ -2353,6 +2365,13 @@ the work of the software under test, and a plan shows it by holding a key for
 some time. A modifier is a key like any other, by its usage. Keys that are
 still held when a cold boot ends are released as the keyboard is disconnected,
 which its `detach` event shows; no `inject` event records it.
+
+The keyboard stays connected until the cold boot ends, and no step disconnects
+it earlier. The pins of a Compute Module 5 that is off must have
+[no external voltage](../safety.md#6-pins-of-a-module-that-is-off), also while
+its 5 V supply is still on, so in an entry with `inject` steps the board must
+not shut itself down. The run does not check this. A plan that needs such a
+shutdown needs a change of this format first.
 
 **`expect_region`** names a region and waits until it shows what the step
 expects. It has `method` and its keys, as
@@ -2374,7 +2393,7 @@ expects. It has `method` and its keys, as
   A step that misses only this limit is done all the same, and the cold boot
   goes on and does not pass.
 
-The **baseline** of a step with a key is the last frame that arrived before
+The **baseline** of a step with a key is the last frame that had arrived when
 that key was sent. The step looks at the baseline and then at every frame
 until the first that matches, also at those that arrive while the steps in
 between run. When the region matches in the baseline already, it cannot show
@@ -2406,10 +2425,10 @@ next frames show too, not for one that comes and goes.
 
 Without a key, a step has no baseline and looks at the frames that arrive once
 it has started, and missing frames change nothing for it. No step looks at a
-frame that arrives after its `timeout_ms` is over or after the `end` event,
-also when the cold boot goes on: such a frame is not its match. A frame that
-never came is told apart from one that did not match, and both from a key that
-the board did not take.
+frame that arrives after its `timeout_ms` is over, also when the cold boot goes
+on, after the [boot timeout](#checks) or after the `end` event: such a frame is
+not its match. A frame that never came is told apart from one that did not
+match, and both from a key that the board did not take.
 
 #### Comparing a region
 
@@ -2458,12 +2477,16 @@ the receipt holds anyway; the receipt adds where each copy starts and ends.
 
 `measure` is a list of `{ meter, from, to, period_ms, max_lost }`: the name of
 an item of `[[meters]]`; optional markers that bound the stretch; the time
-between samples, 10 ms to one minute; and the most samples that may be
-missing, 0 when left out. A measurement never decides a verdict: an entry with
-one that failed, or without any, can pass. A device that serves two stretches
-at once, or that confirms the supply during one, may not get to every sample;
-a period in which it took none is lost. What a failure costs is its numbers,
-as [the receipt](#measurements-in-a-receipt) says.
+between samples, 10 ms to one minute; and the most samples that may be missing,
+0 when left out. A measurement never decides a verdict: an entry with one that
+failed, or without any, can pass. A device that serves two stretches at once,
+or that confirms the supply during one, may not get to every sample; a period
+in which it took none is lost. The run reads the console once readings
+confirmed the power on, so a stretch whose first marker came before then has
+lost the periods until then. One that starts at the power on has lost those
+that ended before the power switch returned from its command, which is 150 ms
+with `lcus-1`: give it a longer period or a `max_lost`. What a failure costs is
+its numbers, as [the receipt](#measurements-in-a-receipt) says.
 
 ### Receipts of version 2
 
@@ -2504,6 +2527,13 @@ could find. No document holds these values: they come from the options of
 whose verdict is `"BENCH FAULT"`, or that a check of its payload refused, is a
 part like any other.
 
+| Option of `run` | What it does |
+| --- | --- |
+| `--series <id>` | Makes the run part 0 of the series `id` |
+| `--count <n>` | With `--series`: how many parts the whole is to have, 1 or more; `null` when left out |
+| `--after <receipt>` | Makes the run the part after the one whose receipt this file is. That receipt has a `series`, its run plan is the same file as that of this run, byte for byte, and it is not the last part of its `count` |
+| `--unrecorded <n>` | With either of the two: how many runs were started as this part and left no receipt; 0 when left out |
+
 #### Devices in a receipt
 
 `bench.devices` lists the devices of the roles that the configuration has, in
@@ -2526,8 +2556,8 @@ recorded. `bench.simulated` counts every one of these devices.
 | `capture_ready` | none | The capture device is open. It need not have a signal yet, since a board that is off sends none |
 | `display_signal` | `state`: `"locked"`, `"lost"` or `"unknown"` | The state of the signal from the board, once after `capture_ready` and then at each change. A device that cannot tell gives `"unknown"` until its first picture, then `"lost"` from a picture of `no_signal` on and `"locked"` from the next frame that is none |
 | `delivery_ready` | none | The run asked whether the TFTP server answers, and it does. A server that does not is a `device_error` of the role `delivery`. Either is among the events of the cold boot: before its power on or, when the run asks once more, after its power off. A run asks only for a boot method that delivers over TFTP, and without either it did not ask |
-| `usb_load` | `result`: `"complete"` or `"no_board"` | The loader sent every file that the board asked for, or found no board that waited for one until the boot timeout, at which the cold boot ends. A loader that failed is a `device_error` of its role |
-| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms` that it did; how often it has started since it was powered; and the time on its own clock when it got the command, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. An injector serves the role `input` only when its own clock, with the time that a command takes to reach it, loses less than a second against that of the bench in the longest cold boot. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
+| `usb_load` | `result`: `"complete"` or `"no_board"` | The loader sent every file that the board asked for by the boot timeout, or found no board that waited for one until the boot timeout, at which the cold boot ends. A loader that failed is a `device_error` of its role |
+| `attach`, `detach` | `confirmed`, `starts`, `injector_ns` | The run told the injector to connect its keyboard to the board, or to disconnect it: whether the injector said within `link_timeout_ms`, and for `attach` by the boot timeout, that it did; how often it has started since it was powered; and the time on its own clock when it got the command, so that one that started again in between shows by another `starts` or, when it lost its power too, by a clock that fell behind. An injector serves the role `input` only when its own clock, with the time that a command takes to reach it, loses less than a second against that of the bench in the longest cold boot. The last two are `null` when it did not say. An injector whose link to the host broke is a `device_error` |
 | `inject` | `step`, `action`, `page`, `usage`, `taken`, `taken_at_ns`, `usb`, `injector_ns` | A [report was sent](#key-reports-in-a-receipt), at `at_ns` |
 | `await_region` | `step` | The `expect_region` step started; its `timeout_ms` counts from `at_ns` |
 | `log_request` | `after_step`, `bytes_base64` | The text of `system_log` was sent to the console after this step, the last one that was done; its `timeout_ms` counts from `at_ns` |
@@ -2538,15 +2568,16 @@ failed before its time was up, such as one whose region matched in the
 baseline already. `"look_limit"` ends one whose
 [`display`](#the-display-in-a-receipt) is full. A report that was not taken, a
 region that did not match and a record whose last line did not come in time
-end it with `"step_timeout"`.
+end it with `"step_timeout"`, or with `"boot_timeout"` when that came first.
 
 On a bench with the role `input`, the run tells the injector to disconnect
 before every power off, connected or not: also before the first one, in
 `start.events`, and before one that is sent once more after a fault, as
-`power-off` does too. When the injector does not say so in time, the supply is
-switched off all the same. The run connects it only for an entry with `inject`
-steps, once readings confirmed the supply on. It opens the capture device
-only for an entry with `expect_region` steps.
+`power-off` does too. When the injector fails or does not say so in time, the
+supply is switched off all the same, also when the failure is a panic in its
+driver, which is a `device_error` here. The run connects it only for an entry
+with `inject` steps, once readings confirmed the supply on. It opens the
+capture device only for an entry with `expect_region` steps.
 
 When a step before the power on fails, the supply is not switched on. An
 `attach` that was not confirmed ends the cold boot with `"device_error"`
@@ -2577,15 +2608,24 @@ whatever happened while the run waited for its report to be taken. The
 `action` is `"press"`, `"release"` or `"release_all"`, for which `page` and
 `usage` are `null`; a step `"hold"` gives two events. `taken` is `"yes"`, when
 the word that the board took the report came within `taken_within_ms`; `"no"`,
-when none had come by then; or `"unknown"`, only when the injector failed
-before it said, and a `device_error` of the role `input` follows.
-`taken_at_ns` is when that word reached the host, else `null`. `usb` is how
-far the board had got with the keyboard by then: `"detached"`, the injector
-had not connected it; `"attached"`, it had, and the board did nothing;
-`"reset"`, the board reset it; `"configured"`, the board recognized it; or
-`null` when that is not known. `injector_ns` is the time of the taking on the
-injector's own clock, or `null`. An injector that can never tell whether a
-report was taken does not serve the role `input`.
+when none had come by then, or by the boot timeout when that came first; or
+`"unknown"`, only when nothing tells whether that is the board's doing: the
+injector failed before it said, could not tell whether the board took it, or
+said what cannot be so, such as that the board took it before it was sent or
+while the keyboard was not connected; or no report went out in time though the
+injector is sound, because an answer that was lost or late used up its time or
+the board recognized the keyboard with too little of it left. A `device_error`
+of the role `input` then follows, whose `detail` says why. `taken_at_ns` is
+when that word reached the host, else `null`. `usb` is how far the board had
+got with the keyboard by then: `"detached"`, the injector had not connected it;
+`"attached"`, it had, and the board did nothing; `"reset"`, the board reset it;
+`"configured"`, the board recognized it; or `null` when that is not known. When
+the injector cannot tell because the board reset the bus meanwhile, `usb` is
+`"reset"` or the later state that the board has got to since, never `null`, and
+the `detail` of the `device_error` says that a bus reset came: a board that
+recognized the keyboard again does not show it in `usb`. `injector_ns` is the
+time of the taking on the injector's own clock, or `null`. An injector that can
+never tell whether a report was taken does not serve the role `input`.
 
 A report that was not taken is a failure of the board only when the injector
 had its keyboard connected, has not started again since and reported no fault
@@ -2685,7 +2725,7 @@ every cold boot, a failed one included:
 | `meter` | The name of the meter |
 | `from_ns`, `to_ns` | The stretch: from the power on, or the first line of `from`, to the `end` event, or the first line of `to` that starts after that. As for steps, only a complete line counts. Each `null` when the cold boot has no such event or line, and `to_ns` when `from_ns` is |
 | `samples`, `lost`, `saturated` | How many periods have a sample, how many have none, and how many samples hold a value whose magnitude is at or above its range |
-| `failure` | `null`, or a line of text that says why the meter stopped, and names no value of the instance configuration. The failure of a meter gives no `device_error` event |
+| `failure` | `null`, or a line of text that says why the meter stopped, or that the bench did not find it, whether or not the stretch started, and names no value of the instance configuration. The failure of a meter gives no `device_error` event |
 | `voltage`, `current` | Each `{ mean_micro, min_micro, max_micro }`, or `null` |
 | `energy_micro` | The energy of the samples in microjoules, or `null` |
 | `file`, `file_sha256` | The name of the file of the samples and its SHA-256, or `null` without a sample |
@@ -2729,13 +2769,13 @@ role `input` and without a signal that the tool sets:
 | Rule | Its place | Subject | Result | It does not pass when |
 | --- | --- | --- | --- | --- |
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
-| `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
-| `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went back, or on by over a second less than the clock of the bench |
-| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` when the step's wait ended, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait, and the state when its key was sent counts for it. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault without any `display_signal` event, and when the state was still `"unknown"` at the end of such a wait, whatever came later: until then the device gave no picture at all, not even one of its own |
+| `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets, in the order of `[[signals]]`: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
+| `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or was not told to do it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went back, or on by over a second less than the clock of the bench |
+| `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` when the step's wait ended, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` or the boot timeout is over or the `end` event comes; a step that failed at once did not wait, and the state when its key was sent counts for it. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault without any `display_signal` event, and when the state was still `"unknown"` at the end of such a wait, whatever came later: until then the device gave no picture at all, not even one of its own |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |
 | `boot.usb_load` | before `boot.network` | `usb_loader` | fail, or fault | it is a failure when the cold boot has no `usb_load` event; it is a fault when the result is `"no_board"`, since a cable or a signal that did not reach the board looks the same as a board that does not wait |
-| `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or did before it [could](#steps-of-version-2), or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports, and its release does not come before `hold_ms` have passed since its press was sent. It is a fault when a report has the `taken` `"unknown"` or the `usb` `"detached"`: the injector failed, or did not have its keyboard connected |
-| `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, or did before it [could](#steps-of-version-2), it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms`, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, where one at the time of `before` counts when it is the last of that time and one at the time of `match` does not, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
+| `step.taken` | in the place of `step.response` | the index of the step | fail, or fault | for an `inject` step: it did not start, or did before it [could](#steps-of-version-2), or a report of it was not sent or not taken within `taken_within_ms`; a `"hold"` has two reports, and its release does not come before `hold_ms` have passed since its press was sent. It is a fault when a report has the `taken` `"unknown"` or the `usb` `"detached"`: the injector failed, could not tell, as after a bus reset, or did not have its keyboard connected |
+| `step.region` | in the place of `step.response` | the index of the step | fail, or fault | for an `expect_region` step: it did not start, or did before it [could](#steps-of-version-2), it has a key and no baseline, its region matched in the baseline or did not match within `timeout_ms` and by the boot timeout, it has a key and a `display_signal` event with `"lost"` is between `before` and `match`, where one at the time of `before` counts when it is the last of that time and one at the time of `match` does not, or the match [left the board](#steps-in-a-receipt) before the key was taken. It is a fault when none of these is so, but the board took its key, the numbers of `before` and `match` do not follow each other, and it has no `latency` or one with a negative `min_ns` |
 | `step.latency` | after the `step.region` of the step | the index of the step | fail, or fault | for a step with `max_latency_ns`: it has no `latency`, or `max_ns` is above the limit; the detail says when `min_ns` is not. It is a fault when `max_ns` is above the limit and `min_ns` is not, the numbers of `before` and `match` do not follow each other, and no `display_signal` event with `"lost"` is between them, as `step.region` counts it |
 | `system_log.incomplete` | after the checks of the steps | `system_log` | fail | the last line of a copy did not come within `timeout_ms`, or a step pressed a key after the last request |
 
@@ -2796,8 +2836,9 @@ reading does not find. It does not check
   `log_request` was sent only once the step before it was done;
 - that no output came after the `end` event, or the `reason` of that event, of
   which the checks read the three limits alone;
-- how many periods a measurement without an end has, or that its values agree
-  with `saturated`.
+- that `lost` of `display` agrees with the numbers of the frames in `looks`;
+- how many periods a measurement without an end has, that its values agree
+  with `saturated`, or that a mean lies between the smallest and the largest.
 
 [Re-deriving](#re-deriving-verdicts) makes `observations`, the checks and the
 verdicts again, those of the new keys from the events, the console output,

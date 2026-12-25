@@ -7,9 +7,12 @@
 //! files that `[local.console]` lists in `replay`, paths relative to the
 //! instance configuration: the `n`-th power-on replays the `n`-th file, one
 //! line per millisecond, and after the last file the board writes nothing.
-//! It never answers what it is sent. The other simulated devices take no
-//! settings.
+//! It never answers what it is sent. The simulated board of this bench takes
+//! every key, shows a black display and takes a payload over USB at once. The
+//! other simulated devices take no settings, but any of them can have the
+//! `bind` that a real one would have, which finds nothing.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -19,12 +22,18 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use serde::Deserialize;
 
 use kyto_bench_core::board::{Board, EMBEDDED};
-use kyto_bench_core::instance::{Instance, Role};
+use kyto_bench_core::instance::{BIND, Instance, Role};
 
-use crate::device::{Clock, Console, Delivery, MeterConfirm, PowerConfirm, PowerSwitch};
+use crate::device::{
+    Clock, Console, Delivery, DisplayCapture, KeyInjector, MeterConfirm, PowerConfirm, PowerSwitch,
+    SignalControl, SupplyMeter, UsbLoader,
+};
 use crate::drivers::{self, tftp};
 use crate::provenance::ToolRevision;
-use crate::sim::{self, ScriptProvider, SimConsole, SimRelay, SimSupplyMeter, SimTftp, SimWorld};
+use crate::sim::{
+    self, Picture, ScriptProvider, SimCapture, SimConsole, SimDisplay, SimInjector, SimRelay,
+    SimSignals, SimSupplyMeter, SimTftp, SimUsbLoader, SimWorld,
+};
 
 /// The devices of a bench and the clock that they share.
 pub struct Bench {
@@ -33,6 +42,14 @@ pub struct Bench {
     pub confirm: Box<dyn PowerConfirm>,
     pub console: Box<dyn Console>,
     pub delivery: Box<dyn Delivery>,
+    /// The devices of the roles that not every bench fills.
+    pub input: Option<Box<dyn KeyInjector>>,
+    pub capture: Option<Box<dyn DisplayCapture>>,
+    pub signals: Option<Box<dyn SignalControl>>,
+    pub loader: Option<Box<dyn UsbLoader>>,
+    /// The meters of `[[meters]]` by their names; one that is not here could
+    /// not be found.
+    pub meters: BTreeMap<String, Box<dyn SupplyMeter>>,
     /// The relay that power events name, from this machine's settings of
     /// the power device; `None` for a simulated one.
     pub relay: Option<String>,
@@ -123,8 +140,23 @@ impl Env for HostEnv {
             return drivers::open(drivers::settings(board, instance)?);
         }
         let mut recordings = Vec::new();
+        let own = |local: Option<&toml::Table>| {
+            let mut own = local.cloned().unwrap_or_default();
+            own.remove(BIND);
+            Some(own).filter(|own| !own.is_empty())
+        };
+        let meters = &instance.devices().meters;
+        if let Some(meter) = meters
+            .iter()
+            .find(|meter| own(instance.local_meter(&meter.name)).is_some())
+        {
+            let name = &meter.name;
+            return Err(format!(
+                "[local.meters.{name}]: a simulated instrument takes no settings"
+            ));
+        }
         for role in Role::ALL {
-            let Some(local) = instance.local(role).filter(|local| !local.is_empty()) else {
+            let Some(local) = own(instance.local(role)) else {
                 continue;
             };
             if role != Role::Console {
@@ -133,7 +165,6 @@ impl Env for HostEnv {
                 ));
             }
             let settings: ReplaySettings = local
-                .clone()
                 .try_into()
                 .map_err(|error| format!("[local.{role}]: {error}"))?;
             for path in settings.replay {
@@ -141,7 +172,13 @@ impl Env for HostEnv {
                 recordings.push(read.map_err(|error| format!("cannot read {path}: {error}"))?);
             }
         }
-        Ok(simulated(&SimWorld::new(), sim::replay(recordings)))
+        let black = |pixels: usize| -> Picture { Box::new(move |_, _| vec![0; 3 * pixels]) };
+        let capture = instance.parameters().capture.as_ref();
+        let pixels = capture.map_or(0, |capture| {
+            capture.width as usize * capture.height as usize
+        });
+        let (world, replay) = (SimWorld::new(), sim::replay(recordings));
+        Ok(simulated_as(&world, replay, instance, black(pixels)))
     }
 
     /// Whether a run or a publication holds the TFTP directory of a bench
@@ -160,9 +197,48 @@ pub fn simulated(world: &SimWorld, script: ScriptProvider) -> Bench {
         confirm: Box::new(MeterConfirm(SimSupplyMeter::new(world))),
         console: Box::new(SimConsole::new(world, script)),
         delivery: Box::new(SimTftp::new(world)),
+        input: None,
+        capture: None,
+        signals: None,
+        loader: None,
+        meters: BTreeMap::new(),
         relay: None,
         interrupt: Interrupt::none(),
     }
+}
+
+/// The bench of [`simulated`] with a simulated device for each role and each
+/// meter that `instance` has, whose confirmation reads the quantity that it
+/// gives and whose display shows `picture`.
+pub fn simulated_as(
+    world: &SimWorld,
+    script: ScriptProvider,
+    instance: &Instance,
+    picture: Picture,
+) -> Bench {
+    let (devices, parameters) = (instance.devices(), instance.parameters());
+    let has = |role| devices.device(role).is_some();
+    let mut bench = simulated(world, script);
+    let quantity = parameters.confirmation.quantity;
+    bench.confirm = Box::new(MeterConfirm(SimSupplyMeter::of(world, quantity)));
+    if has(Role::Input) {
+        bench.input = Some(Box::new(SimInjector::new(world)));
+    }
+    if let Some(capture) = &parameters.capture {
+        let display = SimDisplay::of(capture, picture);
+        bench.capture = Some(Box::new(SimCapture::new(world, display)));
+    }
+    if has(Role::BootControl) {
+        bench.signals = Some(Box::new(SimSignals::new(world)));
+    }
+    if has(Role::UsbLoader) {
+        bench.loader = Some(Box::new(SimUsbLoader::new(world)));
+    }
+    for meter in &parameters.meters {
+        let device: Box<dyn SupplyMeter> = Box::new(SimSupplyMeter::new(world));
+        bench.meters.insert(meter.name.clone(), device);
+    }
+    bench
 }
 
 /// A nonce: 128 bits from the operating system's generator, as 32

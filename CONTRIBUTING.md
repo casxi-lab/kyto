@@ -587,8 +587,9 @@ opened the bench, with no receipt left in either case; one that comes before
 then ends the process as the signal does by default. A run acts on an
 interrupt within 100 ms while it reads the console, and otherwise when the
 step under way ends: the longest steps wait the off interval of the board
-description, the console's `ready_timeout_ms` or a confirmation timeout, and
-a relay command whose port never sends its frame does not end, as
+description, the `ready_timeout_ms` of the console or of the capture device, a
+confirmation timeout or, before a power off, the injector's `link_timeout_ms`,
+and a relay command whose port never sends its frame does not end, as
 [wiring a bench](#wiring-a-bench) says. The cold boot under way is then
 switched off and confirmed as usual, which takes up to `off_timeout_ms`, and
 the supply is switched off once more, whose readings take up to another
@@ -635,13 +636,13 @@ first.
 [The formats page](docs/bench/formats.md) describes the commands, the files
 they read and write, and every rule of a verdict.
 
-The tool drives a bench through four device interfaces: power commands; a
-reading of the supply from a device of its own, which confirms power-on and
-power-off; the serial console, whose bytes are kept exactly as received; and
-payload delivery to the directory that the board reads over TFTP. Every
-time, wait and timeout of a run comes from a clock that the bench provides.
-Each interface has a simulated device and a driver for one real device. On
-simulated devices the four share a simulated clock, so a run on them waits
+The tool drives a bench through nine device interfaces, each with a simulated
+device. Four have a driver for one real device: power commands; a reading of
+the supply from a device of its own, which confirms power-on and power-off; the
+serial console, whose bytes are kept exactly as received; and payload delivery
+to the directory that the board reads over TFTP. Every time, wait and timeout
+of a run comes from a clock that the bench provides. The simulated devices
+share a simulated clock, so a run on them waits
 for nothing in real time and gives the same times in every run. On a bench,
 the clock is the monotonic clock of the host, started when the bench opens,
 which does not run while the host sleeps. Its times are in nanoseconds, but
@@ -649,13 +650,16 @@ the console stamps each chunk when it arrives on the host, after the
 adapter's own buffering, so a stamp can be later than the board wrote the
 bytes, and every byte of a chunk has the same stamp.
 
-Two more interfaces, for key presses that the bench injects as a USB keyboard
-and for capturing the board's display, have a simulated device each and no
-driver yet, and no command, run plan or receipt uses them. They only report
-what happened: whether and when the board took a key report, a control link
-that broke, a new frame with its number and time, no new frame by a deadline,
-a lost signal, and whether the captured pixels are lossless. Holding a key
-and waiting for a frame go by the same clock as everything else.
+The other five have no driver yet: the signals that choose how the board boots;
+the loader that hands it a payload over USB; the key presses that the bench
+injects as a USB keyboard; the capture of the board's display; and the samples
+of the supply during a cold boot.
+[Run plans of version 2](docs/bench/formats.md#run-plans-of-version-2) use them
+on simulated devices, and a bench of real devices that names one is refused
+before anything is powered. They only report what happened, such as whether and
+when the board took a key report, or a frame with its number and time; the
+rules of a verdict judge it. What a driver has to keep to is in the
+documentation of [the interfaces](tools/kyto-bench/src/device.rs).
 
 ### Wiring a bench
 

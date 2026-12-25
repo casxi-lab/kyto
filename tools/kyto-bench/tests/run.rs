@@ -1603,12 +1603,14 @@ fn an_output_file_that_is_already_there_is_kept_as_it_was() {
         let out = dir.join(file);
         output::create(&out).unwrap();
         fs::write(out.join(file), b"kept").unwrap();
-        // A receipt that is there fails the write; a public version that is
-        // there is one that was not written.
-        match output::write(&out, &receipt, &hidden) {
+        // A receipt that is there fails the write, which leaves no samples;
+        // a public version that is there is one that was not written.
+        let samples = [("supply-0-0-0.txt".to_string(), "5 - 1\n".to_string())];
+        match output::write(&out, &receipt, &samples, &hidden) {
             Ok(why) => assert_eq!((file, why.len()), (output::PUBLIC, 1)),
             Err(_) => assert_eq!(file, output::RECEIPT),
         }
+        assert_eq!(out.join(&samples[0].0).exists(), file == output::PUBLIC);
         assert_eq!(fs::read(out.join(file)).unwrap(), b"kept", "{file}");
     }
 }

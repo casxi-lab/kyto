@@ -79,6 +79,8 @@ pub struct ConsoleKnobs {
     pub keeps_after: Nanos,
     /// The port closes at this time, as when its adapter is unplugged.
     pub closes_at: Option<Nanos>,
+    /// How long the port takes to send what it is given.
+    pub sends_take: Nanos,
     /// Sent bytes are accepted but never reach the board.
     pub drops_sends: bool,
 }
@@ -247,7 +249,8 @@ impl Console for SimConsole {
         if world.console.keeps_from.is_none() {
             return Err(console_error("the simulated console is not open"));
         }
-        let at = world.now;
+        let at = world.now.saturating_add(world.knobs.console.sends_take);
+        world.now = at;
         if !world.knobs.console.drops_sends {
             world.console.board_receives(at, bytes);
         }

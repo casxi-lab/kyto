@@ -105,7 +105,9 @@ its boot timeout, which fails `boot.network` alone, and a boot that falls
 back to the SD card after its TFTP requests go unanswered, which fails
 `boot.fallback` alone. A receipt of version 2 whose payload is handed over
 USB: without the hand-over, with no board that waited, without the line of
-its marker, and with a boot mode line after it.
+its marker, and with a boot mode line after it. Runs on simulated devices in
+which no board waits for the payload, one does not get all of it before the
+boot timeout, or the program that hands it over fails.
 
 ### VERD-R06
 
@@ -120,17 +122,32 @@ and a chunk stamped at that time or later ends the cold boot as the time
 does. A chunk stamped exactly at a deadline is thus kept only when the run
 was already waiting for it before its bench clock reached that deadline.
 
-**Evidence.** A unit test of an end marker that comes late, never comes or
-has no LF, and of an entry that ends at the timeout; runs on simulated
-devices whose end marker has no LF or never comes, which end at the boot
-timeout and fail, and whose console reports deadlines early or never; a run
-on a console that holds a response stamped before the deadline of its step
-when that deadline has passed, which is read and answers the step; a run
-on a console that hands a chunk stamped after a boot timeout that has
-passed, which ends the cold boot at its boot timeout; and a run on a
-console that hands the line that arms a step, stamped before the boot
-timeout, once the boot timeout has passed, which sends no step and ends
-the cold boot at its boot timeout.
+On a bench of version 2, the waits for a board to take a report of a key and
+for the injector to connect its keyboard end at the boot timeout too, whatever
+their own timeouts are. A frame that arrives after the boot timeout is not
+looked at, even when the run was busy with another device until then, a payload
+that is handed over only then was not handed over in time, and a keyboard is
+not connected any more once readings confirmed the power on only then.
+
+**Evidence.** A unit test of an end marker that comes late, never comes or has
+no LF, and of an entry that ends at the timeout; runs on simulated devices
+whose end marker has no LF or never comes, which end at the boot timeout and
+fail, and whose console reports deadlines early or never; a run on a console
+that holds a response stamped before the deadline of its step when that
+deadline has passed, which is read and answers the step; a run on a console
+that hands a chunk stamped after a boot timeout that has passed, which ends the
+cold boot at its boot timeout; and a run on a console that hands the line that
+arms a step, stamped before the boot timeout, once the boot timeout has passed,
+which sends no step and ends the cold boot at its boot timeout; and runs whose
+board takes a key, or whose injector says that it connected, only after the
+boot timeout but within the timeout of its own, which end at the boot timeout
+and do not pass; one whose board shows what a step waits for less than a
+millisecond after the boot timeout, while a meter keeps the run busy, for more
+than ten frame periods too, which fails and is no fault; one whose loader is
+done only after the boot timeout, which fails; and one whose power on is
+confirmed only at the boot timeout, which connects no keyboard; and the fuzz
+test of slow devices, in which no step begins after the boot timeout and
+nothing that came after it counts, however late the run looks.
 
 ### VERD-R07
 
@@ -166,11 +183,11 @@ failing ones included, are fixed.
 ### VERD-R09
 
 **Steps are armed, sent and answered in time, and an entry that declares no
-sends sends nothing.** `step.response` fails for a step that its trigger
-line did not arm, that was not sent, or whose response line was not
-complete within its `timeout_ms` of the send. In an entry with
-`sends = false`, `step.declared_none` fails when a byte was sent. A run
-reads every chunk that the console holds before it sends a step, and records
+sends sends nothing.** `step.response` fails for a step that its trigger line
+did not arm, that was not sent, or whose response line was not complete within
+its `timeout_ms` of the send. In an entry with `sends = false`,
+`step.declared_none` fails when a byte was sent. A run reads every chunk that
+the console holds, at most 4 ms before it begins to send a step, and records
 every send between two chunks of its cold boot; reading a receipt refuses a
 send inside a chunk.
 
@@ -181,11 +198,14 @@ send came before its trigger line, or without one, and one with a second send
 of a step, which counts for nothing, and which reading refuses in version 2; a
 run on simulated devices whose response has no LF; a run on a console that
 holds a line that came after the trigger line but before the send, which is no
-response; a receipt whose send, the first of its cold boot or a second one,
-was moved inside a chunk, which reading refuses at that send; a fuzz test in
-which the steps that the record of a run gives are those that the rules give
-from its lines and sends; and a fuzz test that moves the first send of each
-written receipt inside a chunk.
+response, also when it came while a meter or the capture device kept the run
+busy; a receipt whose send, the first of its cold boot or a second one, was
+moved inside a chunk, which reading refuses at that send; a fuzz test in which
+the steps that the record of a run gives are those that the rules give from its
+lines and sends; a fuzz test that moves the first send of each written receipt
+inside a chunk; and the fuzz test of slow devices, in which a device takes long
+just when a step is due and the board writes the response by itself meanwhile,
+which is none.
 
 ### VERD-R10
 
@@ -234,7 +254,8 @@ give different values.
 **Evidence.** Unit tests on console lines and events built in code: an end
 at either limit, another server, a read outside the prefix, a read of a
 file outside the payload and one in another letter case, and two values of
-the board revision.
+the board revision; and a run on simulated devices whose console reaches its
+limit while the run waits for the board to take a key, which it does not.
 
 ### VERD-R12
 
@@ -266,48 +287,59 @@ start, or did before it could, or has a report that was not sent, or not taken
 within `taken_within_ms`, or that released a held key before its `hold_ms` had
 passed. A report that was not taken is a failure of the board only when the
 injector was connected and said that the board did not take it; when the
-injector failed or was not connected, it is a fault of the bench.
+injector failed, could not tell or was not connected, it is a fault of the
+bench.
 `system_log.incomplete` fails when the last line of a copy of the record did
 not come in time, or when a key was pressed after the last request.
 
 **Evidence.** Receipts of version 2 built in code: reports not taken with the
 keyboard configured, in an unknown state and detached, one of which the
-injector lost track, and one taken while it was detached; one taken in the
-last millisecond of its time, one a millisecond later and one before it was
-sent; a step without its report, a hold with one of its two and one released a
+injector lost track, and one taken while it was detached; one taken in the last
+millisecond of its time, one a millisecond later and one before it was sent; a
+step without its report, a hold with one of its two and one released a
 millisecond early; a key that was sent before the step before it was done,
 before its wait was over, before its line or in the middle of it; and a record
-without its last line, without a request, and with a key pressed after the
-only request.
+without its last line, without a request, and with a key pressed after the only
+request; and runs on simulated devices whose board takes every key, which pass,
+and takes none, which fail, whose injector said in time that the board took one
+though the run asked for it later, which pass, whose injector cannot tell
+whether the board took one or says what cannot be so, which is `BENCH FAULT`,
+and whose board does not answer the request for its record, which ends the cold
+boot and fails; and the fuzz test of slow devices, in which a key counts as
+taken exactly when that word reached the host in time.
 
 ### VERD-R14
 
 **The display shows what a key did, and shows it after the key and in time.**
 `step.region` does not pass for a step that did not start or did before it
 could, that has a key and no frame before it, or whose region matched before
-its key was sent, did not match within `timeout_ms` and before the end of the
-cold boot, matched just after the signal was lost, or matched in a picture
-that left the board before the key was taken. Frames that the capture device
-lost just before the match are no failure of the board: they change nothing
-when the frame before them left the board after the key was taken, and are a
-fault of the bench when that is not known. `step.latency` does not pass when
-the longest time that the record allows from the taking of the key to the
-picture is above the limit of the step, a fault of the bench when missing
-frames alone can be why, and `display.look_limit` fails when the cold boot
-reached the limit of its looks.
+its key was sent, did not match within `timeout_ms`, by the boot timeout and
+before the end of the cold boot, matched just after the signal was lost, or
+matched in a picture that left the board before the key was taken. Frames that
+the capture device lost just before the match are no failure of the board: they
+change nothing when the frame before them left the board after the key was
+taken, and are a fault of the bench when that is not known. `step.latency` does
+not pass when the longest time that the record allows from the taking of the
+key to the picture is above the limit of the step, a fault of the bench when
+missing frames alone can be why, and `display.look_limit` fails when the cold
+boot reached the limit of its looks.
 
-**Evidence.** Receipts of version 2 built in code: a region that matched in
-the baseline, never, too late, after a lost signal, a loss at the time of
-either frame among them, and before the key was taken, with and without the
-latency of the bench; a step that did not start and one that started too
-early; frames that a step does not look at, before its start, after its time
-and after the end, alone or at the end of a stretch, and ones that arrived
-before it began to look and were read later; missing frames on either side of
-the instant from which the frame before them is known to be later than the
-key, and after a key that was not taken or taken too late; a latency at its
+**Evidence.** Receipts of version 2 built in code: a region that matched in the
+baseline, never, too late, after a lost signal, a loss at the time of either
+frame among them, and before the key was taken, with and without the latency of
+the bench; a step that did not start and one that started too early; frames
+that a step does not look at, before its start, after its time and after the
+end or the boot timeout, alone or at the end of a stretch, and ones that
+arrived before it began to look and were read later; missing frames on either
+side of the instant from which the frame before them is known to be later than
+the key, and after a key that was not taken or taken too late; a latency at its
 limit and a millisecond above it, with and without missing frames; a cold boot
 that ended at its limit of looks; and steps whose regions fit in that limit
-and, with one step more, do not.
+and, with one step more, do not. Runs on simulated devices whose display shows
+what the key does, never shows it, showed it before the key, or fills the limit
+of looks, also when the board writes more than there is room for at the same
+time; and the fuzz test of slow devices, in which the board shows the picture
+by itself before the step or too late, which does not pass it.
 
 ## Payload digests and the tool's revision
 
@@ -455,6 +487,28 @@ embedded; a test that a build in a Git checkout embeds both values; and a
 test that a commit or a clean flag that is empty or of another form is
 unknown.
 
+### PROV-R09
+
+**The digests of version 2 tie a run to its pictures, to the run before it and
+to its samples.** A picture of the run plan whose file has another size or
+SHA-256 than the plan gives, and a receipt given to `--after` that is of
+another run plan, of no part of a series or of the last part of one, are input
+errors before the bench is opened, so no power command is sent.
+`series.previous_sha256` is the SHA-256 of that receipt as it was read, and
+`null` only for the first part. `measurements[].file_sha256` is the SHA-256 of
+the file of samples that the run writes beside the receipt, and `null` only
+without a file. Reading a receipt refuses one whose pictures are not those of
+its run plan, whose first part names a receipt before it or whose later part
+names none, or whose file of samples has no digest.
+
+**Evidence.** Runs on simulated devices whose picture is missing, has another
+content or another size, or whose `--after` names no receipt, one of a run that
+is no part of a series, one of the last part of a series or one of another run
+plan, each an input error without a power command; a test in which reading
+refuses a receipt changed in each of the ways above; and a run in two parts on
+simulated devices with a picture and samples, whose digests are those of the
+files.
+
 ## Power off and reporting
 
 ### POWER-R01
@@ -516,18 +570,34 @@ one never, is a failure of the board instead, unless that last case holds. A
 cold boot or an entry with a fault is `BENCH FAULT`, and so is the run,
 whatever the other checks give; the checks of the board and its payload are
 still made and recorded, and the failures that they record in such a cold boot
-do not make it `FAIL`.
+do not make it `FAIL`. A console that closes while the payload is handed over
+USB, or while the run waits for the injector, has failed as well. So has a
+capture device that gives a frame or a change of its signal out of order, a
+frame of another size, or more at once than a device holds; one that is lossy
+though its configuration calls it lossless; and one that cannot tell whether it
+has a signal and has no picture of its own in its configuration, or gave no
+picture at all for as long as it may take to be ready. A picture that it shows
+by itself is a lost signal, not a frame of the board.
 
-**Evidence.** Unit tests of each fault and of a cold boot whose console
-output came while the supply was off, which is `BENCH FAULT` while its end
-marker passes; and runs on simulated devices whose power on is not
-confirmed, which is `BENCH FAULT` with the exit status 3 and no verdict
-`FAIL` although checks of the board fail, whose power off after a passing
-cold boot is not confirmed, which is `BENCH FAULT` with the exit status 3
-and leaves the next entry `NOT RUN`, or whose power device fails. Receipts
-of version 2 built in code, one for each fault of its devices, signals set
-after the power on among them, and one whose second cold boot has no signal
-after the first had it.
+**Evidence.** Unit tests of each fault and of a cold boot whose console output
+came while the supply was off, which is `BENCH FAULT` while its end marker
+passes; and runs on simulated devices whose power on is not confirmed, which is
+`BENCH FAULT` with the exit status 3 and no verdict `FAIL` although checks of
+the board fail, whose power off after a passing cold boot is not confirmed,
+which is `BENCH FAULT` with the exit status 3 and leaves the next entry `NOT
+RUN`, or whose power device fails. Receipts of version 2 built in code, one for
+each fault of its devices, signals set after the power on among them, and one
+whose second cold boot has no signal after the first had it; and runs on
+simulated devices in which each of these comes about: a capture device that
+does not open, is late or delivers another format, stops, goes back in time,
+gives a frame twice or a byte short, or changes of its signal without end, one
+that shows pictures of its own or none, a signal that cannot be set, a loader
+that fails or does not stop, a console that closes during the hand-over or
+while the injector is waited for, and an injector that does not answer, whose
+supply is switched off all the same. Runs whose capture device fails during the
+off interval, or while a signal is set, which sets the others all the same, and
+whose supply stays off; and one whose device gives each frame ahead of the time
+at which it is asked, which is no fault.
 
 ### POWER-R04
 
@@ -548,14 +618,24 @@ the exact bytes of a message on standard error.
 **An error of the tool while the entries run switches the supply off, and
 any error of the tool leaves no output.** When the run panics while it runs
 its entries, the tool switches the supply off once more and says on
-standard error whether readings confirmed it. A panic before then, while
+standard error whether readings confirmed it, also when the driver of the
+meter that takes these readings panics again. A panic before then, while
 the payloads are checked and staged or the bench is opened, sends no power
 command and leaves the supply as it was. Any panic removes the output
-directory, leaves no receipt and exits with status 101.
+directory, leaves no receipt and exits with status 101, but one of that driver
+after an interrupt, which exits with 130 as the interrupt does. A panic in the
+driver of an injector that is told to disconnect its keyboard before a power
+off is a failure of that device instead: the power off is sent all the same,
+and the receipt is written.
 
-**Evidence.** A run on simulated devices that panics after the first power
-on: the power off sent again, a supply at 0 V, the message on standard
-error, and no output directory; and a unit test of the exact bytes of a
+**Evidence.** A run on simulated devices that panics after the first power on:
+the power off sent again, a supply at 0 V, the message on standard error, and
+no output directory; a run and the power-off command on simulated devices whose
+injector's driver panics when it is told to disconnect, which send the power
+off and exit with 3; a run whose power confirmation panics at every reading
+from the power on, which sends the power off and says that readings did not
+confirm it, and one whose power confirmation panics only after an interrupt,
+which says so too and exits with 130; and a unit test of the exact bytes of a
 message on standard error.
 
 ### POWER-R06
@@ -567,7 +647,8 @@ power command, 5 when the receipt was written but not its public version,
 101 for an error of the tool itself and 130 for an interrupt.
 `kyto-bench power-off` exits with 0 when readings confirmed the power off, 2
 for a usage or input error, 3 for `BENCH FAULT`, when readings did not
-confirm the power off or a device failed, and 101 for an error of the tool.
+confirm the power off or a device failed, an injector that did not say that
+it disconnected its keyboard among them, and 101 for an error of the tool.
 `kyto-bench publish` exits with 0 when the board is served the new
 generation and its copy has the digests of the run plan, 2 for a usage or
 input error, 3 for `BENCH FAULT`, when the meter, the switch or the read of
@@ -613,10 +694,12 @@ interrupt without catching a signal: an interrupt after the first power on,
 after which the capture stops at once, the cold boot is switched off and the
 supply once more, also when the power off of the cold boot sticks, with no
 output directory and the message on standard error; one during the power off
-before the first entry, after which no cold boot starts; one during the
+before the first entry, after which no cold boot starts; one while the injector
+connects its keyboard, while no board asks for the payload over USB and while
+the board has not taken a key, each of which ends that wait; one during the
 power off that follows a fault of the last cold boot, after the run's last
 check of the flag; one before the first power command, after which none is
-sent, also when staging then refuses the run; a publication that an
-interrupt stops before its switch, which serves nothing new, also when the
-supply is on or the staged copy differs; and the power-off command, which
-finishes when an interrupt came first.
+sent, also when staging then refuses the run; a publication that an interrupt
+stops before its switch, which serves nothing new, also when the supply is on
+or the staged copy differs; and the power-off command, which finishes when an
+interrupt came first.

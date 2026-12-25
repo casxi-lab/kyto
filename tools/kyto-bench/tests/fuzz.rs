@@ -18,7 +18,7 @@
 //! sleeps or reads the system clock.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;
@@ -1661,6 +1661,8 @@ fn receipt_inputs(board: &Board, limit: Option<usize>) -> Inputs {
         instance_dir: tools().join("examples"),
         board: board.clone(),
         payload_root: tools().join("examples/payload"),
+        pictures: BTreeMap::new(),
+        series: None,
     }
 }
 
@@ -2157,7 +2159,9 @@ fn receipts(cases: u64) {
             fault: fault.map(|(set, _)| set),
             nonce: format!("{:016x}{:016x}", rng.next(), rng.next()),
         };
-        let receipt = run::run(&env, &inputs).unwrap();
+        let ran = run::run(&env, &inputs).unwrap();
+        assert!(ran.samples.is_empty(), "the plan measures nothing");
+        let receipt = ran.receipt;
         if let Some((_, verdict)) = fault {
             assert_eq!(receipt.verdict, verdict, "the verdict of a fault");
         }

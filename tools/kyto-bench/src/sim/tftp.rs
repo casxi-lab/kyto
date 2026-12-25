@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kyto_bench_core::names::{self, GenerationName, PayloadName};
 
-use crate::device::{Delivery, DeviceError, Role};
+use crate::device::{Delivery, DeviceError, Nanos, Role};
 use crate::gate::Checked;
 
 use super::console::Files;
@@ -28,6 +28,9 @@ pub struct TftpKnobs {
     pub corrupts_served: bool,
     /// Switching the served generation fails.
     pub switch_fails: bool,
+    /// Whether the TFTP server answers when it is asked; `None` when nothing
+    /// can ask it.
+    pub answers: Option<bool>,
 }
 
 /// The directory's part of the world.
@@ -139,6 +142,15 @@ impl Delivery for SimTftp {
             corrupt(&mut bytes);
         }
         Ok(bytes)
+    }
+
+    fn answers(&mut self) -> Result<Option<Nanos>, DeviceError> {
+        let world = self.world.borrow();
+        match world.knobs.tftp.answers {
+            None => Ok(None),
+            Some(true) => Ok(Some(world.now)),
+            Some(false) => Err(delivery_error("the simulated TFTP server did not answer")),
+        }
     }
 }
 

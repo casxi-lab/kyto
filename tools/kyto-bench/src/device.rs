@@ -1,24 +1,35 @@
 //! The interfaces through which the tool drives a bench: its clock, power
 //! control as a command and a separate confirmation, measurement, the
 //! board's serial console, the delivery of payloads to the directory that
-//! the board reads over TFTP when it boots from the network, the injection
-//! of key presses, and the capture of the board's display.
+//! the board reads over TFTP when it boots from the network, the signals that
+//! choose how it boots, the loader that hands it a payload over USB, the
+//! injection of key presses, and the capture of the board's display.
 //!
 //! A run reaches every device through these traits, so simulated and real
 //! devices are driven and recorded the same way. No method takes or returns
 //! an address, a relay channel, a port path or any other value of a bench's
 //! instance configuration; those stay inside the driver of each device.
 //!
-//! No run uses [`KeyInjector`] or [`DisplayCapture`] yet. They have errors of
-//! their own, because the [`Role`] of a [`DeviceError`] is a role that an
-//! instance configuration and a receipt name, and those have no injector or
-//! capture device.
+//! A method that waits takes the time until which it does, and returns by
+//! then. Any other returns as soon as its device took the command or gave
+//! what it holds. While such a call of one device lasts, the run looks at no
+//! other, so a driver of [`SignalControl`], [`UsbLoader`], [`KeyInjector`],
+//! [`DisplayCapture`] or [`SupplyMeter`] fails a call that takes longer than a
+//! second, but for [`UsbLoader::stop`], which may take three. The drivers of the
+//! other devices have times of their own. When the run panics, it calls nothing
+//! but the power switch, the injector and the power confirmation: what a driver
+//! started, such as another process, has to end when the driver is dropped.
 
 use std::fmt;
 
+use kyto_bench_core::board::Level;
 use kyto_bench_core::names::{GenerationName, PayloadName};
 
+pub use kyto_bench_core::instance::PixelFormat;
+pub use kyto_bench_core::receipt::{SignalSeen, UsbState};
 pub use kyto_bench_core::roles::{Quantity, Role};
+pub use kyto_bench_core::steps::Key;
+pub use kyto_bench_core::supply::Sample;
 
 use crate::gate::{Checked, WriteRefused};
 
@@ -113,9 +124,12 @@ pub trait Console {
     /// or fails at `deadline` when the port is not ready by then.
     fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError>;
     /// The next input, or [`Received::Deadline`] when nothing arrives by
-    /// `deadline`. A chunk is stamped no later than `deadline`, and a
-    /// deadline that has passed does not wait: the console gives a chunk
-    /// that it holds already, or the deadline at once.
+    /// `deadline`. A chunk is stamped no later than `deadline`, and a deadline
+    /// that has passed does not wait: the console gives a chunk that it holds
+    /// already, or the deadline at once. Before it takes a step, the run asks
+    /// with a deadline that has just passed, and asks again when that took
+    /// more than 4 ms: a driver that always takes longer keeps every step from
+    /// starting, and a good board fails at the boot timeout.
     fn receive(&mut self, deadline: Nanos) -> Result<Received, DeviceError>;
     /// Hands every byte to the port; returns the time it accepted them.
     fn send(&mut self, bytes: &[u8]) -> Result<Nanos, DeviceError>;
@@ -161,128 +175,184 @@ pub trait Delivery {
     /// The bytes the board is served for `name` now, read through the
     /// pointer to the served generation.
     fn read_served(&mut self, name: &PayloadName) -> Result<Vec<u8>, DeviceError>;
+    /// Asks whether the TFTP server answers; the time it did, or `None` from
+    /// a device that cannot ask, as when it is not told to. A server that
+    /// does not answer is a failure of the device.
+    fn answers(&mut self) -> Result<Option<Nanos>, DeviceError> {
+        Ok(None)
+    }
 }
 
-/// A key of a USB keyboard, by its usage ID in the Keyboard/Keypad page of the
-/// USB HID usage tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Key(u8);
+/// Sets signals of the board. Success means only that the command was sent:
+/// no device reads a level back. A level stays until it is set again, also
+/// after a cold boot that failed and after the run.
+pub trait SignalControl {
+    /// Sets `signal`, which the board description names, to `level`; returns
+    /// the time the command was sent. The run calls it before the power on, and
+    /// after a payload was handed over USB, while the board starts and the
+    /// capture device holds only its newest frames.
+    fn set(&mut self, signal: &str, level: Level) -> Result<Nanos, DeviceError>;
+}
 
-impl Key {
-    /// How many keys other than modifiers can be held at once: a report of
-    /// the boot protocol has room for six.
-    pub const MAX_HELD: usize = 6;
+/// Hands the served generation of a payload over USB to a board that waits
+/// for it.
+pub trait UsbLoader {
+    /// Begins to hand `generation` over, or goes on with it, until every file
+    /// that the board asked for was sent or `until` has come, so that the run
+    /// can read the console in between. An `until` that has passed does not
+    /// wait. The run stops the loader after the power off that ends the cold
+    /// boot, whether or not it was done. The files are those that the device
+    /// of the role `delivery` staged, in the place that the settings of the
+    /// loader name. Once it said [`Loading::Complete`], it hands nothing over
+    /// any more until it was stopped: a board that starts again by itself
+    /// would get the payload a second time, which would hide its failure.
+    fn load(&mut self, generation: &GenerationName, until: Nanos) -> Result<Loading, DeviceError>;
+    /// Stops, complete or not, and also when nothing was handed over since it
+    /// stopped last; the next [`UsbLoader::load`] begins again. A driver that
+    /// runs another process has ended it by the time this returns `Ok`: it
+    /// asks it to end and, when it does not within a second, kills it. It
+    /// fails, and does not go on waiting, when the process has not ended after
+    /// three seconds. The supply of the board is off by then: a process that
+    /// ended before by itself, because its board had gone, is no failure.
+    fn stop(&mut self) -> Result<(), DeviceError>;
+}
 
-    /// The key with the usage ID `usage`, 0x04 to 0xE7. The IDs below stand
-    /// for no key and for errors, and those above are reserved. An injector
-    /// may still refuse a key that it cannot send, such as one of the few
-    /// reserved IDs in between.
-    pub const fn new(usage: u8) -> Option<Self> {
-        match usage {
-            0x04..=0xE7 => Some(Self(usage)),
-            _ => None,
+/// How far a [`UsbLoader`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loading {
+    /// It sent every file that the board asked for.
+    Complete,
+    /// No board has asked for a file yet.
+    NoBoard,
+    /// A board has asked, and not every file was sent.
+    Underway,
+}
+
+/// A report of a USB keyboard: what changes in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Report {
+    Press(Key),
+    Release(Key),
+    /// No key is held any more.
+    ReleaseAll,
+}
+
+/// Presses and releases keys on the board as a USB keyboard. Keys stay held
+/// between two reports, however long that is; what a device needs for that,
+/// such as a heartbeat, is the work of its driver. The injector never repeats
+/// a press by itself: key repeat is the work of the software under test. An
+/// injector that can never tell when the board took a report does not serve.
+///
+/// The time at which a command was sent is the clock's just before the device
+/// got it, so nothing that the command caused comes before it.
+pub trait KeyInjector {
+    /// Whether it can send a report with `key`.
+    fn sends(&self, key: Key) -> bool;
+    /// Tells it to connect its keyboard to the board, with no key held, or to
+    /// disconnect it, connected or not, which leaves the board with no key;
+    /// returns the time the command was sent.
+    fn link(&mut self, connect: bool) -> Result<Nanos, DeviceError>;
+    /// Waits until `deadline` for the injector to say that it did what
+    /// [`KeyInjector::link`] told it last; `None` when it has not by then, and
+    /// it can be asked again. With a `deadline` that has passed the driver does
+    /// not wait, and still gives what the injector has said.
+    fn linked(&mut self, deadline: Nanos) -> Result<Option<LinkSaid>, DeviceError>;
+    /// Sends one report, of every key that is held after the change; returns
+    /// the time it was sent. When the board had not taken the report before,
+    /// this one may replace it or come after it.
+    fn send(&mut self, report: Report) -> Result<Nanos, DeviceError>;
+    /// Waits until `deadline` for the word that the board took the last
+    /// report sent, or that this cannot be told; that it now took an earlier
+    /// one does not count. The run asks again every few milliseconds, also with a
+    /// `deadline` that has passed: the driver then does not wait, and still gives
+    /// a word that has come. The word is stamped when it reaches the host, not
+    /// when the run asks for it.
+    fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError>;
+}
+
+/// What an injector says once it connected or disconnected its keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkSaid {
+    /// When that word reached the host.
+    pub at: Nanos,
+    /// How often it has started since it was powered.
+    pub starts: u64,
+    /// Its own clock when it got the command, in nanoseconds.
+    pub injector_ns: u64,
+}
+
+/// What an injector says of the last report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Word {
+    /// Nothing: the board did not take it by then.
+    #[default]
+    None,
+    /// The board took it; when that word reached the bench.
+    Taken(Nanos),
+    /// It cannot tell whether the board took it, or whether the board is why no
+    /// report went out in time, and will not tell later.
+    Unknown(Doubt),
+}
+
+/// Why an injector cannot tell whether the board took a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    /// The board reset the bus meanwhile. How far it has got with the keyboard
+    /// since is known: `usb` is [`UsbState::Reset`] or
+    /// [`UsbState::Configured`], and the run takes any other for the former.
+    BusReset,
+    /// Another reason, which it gives.
+    Other(String),
+}
+
+impl Doubt {
+    /// The reason, for the receipt.
+    pub fn detail(self) -> String {
+        match self {
+            Self::BusReset => "a bus reset came before the injector saw the report taken".into(),
+            Self::Other(detail) => detail,
         }
     }
-
-    /// Its usage ID.
-    pub const fn usage(self) -> u8 {
-        self.0
-    }
-
-    /// Whether it is a modifier, 0xE0 to 0xE7: Control, Shift, Alt or GUI, on
-    /// the left or the right. A report holds these apart from other keys.
-    pub const fn is_modifier(self) -> bool {
-        self.0 >= 0xE0
-    }
 }
 
-/// Presses and releases keys on the board as a USB keyboard. Each press and
-/// each release sends one report, of every key that is held after it, and
-/// waits for the board to take it, for up to `within` after it was sent: a
-/// USB host polls a keyboard, and never sees a report that it does not poll
-/// for. A device that cannot tell when a report was taken does not wait.
-///
-/// Keys stay held between two operations, however long that is; what a device
-/// needs for that, such as a heartbeat, is the work of its driver. The
-/// injector never repeats a press by itself: key repeat is the work of the
-/// software under test. After an error other than [`InjectError::Refused`],
-/// which keys the board sees as held is unknown until it took the report of a
-/// [`KeyInjector::release_all`].
-pub trait KeyInjector {
-    /// Presses `key` and keeps it held.
-    fn press(&mut self, key: Key, within: Nanos) -> Result<Injected, InjectError>;
-    /// Releases `key`.
-    fn release(&mut self, key: Key, within: Nanos) -> Result<Injected, InjectError>;
-    /// Presses `key`, and releases it when `duration` has passed since the
-    /// press was sent, whether or not the board took the press by then. No
-    /// other report is sent between the two. Each waits up to `within`, and
-    /// the press no longer than until the release is due. The error is that
-    /// of the press; that of the release is in [`Held`]. A caller that
-    /// captures frames while the key is held calls [`KeyInjector::press`] and
-    /// [`KeyInjector::release`] instead.
-    fn hold(&mut self, key: Key, duration: Nanos, within: Nanos) -> Result<Held, InjectError>;
-    /// Releases every key.
-    fn release_all(&mut self, within: Nanos) -> Result<Injected, InjectError>;
-}
-
-/// One report that a [`KeyInjector`] sent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Injected {
-    /// When the command was sent to the injector.
-    pub sent_at: Nanos,
-    /// Whether and when the board took the report.
-    pub taken: Taken,
-}
-
-/// Whether and when the board took a report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Taken {
-    /// It took the report of this operation; that it now took an earlier one
-    /// does not count. The time is when the word of it reached the bench,
-    /// which can be later by the delay of the link to the injector.
-    At(Nanos),
-    /// It had not taken the report by this time, when the wait ended. It may
-    /// still take it later. Whether the report of the next operation then
-    /// replaces this one or comes after it is up to the device.
-    NotBy(Nanos),
-    /// The injector cannot tell.
-    Unknown,
-}
-
-/// What became of the press and the release of a [`KeyInjector::hold`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Held {
-    pub press: Injected,
-    pub release: Result<Injected, InjectError>,
-}
-
-/// Why a [`KeyInjector`] could not do what it was asked. A report that the
-/// board does not take is no error: see [`Taken::NotBy`]. No detail names a
-/// value of the instance configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InjectError {
-    /// The link over which the bench commands the injector broke.
-    LinkLost { detail: String },
-    /// The injector cannot send what was asked, as when [`Key::MAX_HELD`]
-    /// other keys are held already. It sent nothing, and did not fail.
-    Refused { detail: String },
-    /// The injector failed in another way.
-    Device { detail: String },
+/// What an injector knows of the last report by the end of a wait.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    pub word: Word,
+    /// How far the board had got with the keyboard, when that is known.
+    pub usb: Option<UsbState>,
+    /// The injector's own clock when the board took it, in nanoseconds.
+    pub injector_ns: Option<u64>,
 }
 
 /// Captures what the board shows on its display.
 pub trait DisplayCapture {
-    /// What the device delivers. While it is open, only the state of the
-    /// signal changes.
-    fn capabilities(&mut self) -> Result<CaptureCapabilities, CaptureError>;
-    /// The next frame, or why none came by `deadline`. The device keeps only
-    /// its newest frame, so a frame that it replaced before this call shows
-    /// as a gap in the numbers. Without a frame, with or without a signal,
-    /// the wait lasts until `deadline`. A new frame that the device holds
-    /// already comes at once, even when it arrived after a `deadline` that
-    /// has passed, unlike a chunk of [`Console::receive`]; when it holds none,
-    /// such a deadline does not wait.
-    fn next_frame(&mut self, deadline: Nanos) -> Result<Captured, CaptureError>;
+    /// Opens the device, whose frames and states of the signal are kept from
+    /// now on. Returns the time from which it is ready, or fails at
+    /// `deadline` when it is not by then. The run passes over what is stamped
+    /// earlier than that time: [`DisplayCapture::capabilities`] says how the
+    /// signal is.
+    fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError>;
+    /// What the open device delivers. From then on only the state of the
+    /// signal changes; a device that would deliver anything else fails.
+    fn capabilities(&mut self) -> Result<CaptureCapabilities, DeviceError>;
+    /// The next frame or change of the signal, in the order in which they
+    /// came, or [`Captured::Deadline`] when none comes by `deadline`. One that
+    /// the device holds already comes at once, even when it arrived after a
+    /// `deadline` that has passed. The device holds at least its newest 8
+    /// frames: one that it dropped before this call shows as a gap in their
+    /// numbers. It holds fewer than 4096 of both, of which it drops the oldest
+    /// frames; it fails when the changes alone are that many. Each comes once,
+    /// and none is stamped earlier than the one before it: the driver stamps
+    /// both with the clock of the bench in the one place where they arrive,
+    /// not with a time that the device gives them. Once this method returned
+    /// [`Captured::Deadline`], or one that came after `deadline`, nothing
+    /// stamped at `deadline` or before may follow. A driver that is still
+    /// copying a frame that came by then returns once it has it, also when
+    /// that is after `deadline`. A device that breaks this has failed.
+    fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError>;
+    /// Closes the device; what it still holds is discarded.
+    fn close(&mut self) -> Result<(), DeviceError>;
 }
 
 /// What a [`DisplayCapture`] delivers.
@@ -292,6 +362,10 @@ pub struct CaptureCapabilities {
     /// board sent, when the board sends this resolution in the quantization
     /// range of the frames. A device for which this is not known says no.
     pub lossless: bool,
+    /// How the bytes of a frame hold its pixels, whatever the order in which
+    /// the device gives them to its driver: 3 bytes for each pixel, red, green
+    /// and blue; or 4, the last a 0 whatever the device gave; or 4 for each
+    /// two pixels of a row, Y0, U, Y1 and V, or U, Y0, V and Y1.
     pub format: PixelFormat,
     /// The width of a frame in pixels, an even number in a format that holds
     /// pixels in twos.
@@ -300,56 +374,34 @@ pub struct CaptureCapabilities {
     pub height: u32,
     /// The time from one frame to the next.
     pub frame_period: Nanos,
-    pub signal: Signal,
+    /// The signal from the board; [`SignalSeen::Unknown`] from a device that
+    /// cannot tell. Its frames may then be pictures of its own, such as the
+    /// one it shows without a signal.
+    pub signal: SignalSeen,
 }
 
-/// How the bytes of a frame hold its pixels, whatever the order in which the
-/// device gives them to its driver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PixelFormat {
-    /// 3 bytes for each pixel: red, green and blue.
-    Rgb24,
-    /// 4 bytes for each pixel: red, green, blue and a 0, which the driver
-    /// writes whatever the device gave.
-    Rgb32,
-    /// 4 bytes for each two pixels of a row, Y0, U, Y1 and V: a brightness of
-    /// their own and one colour for both, so it is lossy.
-    Yuy2,
-    /// As [`PixelFormat::Yuy2`], in the order U, Y0, V and Y1.
-    Uyvy,
-}
-
-/// Whether the capture device is locked to a signal from the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
-    Locked,
-    Lost,
-    /// The device cannot tell. Its frames may then be pictures of its own,
-    /// such as the one it shows without a signal.
-    Unknown,
-}
-
-/// What [`DisplayCapture::next_frame`] returned. Without a frame, `at` is
-/// when the wait ended, and `last` is the number of the last frame returned,
-/// if any was.
+/// What [`DisplayCapture::next`] returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Captured {
-    /// A frame newer than the last one returned.
     Frame(Frame),
-    /// No new frame came by the deadline, and the device knows of no lost
-    /// signal.
-    NoNewFrame { at: Nanos, last: Option<u64> },
-    /// No new frame came by the deadline, when the device had no signal. A
-    /// picture that the device makes itself is not a frame.
-    SignalLost { at: Nanos, last: Option<u64> },
+    /// The signal is in another state from this time on. A device that says
+    /// that it is lost gives no frame until it says otherwise.
+    Signal {
+        at: Nanos,
+        state: SignalSeen,
+    },
+    /// Nothing came by the deadline.
+    Deadline {
+        at: Nanos,
+    },
 }
 
 /// A frame of the board's display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     /// Its number: 1 more than that of the frame before it, and higher by
-    /// more than 1 when the device replaced frames in between. After a lost
-    /// signal or a stall it can be higher by any amount.
+    /// more than 1 when frames are missing in between. After a lost signal or
+    /// a stall it can be higher by any amount.
     pub sequence: u64,
     /// When it arrived on the bench host.
     pub at: Nanos,
@@ -358,11 +410,16 @@ pub struct Frame {
     pub bytes: Vec<u8>,
 }
 
-/// A [`DisplayCapture`] that failed, as when it is unplugged. The detail
-/// names no value of the instance configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CaptureError {
-    pub detail: String,
+/// An instrument that measures a stretch of the board's supply. It has no
+/// role: its failure is that of the measurement, not of the bench.
+pub trait SupplyMeter {
+    /// The newest sample that the instrument has, without a wait for the next
+    /// one, or `None` before the first: the run then asks again. It is stamped
+    /// with the time on the clock of the bench at which the last of its values
+    /// arrived, and one that was given before is the same sample. An error ends
+    /// the measurement; it is a line of text that names no value of the
+    /// instance configuration.
+    fn sample(&mut self) -> Result<Option<Sample>, String>;
 }
 
 /// Why [`crate::gate::WriteGate::stage`] wrote nothing.
@@ -410,30 +467,6 @@ impl fmt::Display for StageError {
 }
 
 impl std::error::Error for StageError {}
-
-impl fmt::Display for InjectError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            InjectError::LinkLost { detail } => {
-                write!(f, "the link to the key injector was lost: {detail}")
-            }
-            InjectError::Refused { detail } => {
-                write!(f, "the key injector refused the keys: {detail}")
-            }
-            InjectError::Device { detail } => write!(f, "the key injector failed: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for InjectError {}
-
-impl fmt::Display for CaptureError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the capture device failed: {}", self.detail)
-    }
-}
-
-impl std::error::Error for CaptureError {}
 
 #[cfg(test)]
 mod tests {

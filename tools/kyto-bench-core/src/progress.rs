@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::document::Version;
 use crate::observe::{MarkerSeen, StepSeen, TraceSeen};
-use crate::plan::{AfterFailedStep, Entry};
+use crate::plan::{AfterFailedStep, Entry, Measure};
 use crate::power::nanos;
 use crate::receipt::{Event, EventKind, Taken, UsbState};
-use crate::records::SystemLogSeen;
+use crate::records::{self, SystemLogSeen};
 use crate::steps::{Action, InjectStep, Keys, key_of};
 
 /// A complete line of the console output: where it starts, where its content
@@ -284,6 +284,14 @@ impl<'a> Progress<'a> {
         let at = named.partition_point(|at| self.markers[*at].line < from);
         let marker = &self.markers[*named.get(at)?];
         (marker.line < self.complete).then_some(marker)
+    }
+
+    /// The start and the end of the stretch of the supply that `measure`
+    /// names, as far as they are known: from the power on or the first line
+    /// of `from`, to the end of the cold boot or the first line of `to` that
+    /// starts after that.
+    pub fn stretch(&self, measure: &Measure) -> (Option<u64>, Option<u64>) {
+        records::stretch(measure, self.events, |name, from| self.marker(name, from))
     }
 
     /// What became, by `now`, of the last request for that record: its last

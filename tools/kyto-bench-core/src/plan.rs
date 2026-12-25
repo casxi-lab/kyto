@@ -96,6 +96,11 @@ impl Picture {
     pub fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+
+    /// Whether `bytes` are its pixels: as many as it has, with its digest.
+    pub fn is(&self, bytes: &[u8]) -> bool {
+        bytes.len() as u64 == 3 * self.pixels() && self.sha256.matches(bytes)
+    }
 }
 
 /// One entry of a run plan: a payload, booted `cold_boots` times, and what

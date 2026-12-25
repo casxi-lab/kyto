@@ -73,6 +73,14 @@ pub fn command(event: &Event) -> Option<Command> {
     }
 }
 
+/// When the boot timeout of a cold boot of `entry` is over, once its `events`
+/// have the power on.
+pub fn boot_timeout(entry: &Entry, events: &[Event]) -> Option<u64> {
+    let mut events = events.iter();
+    let on = events.find(|event| command(event) == Some(Command::On))?;
+    Some(on.at_ns.saturating_add(nanos(entry.boot_timeout_ms)))
+}
+
 /// The time of the reading that confirms the power command `events[index]`:
 /// the first that [`Confirming::read`] takes as confirming among the readings
 /// up to the next power command; `None` when none does or the event is not a
@@ -119,7 +127,8 @@ const FELL_BEHIND_NS: u64 = 1_000_000_000;
 pub struct Needs {
     /// An open capture device.
     pub capture: bool,
-    /// The level of each signal that the tool sets, before the power on.
+    /// The level of each signal that the tool sets, before the power on, in the
+    /// order of the board description.
     pub signals: Vec<(String, Option<Level>)>,
     /// The level of each of them that is released after a boot over USB.
     pub released: Vec<(String, Level)>,
@@ -128,10 +137,14 @@ pub struct Needs {
 impl Needs {
     /// What a cold boot of `entry` needs of a bench with `parameters`.
     pub fn of(board: &Board, entry: &Entry, parameters: &Parameters) -> Self {
-        let set = parameters.board_state.iter();
-        let set = set.filter(|state| state.set_by == SetBy::Tool);
+        let by_tool = |name: &str| {
+            let mut states = parameters.board_state.iter();
+            states.any(|state| state.signal == name && state.set_by == SetBy::Tool)
+        };
+        let names = board.signals.iter().map(|signal| &signal.name);
+        let set = names.filter(|name| by_tool(name));
         let signals: Vec<_> = set
-            .map(|state| (state.signal.clone(), entry.level(board, &state.signal)))
+            .map(|name| (name.clone(), entry.level(board, name)))
             .collect();
         let method = board.boot_method(&entry.boot_method);
         let release = method.map_or(&[][..], |method| &method.release);
@@ -203,8 +216,11 @@ struct Link {
 /// The failure of an `attach` or a `detach` that the injector did not
 /// confirm, or that is missing.
 fn unlinked(link: Option<Link>) -> Option<String> {
-    let confirmed = link.is_some_and(|link| link.confirmed);
-    (!confirmed).then(|| "the injector did not say in time that it did".into())
+    match link {
+        Some(link) if link.confirmed => None,
+        Some(_) => Some("the injector did not say in time that it did".into()),
+        None => Some("no event says that the injector was told to".into()),
+    }
 }
 
 /// The checks `input.link` of a cold boot whose events are `events`: on

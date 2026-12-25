@@ -10,7 +10,6 @@
 use std::rc::Rc;
 
 use kyto_bench_core::observe::Matcher;
-use kyto_bench_core::progress::Progress;
 use kyto_bench_core::receipt::{Base64, EndReason, Event, EventKind, MAX_CHUNKS};
 
 use crate::device::{Clock, Console, DeviceError, Nanos, Received, Role};
@@ -51,8 +50,9 @@ pub enum Got {
     Bytes,
     /// Nothing by the deadline.
     Deadline,
-    /// A chunk that the capture has no room for, kept in part or not at all.
-    Limit(EndReason),
+    /// The cold boot ends for this reason, such as a chunk that the capture
+    /// has no room for, kept in part or not at all.
+    End(EndReason),
 }
 
 /// The console output, the sends and the events of one cold boot.
@@ -102,17 +102,11 @@ impl<'a> Capture<'a> {
         failed(&mut self.events, now, received, error);
     }
 
-    /// Opens `console`, ready by `deadline`; whether it is ready.
-    pub fn open(&mut self, console: &mut dyn Console, deadline: Nanos) -> bool {
-        match console.open(deadline) {
-            Ok(at) => {
-                self.open = true;
-                let received = self.received();
-                add(&mut self.events, at, received, EventKind::ConsoleReady {});
-            }
-            Err(error) => self.failed(&error),
-        }
-        self.open
+    /// Opens `console`, ready by `deadline`; when it was ready, if it was.
+    pub fn open(&mut self, console: &mut dyn Console, deadline: Nanos) -> Option<Nanos> {
+        let ready = console.open(deadline);
+        self.open = ready.is_ok();
+        ready.map_err(|error| self.failed(&error)).ok()
     }
 
     /// Receives from `console` by `deadline`. A chunk is kept as far as the
@@ -129,6 +123,19 @@ impl<'a> Capture<'a> {
             Received::Deadline { .. } => Ok(Got::Deadline),
             Received::Closed { .. } => fault("the console closed"),
         }
+    }
+
+    /// Receives from `console` every chunk that it holds by `by`, a time that
+    /// has passed: [`Got::Deadline`] then, or why the cold boot ends.
+    pub fn catch_up(&mut self, console: &mut dyn Console, by: Nanos) -> Result<Got, DeviceError> {
+        // No capture has room for more chunks.
+        for _ in 0..=MAX_CHUNKS {
+            match self.receive(console, by)? {
+                Got::Bytes => {}
+                got => return Ok(got),
+            }
+        }
+        Ok(Got::Deadline)
     }
 
     /// Receives from `console` a chunk that it holds already, stamped
@@ -156,7 +163,7 @@ impl<'a> Capture<'a> {
             return fault("the console stamped a chunk before the one before it");
         }
         if self.index.len() >= MAX_CHUNKS && !bytes.is_empty() {
-            return Ok(Got::Limit(EndReason::ChunkLimit));
+            return Ok(Got::End(EndReason::ChunkLimit));
         }
         let room = self.limit.saturating_sub(self.received());
         let kept = &bytes[..bytes.len().min(usize::try_from(room).unwrap_or(usize::MAX))];
@@ -166,21 +173,15 @@ impl<'a> Capture<'a> {
             self.matcher.push(at, kept);
         }
         Ok(if kept.len() < bytes.len() {
-            Got::Limit(EndReason::ByteLimit)
+            Got::End(EndReason::ByteLimit)
         } else {
             Got::Bytes
         })
     }
 
-    /// Sends the bytes of `step` to `console`, as an event that the matcher
-    /// records.
-    pub fn send(
-        &mut self,
-        console: &mut dyn Console,
-        step: usize,
-        bytes: &[u8],
-    ) -> Result<(), DeviceError> {
-        let at = console.send(bytes)?;
+    /// Records that the console took the `bytes` of `step` at `at`, also for
+    /// the matcher.
+    pub fn sent(&mut self, step: usize, bytes: &[u8], at: Nanos) {
         let send = EventKind::Send {
             step,
             bytes_base64: Base64(bytes.to_vec()),
@@ -188,12 +189,6 @@ impl<'a> Capture<'a> {
         let received = self.received();
         let event = add(&mut self.events, at, received, send);
         self.matcher.sent(step, event, at.0);
-        Ok(())
-    }
-
-    /// How far the steps are.
-    pub fn progress(&self) -> Progress<'_> {
-        self.matcher.progress(&self.events, &|_, _| None)
     }
 
     /// Closes `console` if this capture opened it.
@@ -212,6 +207,7 @@ mod tests {
     use kyto_bench_core::board::{Board, RASPBERRY_PI_5};
     use kyto_bench_core::instance::TftpParameters;
     use kyto_bench_core::plan::RunPlan;
+    use kyto_bench_core::progress::Progress;
 
     use super::*;
     use crate::device::{PowerState, PowerSwitch};
@@ -239,6 +235,11 @@ mod tests {
         RunPlan::parse(&text).unwrap()
     }
 
+    /// How far the steps are.
+    fn progress<'a>(capture: &'a Capture<'_>) -> Progress<'a> {
+        capture.matcher.progress(&capture.events, &|_, _| None)
+    }
+
     #[test]
     fn sends_are_logged_with_the_bytes_received_before_them() {
         let (board, tftp) = context();
@@ -260,13 +261,15 @@ mod tests {
         let mut console = SimConsole::new(&world, Box::new(move |_, _| script.clone()));
         let matcher = Matcher::new(&board, entry, &tftp, entry.files(&[]).unwrap());
         let mut capture = Capture::new(matcher, 9, Rc::new(world.clone()));
-        assert!(capture.open(&mut console, Nanos(0)));
+        let ready = capture.open(&mut console, Nanos(0)).unwrap();
+        add(&mut capture.events, ready, 0, EventKind::ConsoleReady {});
         SimRelay::new(&world).command(PowerState::On).unwrap();
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
-        assert_eq!(capture.progress().starts(0, MS), Some(MS));
-        assert_eq!(capture.send(&mut console, 0, b"?"), Ok(()));
+        assert_eq!(progress(&capture).starts(0, MS), Some(MS));
+        let sent = console.send(b"?").unwrap();
+        capture.sent(0, b"?", sent);
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
-        let outcome = capture.progress().outcome(0, 2 * MS);
+        let outcome = progress(&capture).outcome(0, 2 * MS);
         assert!(
             outcome.is_some_and(|outcome| !outcome.failed),
             "the response came"
@@ -360,10 +363,11 @@ mod tests {
         let mut console = SimConsole::new(&world, Box::new(move |_, _| script.clone()));
         let matcher = Matcher::new(&board, entry, &tftp, entry.files(&[]).unwrap());
         let mut capture = Capture::new(matcher, entry.max_capture_bytes, Rc::new(world.clone()));
-        assert!(capture.open(&mut console, Nanos(0)));
+        let ready = capture.open(&mut console, Nanos(0)).unwrap();
+        add(&mut capture.events, ready, 0, EventKind::ConsoleReady {});
         SimRelay::new(&world).command(PowerState::On).unwrap();
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), Ok(Got::Bytes));
-        let limit = Ok(Got::Limit(EndReason::ByteLimit));
+        let limit = Ok(Got::End(EndReason::ByteLimit));
         assert_eq!(capture.receive(&mut console, Nanos(9 * MS)), limit);
         assert_eq!(
             (capture.bytes.as_slice(), capture.matcher.received()),

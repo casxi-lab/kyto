@@ -123,14 +123,15 @@ plans](docs/bench/formats.md), with the Raspberry Pi 5 description built in,
 checks payloads, reads what a cold boot shows, judges cold boots, entries and
 runs, writes and reads receipts and their public versions, and derives the
 verdicts of a receipt again from what it records. The tool has the interfaces
-of six kinds of device, each with a simulated device. Four have a driver for
+of nine kinds of device, each with a simulated device. Four have a driver for
 one real device: an LCUS-1 USB relay module for power commands; a TI INA228
 power monitor read through a Microchip MCP2221A USB bridge, which confirms
 power-on and power-off by the supply voltage; a USB serial adapter for the
 serial console; and the directory of a TFTP server for payload delivery. The
-other two, for input injection and display capture, have no driver, and no
-command uses them yet. The tool's commands run a plan, switch a bench's supply
-off and confirm it, and publish a payload
+other five have no driver yet, so run plans use them on simulated devices only:
+the signals that choose how a board boots, the hand-over of a payload over USB,
+input injection, display capture and samples of the supply. The tool's commands
+run a plan, switch a bench's supply off and confirm it, and publish a payload
 without powering the board. [`tools/self-test/`](tools/self-test) holds the
 bench self-test: a small kernel for the Raspberry Pi 5, written from its
 instruction words, that answers lines on the debug UART, its `config.txt` and

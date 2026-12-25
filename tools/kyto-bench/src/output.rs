@@ -1,6 +1,6 @@
 //! Writing the records of a run into its output directory, which the run
-//! creates: the receipt, then its public version, each a new file that
-//! nothing else has written.
+//! creates: the files of samples that the receipt names, the receipt, then
+//! its public version, each a new file that nothing else has written.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -9,6 +9,8 @@ use std::path::Path;
 use kyto_bench_core::instance::InstanceValue;
 use kyto_bench_core::public::{self, Leak};
 use kyto_bench_core::receipt::Receipt;
+
+use crate::measure::SamplesFile;
 
 /// The file of the receipt in the output directory.
 pub const RECEIPT: &str = "receipt.json";
@@ -28,17 +30,35 @@ pub fn remove_empty(out: &Path) {
     let _ = fs::remove_dir(out);
 }
 
-/// Writes `receipt` into `out`, then its public version with the instance
-/// values `hidden` hidden, unless the leak check refuses it; why the public
-/// version was not written, if it was not: each value that the leak check
-/// found, or the failure to write it. The error is that of the receipt,
-/// which is then not left in `out`.
+/// Writes `samples` and `receipt` into `out`, then the public version of the
+/// receipt with the instance values `hidden` hidden, unless the leak check
+/// refuses it; why the public version was not written, if it was not: each
+/// value that the leak check found, or the failure to write it. The error is
+/// that of the receipt or of a file that it names, none of which is then left
+/// in `out`.
 pub fn write(
     out: &Path,
     receipt: &Receipt,
+    samples: &[SamplesFile],
     hidden: &[InstanceValue],
 ) -> Result<Vec<String>, String> {
-    write_new(&out.join(RECEIPT), &receipt.render())?;
+    let mut written = Vec::new();
+    let mut put = |name: &str, text: &str| -> Result<(), String> {
+        let path = out.join(name);
+        write_new(&path, text)?;
+        written.push(path);
+        Ok(())
+    };
+    let all = samples
+        .iter()
+        .try_for_each(|(name, text)| put(name, text))
+        .and_then(|()| put(RECEIPT, &receipt.render()));
+    if let Err(error) = all {
+        for path in written {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
     let leak = |leak: &Leak| format!("{} finds a value to hide at {:?}", leak.rule, leak.field);
     Ok(match public::public_version(receipt, hidden) {
         Ok(public) => write_new(&out.join(PUBLIC), &public.render())

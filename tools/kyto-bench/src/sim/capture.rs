@@ -75,6 +75,8 @@ pub struct CaptureKnobs {
     pub open_fails: bool,
     /// How long the device takes to be ready.
     pub ready_after: Nanos,
+    /// How long before it was ready the first frame arrived that it gives.
+    pub early: Nanos,
     /// The device states this format and gives its frames in it.
     pub delivers: Option<PixelFormat>,
     /// The device states that it is lossy.
@@ -171,7 +173,8 @@ impl DisplayCapture for SimCapture {
             ));
         }
         self.world.wait_until(ready);
-        let next = ready.0 / self.display.frame_period.0 + 1;
+        let first = ready.0.saturating_sub(knobs.early.0);
+        let next = first / self.display.frame_period.0 + 1;
         self.open = Some((next, self.signal(ready)));
         Ok(ready)
     }

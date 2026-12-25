@@ -52,7 +52,7 @@ functions on a receipt.
 | `evidence::eligibility` | `kyto-bench-core` | `assemble::start`; `rejudge::rejudge` | `PROV-R07` |
 | `receipt::Receipt::parse` | `kyto-bench-core` | readers of a receipt | `VERD-R03`, `VERD-R09`, `VERD-R10`, `PROV-R07` |
 | `rejudge::rejudge` | `kyto-bench-core` | readers of a receipt | `VERD-R04`, `VERD-R12`, `PROV-R04` |
-| `inputs::Inputs::read`, `inputs::Inputs::part_after` | `kyto-bench` | `cli::run_plan`, `cli::series` | `PROV-R09` |
+| `inputs::Inputs::read`, `inputs::Inputs::part_after` | `kyto-bench` | `cli::run_plan`, `cli::series`, `commands::publish` | `PROV-R09` |
 | `run::run` | `kyto-bench` | `cli::run_plan` | `VERD-R04`, `VERD-R06`, `VERD-R09`, `PROV-R01`, `PROV-R02`, `POWER-R02`, `POWER-R04`, `POWER-R05`, `POWER-R07` |
 | `run::switch_confirmed`, `run::power_off_confirmed`, `run::readings_confirm` | `kyto-bench` | the flow of `run::run`; `commands::power_off`; `commands::publish` | `POWER-R01`, `POWER-R02` |
 | `commands::power_off`, `commands::publish` | `kyto-bench` | `cli::run` | `POWER-R01`, `POWER-R02`, `POWER-R06`, `POWER-R07`, `PROV-R01`, `PROV-R02`, `PROV-R03` |
@@ -186,9 +186,10 @@ boot is not powered.
   looks with at most 16 MiB of pixels, for which every step that looks counts
   the whole of its region; a look that does not fit ends the cold boot and
   fails `display.look_limit`. No whole frame is kept but the newest. A capture
-  device that gives more than 4096 frames and changes of its signal at once, or
-  one stamped earlier than the one before it, has failed; the changes that a
-  receipt holds are thus bounded by the frame rate and the boot timeout.
+  device that gives 4096 frames and changes of its signal or more at once, or
+  one stamped earlier than the one before it, has failed. The changes that a
+  receipt holds are thus bounded by how often the run looks until the cold boot
+  ends, not by the frame rate.
 - A receipt of version 2 has each step of a cold boot once, with at most two
   reports and one request for the record after it, so the limits above bound
   the work of judging it again too.
@@ -200,17 +201,30 @@ boot is not powered.
   A confirmation takes a reading every `poll_ms` until readings confirm the
   command or its timeout has passed. After the power on, the waits for the
   injector end at the boot timeout too, but for the one in which it disconnects
-  its keyboard before the power off. A call of a device that is given no time by
-  which to return has to do so within a second, which its driver sees to
-  (`device`).
+  its keyboard before the power off.
+- A call of a device that is given no time by which to return ends when its
+  driver ends it (`device`). A driver of the signals, the loader, the injector,
+  the capture device or a meter of the stretches has to do so within a second.
+  The drivers of the other devices have times of their own. The relay fails a
+  command whose port does not take the frame within 2 s, and waits 400 ms
+  besides; but a port that takes the frame and never sends it holds the
+  command, and with it the run, until the process is killed, which leaves the
+  supply as it was. The console fails a send whose port does not take each 128
+  bytes within 2 s. The meter that confirms the supply waits at most 200 ms for
+  each answer. The delivery takes as long as its file system does, before the
+  power on.
 - A cold boot is one loop, which waits for one device at a time and for at most
-  4 ms while it has another to watch (`boot::Boot::run`), also while the
-  injector connects and while the board takes a report. Only a call that does
-  not wait can keep it longer from the others, as long as the call takes: a
-  send to the console, which returns once the text is out, or a signal that is
-  set after a boot over USB. The run then takes the frames that came by the
-  time of an event before it records the event. The wait for the injector to
-  disconnect comes once the board is no longer watched.
+  4 ms while it has another to watch (`boot::Boot::run`). While the injector
+  connects and while the board takes a report, it reads the console, takes the
+  frames and the samples and looks for an interrupt all the same. Only a call
+  that does not wait can keep it longer from the others, as long as the call
+  takes: a send to the console, which returns once its port took the text, the
+  stop of the loader and the signals set after it handed the payload over, a
+  command to the injector, or a sample. The run then takes the frames that came
+  by the time of an event before it records the event. It reads the console only
+  once readings confirmed the power on; the port keeps what came before, with
+  its times. The wait for the injector to disconnect comes once the board is no
+  longer watched.
 - A stretch of the supply has at most one sample for each `period_ms`, which
   is at least 10 ms, and its file one line for each.
 
@@ -540,6 +554,8 @@ it.
 | [POWER-R03](requirements.md#power-r03) | `an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_same` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_picture_of_the_capture_device_itself_is_no_frame_of_the_board` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_device_that_fails_while_the_injector_is_waited_for_is_the_one_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `a_fault_that_leaves_the_supply_unconfirmed_switches_it_off_again` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `residual_voltage_above_the_off_threshold_is_not_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `say_to_writes_one_line_after_the_tool_name` | `tools/kyto-bench/src/env.rs` | positive |
@@ -562,6 +578,7 @@ it.
 | [POWER-R07](requirements.md#power-r07) | `an_interrupted_run_switches_the_supply_off_and_leaves_no_output` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `an_interrupt_before_the_first_power_command_sends_none` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `a_run_watches_its_other_devices_while_the_injector_connects` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R07](requirements.md#power-r07) | `an_interrupt_ends_the_waits_for_the_board` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `the_publish_command_switches_only_while_readings_confirm_the_supply_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R07](requirements.md#power-r07) | `the_power_off_command_finishes_when_interrupted` | `tools/kyto-bench/tests/run.rs` | positive |
 

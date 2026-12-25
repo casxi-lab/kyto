@@ -2476,12 +2476,14 @@ the receipt holds anyway; the receipt adds where each copy starts and ends.
 
 `measure` is a list of `{ meter, from, to, period_ms, max_lost }`: the name of
 an item of `[[meters]]`; optional markers that bound the stretch; the time
-between samples, 10 ms to one minute; and the most samples that may be
-missing, 0 when left out. A measurement never decides a verdict: an entry with
-one that failed, or without any, can pass. A device that serves two stretches
-at once, or that confirms the supply during one, may not get to every sample;
-a period in which it took none is lost. What a failure costs is its numbers,
-as [the receipt](#measurements-in-a-receipt) says.
+between samples, 10 ms to one minute; and the most samples that may be missing,
+0 when left out. A measurement never decides a verdict: an entry with one that
+failed, or without any, can pass. A device that serves two stretches at once,
+or that confirms the supply during one, may not get to every sample; a period
+in which it took none is lost. The run reads the console once readings
+confirmed the power on, so a stretch whose first marker came before then has
+lost the periods until then. What a failure costs is its numbers, as
+[the receipt](#measurements-in-a-receipt) says.
 
 ### Receipts of version 2
 
@@ -2762,7 +2764,7 @@ role `input` and without a signal that the tool sets:
 | Rule | Its place | Subject | Result | It does not pass when |
 | --- | --- | --- | --- | --- |
 | `capture.not_ready` | after `console.not_ready` | `capture` | fault | the cold boot has no `capture_ready` event |
-| `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
+| `signal.not_set` | after the place of `power.off_interval` | the signal | fault | for each signal that the tool sets, in the order of `[[signals]]`: the last `set_signal` event of it before the power on, or of all in a cold boot without one, does not give the level that the entry needs, or there is none; or no such event after a `usb_load` with `"complete"` gives a signal of `release` its other level |
 | `input.link` | after `device.error` | `attach`, for an entry with `inject` steps, then `detach`, for every entry on a bench with the role `input` | fault | the injector did not confirm it, or, for `detach`, has started again since `attach`: `starts` is another, or from one to the other its own clock went back, or on by over a second less than the clock of the bench |
 | `display.no_signal` | after `input.link` | `capture` | fault, or fail | an `expect_region` step with an `await_region` event has no match, and either the signal was never locked in the cold boot, or its state was still `"unknown"` when the step's wait ended, or the device stalled: no frame arrived in the ten frame periods before the end of the step's wait, though the signal was locked all through them. A step without a key that waited less than ten periods is looked at over all of its wait instead, and only when its `timeout_ms` ended the wait after two periods or more: a shorter wait can pass between two frames. The device stalled too when no frame arrived from the time the key of the step was sent until its `timeout_ms` ended its wait, two periods or more later, though the signal was locked all through that time. A step's wait ends when its `timeout_ms` is over or the `end` event comes; a step that failed at once did not wait, and the state when its key was sent counts for it. The device stalled too when a step with a key failed at once, without a baseline or with one that matched, and no frame arrived in the ten frame periods before its key was sent though the signal was locked all through them. It is a failure when the signal was never locked in this cold boot and was locked in an earlier one of the run: the cable and the device carried it then, so this time the board sent none. It stays a fault without any `display_signal` event, and when the state was still `"unknown"` at the end of such a wait, whatever came later: until then the device gave no picture at all, not even one of its own |
 | `display.look_limit` | after `console.byte_limit` | `capture` | fail | the cold boot ended with the reason `look_limit` |

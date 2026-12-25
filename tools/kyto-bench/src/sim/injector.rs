@@ -25,11 +25,15 @@ pub struct SimInjector {
 /// Faults of the injector and of the board that polls it.
 #[derive(Clone, Debug, Default)]
 pub struct InjectorKnobs {
-    /// How long the host takes before it sends a report.
+    /// How long the host takes before it sends a report or tells the injector
+    /// to connect or disconnect its keyboard.
     pub sends_after: Nanos,
     /// How long the board takes to take a report that is sent while this is
     /// set.
     pub taken_after: Nanos,
+    /// How long the injector still waits for the word of a report after the
+    /// time given.
+    pub overruns: Nanos,
     /// The board never takes a report that is sent while this is set, as when
     /// it stopped polling.
     pub never_taken: bool,
@@ -136,7 +140,8 @@ impl KeyInjector for SimInjector {
 
     fn link(&mut self, connect: bool) -> Result<Nanos, DeviceError> {
         let world = &mut *self.world.borrow_mut();
-        let sent_at = world.now;
+        let sent_at = world.now.saturating_add(world.knobs.injector.sends_after);
+        world.now = sent_at;
         let panics = world.knobs.injector.panics_from;
         if !connect && panics.is_some_and(|from| from <= sent_at) {
             panic!("an error of the simulated injector's driver");
@@ -208,7 +213,8 @@ impl KeyInjector for SimInjector {
 
     fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError> {
         let world = &mut *self.world.borrow_mut();
-        let limit = deadline.max(world.now);
+        let overruns = world.knobs.injector.overruns;
+        let limit = deadline.saturating_add(overruns).max(world.now);
         let due = world.injector.last.as_ref().map(|(due, _)| *due);
         let taken_at = due.filter(|due| *due <= limit);
         let end = taken_at.unwrap_or(limit).max(world.now);

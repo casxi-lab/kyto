@@ -50,56 +50,74 @@ fn device<T: ?Sized>(slot: &mut Option<Box<T>>, role: Role) -> Result<&mut T, De
     slot.as_deref_mut().ok_or_else(missing)
 }
 
-/// What the run does at a time of a wait for one of its devices; whether it
-/// goes on waiting.
-pub type Meanwhile<'w> = &'w mut dyn FnMut(&mut Bench, &mut Vec<Event>, Nanos) -> bool;
-
-/// Tells the injector of `bench` to connect its keyboard to the board, or to
-/// disconnect it, and waits for it to say that it did, for the time of
-/// `parameters` and until `by` at the latest, with `meanwhile` at the time of
-/// the command and every few milliseconds after it. The command and what the
-/// injector said of it are recorded in `events` after `received` bytes; whether
-/// it said that it did.
-pub fn link(
-    bench: &mut Bench,
+/// A command to the injector to connect its keyboard to the board, or to
+/// disconnect it, that waits for the word that it did.
+struct Link {
     connect: bool,
-    parameters: &Parameters,
-    by: Nanos,
-    events: &mut Vec<Event>,
-    received: u64,
-    meanwhile: Meanwhile<'_>,
-) -> bool {
-    let timeout = parameters
-        .input
-        .as_ref()
-        .map_or(0, |input| input.link_timeout_ms);
-    let sent_at = match device(&mut bench.input, Role::Input).and_then(|input| input.link(connect))
-    {
-        Ok(at) => at,
-        Err(error) => {
-            record::failed(events, bench.clock.now(), received, &error);
-            return false;
+    /// The index of its event.
+    event: usize,
+    /// Until when it waits.
+    limit: Nanos,
+}
+
+impl Link {
+    /// Records in `events` the command that was sent at `at` after `received`
+    /// bytes and waits for the time of `parameters`, until `by` at the latest.
+    fn new(
+        connect: bool,
+        at: Nanos,
+        parameters: &Parameters,
+        by: Nanos,
+        events: &mut Vec<Event>,
+        received: u64,
+    ) -> Self {
+        let input = parameters.input.as_ref();
+        let timeout = Nanos::from_millis(input.map_or(0, |input| input.link_timeout_ms));
+        Self {
+            connect,
+            event: record::add(events, at, received, linked(connect, None)),
+            limit: by.min(at.saturating_add(timeout)),
         }
-    };
-    meanwhile(bench, events, sent_at);
-    let index = record::add(events, sent_at, received, linked(connect, None));
-    let limit = by.min(sent_at.saturating_add(Nanos::from_millis(timeout)));
-    loop {
-        let until = limit.min(bench.clock.now().saturating_add(SLICE));
+    }
+
+    /// Waits a few milliseconds more for the injector of `bench` and records
+    /// what it says in `events`, a failure of it after `received` bytes; whether
+    /// it did what it was told, or `None` while it can still say so.
+    fn said(&self, bench: &mut Bench, events: &mut Vec<Event>, received: u64) -> Option<bool> {
+        let until = self.limit.min(bench.clock.now().saturating_add(SLICE));
         let said = device(&mut bench.input, Role::Input).and_then(|input| input.linked(until));
         let now = bench.clock.now();
         match said {
-            Ok(None) if now < limit && meanwhile(bench, events, now) => {}
-            Ok(None) => return false,
+            Ok(None) if now < self.limit => None,
+            Ok(None) => Some(false),
             Ok(said) => {
-                events[index].event = linked(connect, said);
-                return true;
+                events[self.event].event = linked(self.connect, said);
+                Some(true)
             }
             Err(error) => {
                 record::failed(events, now, received, &error);
-                return false;
+                Some(false)
             }
         }
+    }
+}
+
+/// Tells the injector of `bench` to disconnect its keyboard from the board and
+/// waits for it to say that it did, for the time of `parameters`. The command
+/// and what the injector said of it are recorded in `events` after `received`
+/// bytes.
+pub fn disconnect(
+    bench: &mut Bench,
+    parameters: &Parameters,
+    events: &mut Vec<Event>,
+    received: u64,
+) {
+    match device(&mut bench.input, Role::Input).and_then(|input| input.link(false)) {
+        Ok(at) => {
+            let link = Link::new(false, at, parameters, Nanos(u64::MAX), events, received);
+            while link.said(bench, events, received).is_none() {}
+        }
+        Err(error) => record::failed(events, bench.clock.now(), received, &error),
     }
 }
 
@@ -344,23 +362,10 @@ impl<'a> Boot<'a> {
             return Some(reason);
         }
         let steps = self.entry.steps();
-        if steps.iter().any(|step| step.inject().is_some()) {
-            let received = self.capture.received();
-            let (parameters, beside) = (self.parameters, &mut self.beside);
-            let Capture {
-                matcher, events, ..
-            } = &mut self.capture;
-            let meanwhile: Meanwhile<'_> = &mut |bench, events, now| {
-                beside.tend(bench, matcher, events, now);
-                !beside.failed && !bench.interrupt.caught()
-            };
-            let linked = link(bench, true, parameters, boot, events, received, meanwhile);
-            if bench.interrupt.caught() {
-                return None;
-            }
-            if !linked {
-                return Some(EndReason::DeviceError);
-            }
+        if steps.iter().any(|step| step.inject().is_some())
+            && let Err(ended) = self.connect(bench, boot)
+        {
+            return ended;
         }
         if self.delivery == DeliveryMethod::Usb
             && let Err(ended) = self.load(bench, boot, generation)
@@ -368,6 +373,51 @@ impl<'a> Boot<'a> {
             return ended;
         }
         self.take_steps(bench, boot)
+    }
+
+    /// Connects the keyboard of the injector to the board, until `boot` at the
+    /// latest, while it reads the console. The error is why the cold boot ended.
+    fn connect(&mut self, bench: &mut Bench, boot: Nanos) -> Result<(), Option<EndReason>> {
+        let failed = Some(EndReason::DeviceError);
+        let sent = device(&mut bench.input, Role::Input).and_then(|input| input.link(true));
+        let at = self.passed(sent).ok_or(failed)?;
+        self.tend(bench, at);
+        let received = self.capture.received();
+        let events = &mut self.capture.events;
+        let link = Link::new(true, at, self.parameters, boot, events, received);
+        let mut ended = None;
+        loop {
+            let received = self.capture.received();
+            match link.said(bench, &mut self.capture.events, received) {
+                Some(true) => return ended.map_or(Ok(()), |reason| Err(Some(reason))),
+                Some(false) => return Err(failed),
+                None => {
+                    let now = bench.clock.now().min(boot);
+                    self.listen(bench, now, &mut ended);
+                }
+            }
+            if bench.interrupt.caught() {
+                return Err(None);
+            }
+        }
+    }
+
+    /// Takes what the console, the display and the meters gave by `now`, while
+    /// the run waits for the injector. A reason to end the cold boot goes into
+    /// `ended`, for the run to follow once the injector answered or its time is
+    /// up; the console is then left alone.
+    fn listen(&mut self, bench: &mut Bench, now: Nanos, ended: &mut Option<EndReason>) {
+        if ended.is_none() {
+            *ended = match self.capture.catch_up(&mut *bench.console, now) {
+                Ok(Got::End(reason)) => Some(reason),
+                Ok(_) => None,
+                Err(error) => {
+                    self.capture.failed(&error);
+                    Some(EndReason::DeviceError)
+                }
+            };
+        }
+        self.tend(bench, now);
     }
 
     /// Takes the frames and the samples of `now`; the reason to end the cold
@@ -622,10 +672,10 @@ impl<'a> Boot<'a> {
     }
 
     /// Sends the next report of `step` and waits for the board to take it,
-    /// until `boot` at the latest, while it takes the frames that arrive. The
-    /// end of the cold boot when the press of a hold was not taken, which
-    /// leaves its release unsent. An injector that cannot tell whether the
-    /// board took it is one that failed.
+    /// until `boot` at the latest, while it reads the console. The end of the
+    /// cold boot when that gave a reason for it, or when the press of a hold was
+    /// not taken, which leaves its release unsent. An injector that cannot tell
+    /// whether the board took it is one that failed.
     fn inject(
         &mut self,
         bench: &mut Bench,
@@ -664,6 +714,7 @@ impl<'a> Boot<'a> {
         }
         let within = Nanos::from_millis(inject.taken_within_ms);
         let limit = boot.min(sent_at.saturating_add(within));
+        let mut ended = None;
         let answer = loop {
             let until = limit.min(bench.clock.now().saturating_add(SLICE));
             let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
@@ -671,7 +722,7 @@ impl<'a> Boot<'a> {
             if answer.word != Word::None || now >= limit || bench.interrupt.caught() {
                 break possible(answer, sent_at..=now);
             }
-            self.tend(bench, now);
+            self.listen(bench, now, &mut ended);
         };
         let at = match answer.word {
             Word::Taken(at) => Some(at).filter(|at| *at <= limit),
@@ -706,7 +757,7 @@ impl<'a> Boot<'a> {
             }
             self.release_at = Some(sent_at.saturating_add(Nanos::from_millis(ms)));
         }
-        Ok(Got::Bytes)
+        Ok(ended.map_or(Got::Bytes, Got::End))
     }
 
     /// Closes the console and the capture device, if they are open.

@@ -12,12 +12,13 @@
 //!
 //! A method that waits takes the time until which it does, and returns by
 //! then. Any other returns as soon as its device took the command or gave
-//! what it holds, and fails when that takes longer than a second, so that no
-//! device keeps the run from the others, or from the power off. While such a
-//! call of one device lasts, the run looks at no other. When the run panics, it
-//! calls nothing but the power switch, the injector and the power confirmation:
-//! what a driver started, such as another process, has to end when the driver is
-//! dropped.
+//! what it holds. While such a call of one device lasts, the run looks at no
+//! other, so a driver of [`SignalControl`], [`UsbLoader`], [`KeyInjector`],
+//! [`DisplayCapture`] or [`SupplyMeter`] fails a call that takes longer than a
+//! second. The drivers of the other devices have times of their own. When the
+//! run panics, it calls nothing but the power switch, the injector and the power
+//! confirmation: what a driver started, such as another process, has to end when
+//! the driver is dropped.
 
 use std::fmt;
 
@@ -312,7 +313,9 @@ pub struct Answer {
 pub trait DisplayCapture {
     /// Opens the device, whose frames and states of the signal are kept from
     /// now on. Returns the time from which it is ready, or fails at
-    /// `deadline` when it is not by then.
+    /// `deadline` when it is not by then. The run passes over what is stamped
+    /// earlier than that time: [`DisplayCapture::capabilities`] says how the
+    /// signal is.
     fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError>;
     /// What the open device delivers. From then on only the state of the
     /// signal changes; a device that would deliver anything else fails.

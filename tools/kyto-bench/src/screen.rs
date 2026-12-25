@@ -33,6 +33,8 @@ pub struct Screen<'a> {
     state: Option<SignalSeen>,
     /// The number of the last frame.
     last: Option<u64>,
+    /// The time from which the device was ready.
+    ready: Nanos,
     /// The time from which the next frame or change of the signal can be: that
     /// of the last one, and later than any until which all were taken.
     from: Nanos,
@@ -58,6 +60,7 @@ impl<'a> Screen<'a> {
             is_open: false,
             state: None,
             last: None,
+            ready: Nanos(0),
             from: Nanos(0),
             pictured: None,
             later: None,
@@ -74,7 +77,7 @@ impl<'a> Screen<'a> {
         events: &mut Vec<Event>,
     ) -> Result<(), DeviceError> {
         let at = device.open(deadline)?;
-        self.is_open = true;
+        (self.is_open, self.ready) = (true, at);
         let found = device.capabilities()?;
         self.fits(&found)?;
         self.pictured = (found.signal == SignalSeen::Unknown).then_some(at);
@@ -136,6 +139,8 @@ impl<'a> Screen<'a> {
                     self.later = Some(next);
                     return self.took_all(by);
                 }
+                Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
+                    if at < self.ready => {}
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
                     if at < self.from =>
                 {

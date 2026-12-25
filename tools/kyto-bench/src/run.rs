@@ -49,7 +49,7 @@ use kyto_bench_core::steps::Keys;
 use kyto_bench_core::verdict;
 
 use crate::assemble;
-use crate::boot::{self, Boot, Meanwhile, Wait};
+use crate::boot::{self, Boot, Wait};
 use crate::device::{DeviceError, Nanos, PowerState, Role};
 use crate::env::{Bench, Env};
 use crate::gate::WriteGate;
@@ -382,7 +382,7 @@ fn confirm(
 
 /// Switches the supply off and confirms it: [`switch_confirmed`] with
 /// [`Command::Off`]. On a bench with an injector, its keyboard is
-/// disconnected first ([`boot::link`]); the supply is switched off whether or
+/// disconnected first ([`boot::disconnect`]); the supply is switched off whether or
 /// not the injector said that it was, and also when its driver panics, which
 /// is recorded as a failure of the injector.
 pub fn power_off_confirmed(
@@ -392,9 +392,7 @@ pub fn power_off_confirmed(
     received: u64,
 ) -> Option<Nanos> {
     if parameters.input.is_some() {
-        let ever = Nanos(u64::MAX);
-        let wait: Meanwhile<'_> = &mut |_, _, _| true;
-        let link = || boot::link(bench, false, parameters, ever, events, received, wait);
+        let link = || boot::disconnect(bench, parameters, events, received);
         if panic::catch_unwind(AssertUnwindSafe(link)).is_err() {
             let error =
                 DeviceError::new(Role::Input, "its driver stopped with an error of the tool");

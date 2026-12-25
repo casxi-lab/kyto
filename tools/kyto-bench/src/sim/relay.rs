@@ -18,6 +18,8 @@ pub struct RelayKnobs {
     pub stuck: bool,
     /// Every command fails before it is sent.
     pub fails: bool,
+    /// How long the host takes before it sends a command.
+    pub sends_after: Nanos,
 }
 
 impl SimRelay {
@@ -38,7 +40,8 @@ impl PowerSwitch for SimRelay {
                 "the simulated relay could not send the command",
             ));
         }
-        let at = world.now;
+        let at = world.now.saturating_add(world.knobs.relay.sends_after);
+        world.now = at;
         world.commands.push((at, state));
         if !world.knobs.relay.stuck {
             world.set_contacts(state);
@@ -74,7 +77,7 @@ mod tests {
             world.power_commands(),
             [(Nanos(10), PowerState::On), (Nanos(20), PowerState::Off)]
         );
-        // Sending moves no time on.
+        // Sending moves no time on unless a knob says so.
         assert_eq!(world.now(), Nanos(20));
     }
 }

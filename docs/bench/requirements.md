@@ -471,17 +471,17 @@ unknown.
 
 ### PROV-R09
 
-**The digests of version 2 tie a run to its pictures, to the run before it
-and to its samples.** A picture of the run plan whose file has another size or
-SHA-256 than the plan gives, and a receipt given to `--after` that is of another
-run plan or of no part of a series, are input errors before the bench is opened,
-so no power command is sent. `series.previous_sha256` is the SHA-256 of that
-receipt as it was read, and `null` only for the first part.
-`measurements[].file_sha256` is the SHA-256 of the file of samples that the run
-writes beside the receipt, and `null` only without a file. Reading a receipt
-refuses one whose pictures are not those of its run plan, whose first part names
-a receipt before it or whose later part names none, or whose file of samples has
-no digest.
+**The digests of version 2 tie a run to its pictures, to the run before it and
+to its samples.** A picture of the run plan whose file has another size or
+SHA-256 than the plan gives, and a receipt given to `--after` that is of
+another run plan, of no part of a series or of the last part of one, are input
+errors before the bench is opened, so no power command is sent.
+`series.previous_sha256` is the SHA-256 of that receipt as it was read, and
+`null` only for the first part. `measurements[].file_sha256` is the SHA-256 of
+the file of samples that the run writes beside the receipt, and `null` only
+without a file. Reading a receipt refuses one whose pictures are not those of
+its run plan, whose first part names a receipt before it or whose later part
+names none, or whose file of samples has no digest.
 
 **Evidence.** Runs on simulated devices whose picture is missing, has another
 content or another size, or whose `--after` names no receipt, one of a run that
@@ -551,9 +551,14 @@ one never, is a failure of the board instead, unless that last case holds. A
 cold boot or an entry with a fault is `BENCH FAULT`, and so is the run,
 whatever the other checks give; the checks of the board and its payload are
 still made and recorded, and the failures that they record in such a cold boot
-do not make it `FAIL`. A capture device that gives a frame or a change of its
-signal out of order, or more of them at once than a device holds, and a console
-that closes while the payload is handed over USB have failed as well.
+do not make it `FAIL`. A console that closes while the payload is handed over
+USB, or while the run waits for the injector, has failed as well. So has a
+capture device that gives a frame or a change of its signal out of order, a
+frame of another size, or more at once than a device holds; one that is lossy
+though its configuration calls it lossless; and one that cannot tell whether it
+has a signal and has no picture of its own in its configuration, or gave no
+picture at all for as long as it may take to be ready. A picture that it shows
+by itself is a lost signal, not a frame of the board.
 
 **Evidence.** Unit tests of each fault and of a cold boot whose console output
 came while the supply was off, which is `BENCH FAULT` while its end marker
@@ -565,10 +570,12 @@ RUN`, or whose power device fails. Receipts of version 2 built in code, one
 for each fault of its devices, signals set after the power on among them, and
 one whose second cold boot has no signal after the first had it; and runs on
 simulated devices in which each of these comes about: a capture device that
-does not open, is late or delivers another format, stops, goes back in time or
-gives changes of its signal without end, a signal that cannot be set, a loader
-that fails or does not stop, a console that closes during the hand-over, and an
-injector that does not answer, whose supply is switched off all the same.
+does not open, is late or delivers another format, stops, goes back in time,
+gives a frame twice or a byte short, or changes of its signal without end, one
+that shows pictures of its own or none, a signal that cannot be set, a loader
+that fails or does not stop, a console that closes during the hand-over or while
+the injector is waited for, and an injector that does not answer, whose supply
+is switched off all the same.
 
 ### POWER-R04
 
@@ -661,10 +668,11 @@ after which the capture stops at once, the cold boot is switched off and the
 supply once more, also when the power off of the cold boot sticks, with no
 output directory and the message on standard error; one during the power off
 before the first entry, after which no cold boot starts; one while the injector
-connects its keyboard, which ends that wait; one during the power off that
-follows a fault of the last cold boot, after the run's last check of the flag;
-one before the first power command, after which none is sent, also when staging
-then refuses the run; a publication that an interrupt stops before its switch,
-which serves nothing new, also when the supply is on or the staged copy
-differs; and the power-off command, which finishes when an interrupt came
-first.
+connects its keyboard, while no board asks for the payload over USB and while
+the board has not taken a key, each of which ends that wait; one during the
+power off that follows a fault of the last cold boot, after the run's last
+check of the flag; one before the first power command, after which none is
+sent, also when staging then refuses the run; a publication that an interrupt
+stops before its switch, which serves nothing new, also when the supply is on
+or the staged copy differs; and the power-off command, which finishes when an
+interrupt came first.

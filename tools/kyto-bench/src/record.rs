@@ -125,6 +125,19 @@ impl<'a> Capture<'a> {
         }
     }
 
+    /// Receives from `console` every chunk that it holds by `by`, a time that
+    /// has passed: [`Got::Deadline`] then, or why the cold boot ends.
+    pub fn catch_up(&mut self, console: &mut dyn Console, by: Nanos) -> Result<Got, DeviceError> {
+        // No capture has room for more chunks.
+        for _ in 0..=MAX_CHUNKS {
+            match self.receive(console, by)? {
+                Got::Bytes => {}
+                got => return Ok(got),
+            }
+        }
+        Ok(Got::Deadline)
+    }
+
     /// Receives from `console` a chunk that it holds already, stamped
     /// before `by`, a time that has passed: it asks once, with a deadline
     /// 1 ns before `by`, so that the console does not wait. A chunk is kept

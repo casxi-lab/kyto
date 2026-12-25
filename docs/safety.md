@@ -31,15 +31,15 @@ gives a device to somebody else has duties beyond this page.
 | 11 | [Safety tests](#11-safety-tests) | both | not used yet | — |
 | 12 | [Drop and hinge](#12-drop-and-hinge) | drop: both; hinge: clamshell | not designed | — |
 
-The state of a requirement on the hardware is one of `not designed`, `not
-measured`, `design checked`, `met` and `not met`; a few words may follow it.
-Numbers 9 to 11 are rules of work, whose state is `not used yet` or `followed`.
-Where the forms, the kinds of battery or the boards differ, the cell names each.
-A requirement that was measured and cannot be judged keeps its state, and the
-evidence links the record. Whoever changes a state links the record that shows
-it, in the same change. The table is what counts if another sentence on this
-page says otherwise. A requirement is not removed because a design does not meet
-it.
+The state of a requirement on the hardware is one of `not designed`,
+`not measured`, `design checked`, `met` and `not met`; a few words may follow
+it. Numbers 9 to 11 are rules of work, whose state is `not used yet` or
+`followed`. Where the forms, the kinds of battery or the boards differ, the cell
+names each. A requirement that was measured and cannot be judged keeps its
+state, and the evidence links the record. Whoever changes a state links the
+record that shows it, in the same change. For the state, the table is what
+counts if another sentence on this page says otherwise. A requirement is not
+removed because a design does not meet it.
 
 What is measured follows the page on [measurements](measurement.md): the limit
 is registered first. A reading is only an observation when its instrument has
@@ -47,10 +47,12 @@ neither a valid calibration certificate nor one of the checks on the spot that
 the page allows in its place, and an observation does not turn a state into
 `met`.
 
-**A test that reverses a supply, triggers a protection or puts a fault into a
-circuit is a safety test**, and number 11 holds for it. It is made with a
-battery simulator or a supply with a current limit, on a board to which no
-module, no screen and no battery is connected. Number 1 names the one exception.
+**A test that reverses a supply, triggers a protection of a supply or a battery,
+or puts a fault into a power circuit is a safety test**, and number 11 holds for
+it. Such a test is made with a battery simulator or a supply with a current
+limit, on a board to which no module, no screen and no battery is connected.
+Number 1 names the one exception. Switching the 5 V supply off is not a safety
+test.
 
 ### 1. Battery protection
 
@@ -74,14 +76,15 @@ considered so far:
 
 - **Discharge at too high a temperature.** No hardware cuts it off; only the
   system could react to the sensor.
-- **One of the two packs drops out.** The other then carries about 7.7 A when
-  the battery is nearly empty (calculated). The makers of the two candidates
-  allow 6.0 A and 4.8 A, and their specifications do not promise that the
-  protection trips below 15 A and 10 A. If it does not trip, the pack stays
-  overloaded; if it does, the 5 V supply is gone at once. If a test shows that
-  it does not trip, the design needs a further protection.
+- **One of the two packs drops out.** The other then carries about 7.7 A at full
+  load, which is about 21 W on the 5 V rail, when the battery is nearly empty
+  (calculated). The makers of the two candidates allow 6.0 A and 4.8 A, and
+  their specifications do not promise that the protection trips below 15 A and
+  10 A. If it does not trip, the pack stays overloaded; if it does, the 5 V
+  supply is gone at once. If a test shows that it does not trip, the design
+  needs a further protection.
 
-Until a design closes both, this requirement cannot be met with that battery. If
+Until both are closed, this requirement cannot be met with that battery. If
 the project accepts a gap, the state is `not met` and links the reason.
 
 ### 2. Polarity and overcurrent
@@ -113,10 +116,10 @@ tools, only without power, and always as the whole set: shut the device down,
 unplug the charger, disconnect the battery, and only then take it out. **A
 shutdown alone leaves the 5 V supply on.** The battery is not hot-swappable.
 
-**Verification.** After disconnecting, the voltage of the 5 V output and the
-voltage behind the point of disconnection are measured, and the current that the
-battery still gives. The steps of a replacement are done once with a dummy
-block.
+**Verification.** With the charger unplugged and the battery disconnected, the
+voltage of the 5 V output and the voltage behind the point of disconnection are
+measured, and the current that the battery still gives. The steps of a
+replacement are done once with a dummy block.
 
 ### 5. Surface temperature
 
@@ -164,21 +167,24 @@ converter, sees to the last case.
 
 A bench supply has no such cut-off, and its overvoltage protection is too slow
 to count as one. Before it feeds a module directly, that protection is set to
-5.5 V and the output is measured without the module: it must be between 4.75 V
-and 5.25 V. The output is switched off before a module is connected or removed,
-and on again only afterwards. If it gave more than 5.5 V at any time in a
-session, it feeds no module in that session.
+5.5 V and the output is measured without the module, by a multimeter that has a
+valid certificate: it must be between 4.75 V and 5.25 V. The output is switched
+off before a module is connected or removed, and on again only afterwards. If it
+gave more than 5.5 V at any time in a session, it feeds no module in that
+session.
 
 **Verification.** Without a module: an oscilloscope takes the peak at power-up,
 at the removal of a load and at power-down; then the input of the cut-off gets
 the worst voltage that a failed converter can pass on, and the peak behind it is
-taken. The oscilloscope is first compared with a bench multimeter that has a
-valid certificate, at the same point, range and offset; without that, nothing is
-judged by it. The ground clip of a probe goes to the ground of the board and
-nowhere else. The reading must leave room for the error of the oscilloscope:
-with a Rigol DHO814, a peak of 5.94 V or more counts as not met, and another
-model gets a limit of its own before it is used. The trip point of the cut-off
-is measured too; the design of the supply sets its value.
+taken. **That voltage is applied suddenly, through a switch**: when it rises
+slowly, a cut-off that is too slow passes as well. The oscilloscope is first
+compared with a bench multimeter that has a valid certificate, at the same
+point, range and offset; without that, nothing is judged by it. The ground clip
+of a probe goes to the ground of the board and nowhere else. The reading must
+leave room for the error of the oscilloscope: with a Rigol DHO814, a peak of
+5.94 V or more counts as not met, and another model gets a limit of its own
+before it is used. The trip point of the cut-off is measured too, with a voltage
+that rises slowly; the design of the supply sets its value.
 
 ### 8. Limited power on the 5 V rail
 
@@ -214,7 +220,11 @@ the work stops.
 **Rule.** Batteries are charged and cycled only while somebody is there to watch
 them. A test that runs unattended uses a battery simulator. Until the rules for
 handling, storing and disposing of cells are written, no lithium cell is used;
-a bench supply, a simulator or a dummy block takes its place.
+a bench supply, a simulator or a dummy block takes its place. A bench supply
+cannot take in current. It stands in for a battery that is being charged only
+with a load beside it that draws more than the charging current: the load is
+switched on before the charger is connected, and off only after the charger was
+removed.
 
 **Verification.** The record of each charge names the role of the person who
 watched it, the beginning and the end.
@@ -261,10 +271,10 @@ For both forms:
 | --- | --- | --- |
 | Protection | inside each pack; its limits cannot be changed | one circuit on kyto's battery board, whose limits are written and read back before cells are connected |
 | Matching | the same type, batch and voltage before they are joined; the rules for handling cells say how close the voltages must be. Before the first time, their maker agrees in writing to joining them, or the project accepts in writing that there is no answer | matched cells, each voltage watched, balancing confirmed |
-| When one half drops out | the other carries the whole load, which by calculation is more than its maker allows; see the known gaps of [number 1](#1-battery-protection) | does not arise |
+| When one half drops out | the other carries the whole load; at full load that is, by calculation, more than its maker allows; see the known gaps of [number 1](#1-battery-protection) | does not arise |
 | Charge current | set for one pack, because the other may have dropped out | set for one cell |
 | Fuse | one for each pack | in the battery board |
-| Danger for the 5 V rail | the raised voltage exceeds its limit | the voltage before the converter passes through when it fails: up to 8.4 V from the battery, about 8.8 V with a charger connected, and for a moment more, until the charger's overvoltage protection acts (by calculation up to about 9.9 V) |
+| Danger for the 5 V rail | the raised voltage exceeds its limit: up to 19.5 V, where the overvoltage protection of the converter considered so far acts at the latest | the voltage before the converter passes through when it fails: up to 8.4 V from the battery, about 8.8 V with a charger connected, and for a moment more, until the charger's overvoltage protection acts (by calculation up to about 9.85 V) |
 | In the compartment | room to swell, an even support, no bending | vents point away from the user and the module; the joint between the cells is insulated |
 
 ### Landscape handheld
@@ -343,15 +353,19 @@ or the airline each time.
   battery nor a device with it is sent or taken on an aircraft.** In the United
   States, taking it along in one's own car for private purposes is not covered
   by the transport rules; handing it to a carrier is. The law has stricter rules
-  for prototypes that were not tested. Using them is an exception that the
-  person responsible decides, after asking the carrier.
-- In the United States, cells of up to 20 Wh and batteries of up to 100 Wh are
-  exempt from most of the papers, but not from the rules on packing and marking
+  for prototypes that were not tested, and never lets them on a passenger
+  aircraft. Using these rules is an exception that the person responsible
+  decides, after asking the carrier.
+- In the United States, cells of up to 20 Wh and batteries of up to 100 Wh that
+  go by road or rail are exempt from most of the papers, but not from the rules
+  on packing and marking
   ([49 CFR 173.185](https://www.ecfr.gov/current/title-49/section-173.185)). **A
-  pack with a single cell counts as a cell, whatever it is called.** By road or
-  rail only, the limits are 60 Wh and 300 Wh, with an extra mark on the package.
-- By air, batteries that are sent alone or beside a device are charged to at
-  most 30 %
+  pack with a single cell counts as a cell, whatever it is called.** With an
+  extra mark on the package that forbids aircraft and ships, the limits there
+  are 60 Wh and 300 Wh.
+- **By air, batteries that are sent alone travel only on cargo aircraft and with
+  full papers, however small they are.** Sent alone or beside a device, they are
+  charged to at most 30 %
   ([IATA guidance](https://www.iata.org/contentassets/05e6d8742b0047259bf3a700bc9d42b9/lithium-battery-guidance-document.pdf)).
 - A passenger may take batteries of up to 100 Wh each. Spare ones go in the
   cabin with their contacts covered. A device in checked baggage must be

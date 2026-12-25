@@ -1,0 +1,17 @@
+[package]
+name = "injector-chip"
+description = "What the key injector does to the registers of its chip beside its library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+embassy-usb = { workspace = true }
+embassy-usb-driver = { workspace = true }
+injector-logic = { path = "../injector-logic" }
+kyto-link = { path = "../link" }
+
+[lints.rust]
+unsafe_code = "forbid"

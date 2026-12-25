@@ -56,7 +56,9 @@
 
 mod injector;
 mod outbox;
+mod watch;
 
 pub use injector::{
     BusEvent, Injector, Input, LAPSE_US, OFF_US, Outcome, Output, RELEASE_US, Start, WATCHDOG_US,
 };
+pub use watch::{HANG_US, LOOKS, MainLoop};

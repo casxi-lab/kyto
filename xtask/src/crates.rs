@@ -244,18 +244,26 @@ fn may_hold_code(path: &str) -> bool {
 fn words(tree: &Tree) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in tree.texts().filter(|(path, _)| may_hold_code(path)) {
-        for (number, line) in text.lines().enumerate() {
-            for (word, why) in ONE_TIME {
-                if holds_word(line, word) {
-                    problems.push(format!(
-                        "{path}:{}: names `{word}`: {why}; the firmware never writes the one-time programmable memory",
-                        number + 1
-                    ));
-                }
-            }
+        for (number, word, why) in one_time_words(text) {
+            problems.push(format!(
+                "{path}:{number}: names `{word}`: {why}; the firmware never writes the one-time programmable memory"
+            ));
         }
     }
     problems
+}
+
+/// The words of [`ONE_TIME`] in `text`, each with its line and what it is.
+pub fn one_time_words(text: &str) -> Vec<(usize, &'static str, &'static str)> {
+    let mut found = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        for (word, why) in ONE_TIME {
+            if holds_word(line, word) {
+                found.push((number + 1, word, why));
+            }
+        }
+    }
+    found
 }
 
 /// Whether `line` holds `word` and not only a longer word that contains it.

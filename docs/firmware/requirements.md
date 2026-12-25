@@ -1,18 +1,20 @@
 # Firmware requirements
 
 This page states what the decisions of the firmware in
-[`firmware/`](../../firmware) must do, and what its serial link must do. So far
-these are those of the [key injector](injector.md). The
-[contract](contract.md) names the tests of each requirement.
+[`firmware/`](../../firmware) must do, what its serial link must do, and what the
+code for its chip must do and read. So far these are those of the
+[key injector](injector.md). The [contract](contract.md) names the tests of each
+requirement.
 
 A requirement is named by the prefix of its group, `-R` and two digits: `LINK`
-for the frames of the serial link, `INJ` for the decisions of the injector. Each
-group is numbered from `R01`. An id is never renumbered or given to another
-requirement.
+for the frames of the serial link, `INJ` for the decisions of the injector,
+`CHIP` for the code for the RP2350. Each group is numbered from `R01`. An id is
+never renumbered or given to another requirement.
 
 Every requirement is shown so far by tests on the host: examples, and fuzz tests
 that make a fixed number of cases from a fixed seed. The tests give the time and
-what the chip and the board do; nothing in them sleeps or reads a clock. No test
+what the chip and the board do; nothing in them sleeps or reads a clock. Behind
+the code for the chip they put registers that do what its manual says. No test
 is a run on a chip. What only a chip can show is in the contract's
 [open obligations](contract.md#open-obligations).
 
@@ -43,7 +45,8 @@ frames from `firmware/link`, and both read and write the same example frames.
 The two ends can be built from different revisions of it, and drop a frame with
 a byte that they do not know. So a new kind or value gives the link version the
 next number, and so does a change of the form of a frame, of a field, or of the
-byte or the meaning of a value.
+byte or the meaning of a value. Version 1 is still open to such changes until the
+first image is written to any microcontroller.
 
 ## The key injector
 
@@ -144,3 +147,99 @@ the pull-up does not go off, there is no answer, but a new start ([INJ-R11](#inj
 A bench that is about to switch the board off relies on this. A `detach` that is
 sent again because its answer did not arrive still says whether the keys were
 released.
+
+### INJ-R14
+
+**A main loop that hangs is noticed before the watchdog ends it.** When it did not
+run for 100 ms, and at the latest after 110 ms, an interrupt says so, and
+[CHIP-R05](#chip-r05) follows. The watchdog, at 500 ms, is for a chip on which
+interrupts do not run either. Both count the crystal: neither ends a chip whose
+crystal stopped.
+
+## The code for the chip
+
+The section numbers are those of the RP2350 datasheet, release 9.
+
+### CHIP-R01
+
+**The pull-up goes off however the run before ended, and reads as on whenever
+that cannot be told.** Turning it off works at any time: before the clocks are
+set up, while the USB device runs, in the middle of itself, and in an exception
+that does not return to what it interrupted. It ends, and it does not turn the
+pull-up on for a moment, provided that the writes to the USB controller take
+effect in their order: the datasheet does not say that they do, and it matters
+only after another program that set an override or moved the pins, when nothing
+but the processor was reset since. It opens the latches between the registers
+and the pins: they may keep the pull-up on over a reset by the watchdog, of
+which the datasheet does not say what they hold after it (sections 9.7 and
+12.7.2.2.1). In this image only the start of the USB driver turns the pull-up
+on. It reads as off only when the registers reach the pins and none of them asks
+for it. It does not notice that they do not reach them when the clock of the USB
+controller says that it runs while its source has stopped, when WAKE_EN1 keeps
+that clock from the controller, or when the clock stands still with the divider
+that turning off leaves and the registers were changed since. This image does
+not look in any of these cases.
+
+### CHIP-R02
+
+**Taken is read from the buffer of the report, and only when nothing but the
+board can have emptied it.** The board took the report when the USB controller
+gave its buffer back, and since the report was written there was no bus reset,
+no configuration or loss of it, and no halt of the endpoint that began or ended.
+A bus reset counts as soon as the controller shows it, also when the library has
+not noticed it yet and when it comes between the two looks. The time of the word
+is that of the look, which is one pass of the main loop later at most.
+
+### CHIP-R03
+
+**A report is taken back without losing track of it.** That happens only while
+the controller leaves the endpoint alone, and when it does not do so in 0.4 ms
+at 150 MHz, that is a fault. So it is when the board halts the endpoint of a
+keyboard with a configuration, gives it another one or takes it away; without
+one the endpoint is off, and nothing is waited for. A report that the board took
+at the last moment is taken. That a report still waited is said only when, since
+it was written, no acknowledgment was missing and the controller counted no
+error of the line; else the board may have it. The next report goes out in the
+data packet of the one that was taken back, and with DATA0 after a halt. A halt
+counts as the loss of the configuration, and its end as a new one. None is
+written during a halt, nor after anything else that the board did and that the
+decisions have not been told yet.
+
+### CHIP-R04
+
+**What the libraries set wrongly holds what it must, or a fault is given.** That
+is the tuning of the USB controller and of its pull-downs and the watchdog on
+its state machine, set before the pull-up goes on, and the scope of a reset by
+the watchdog, which counts on while a debugger holds the processor. The
+registers of the watchdog are read back all the time, and those of the USB
+controller before the pull-up goes on and as long as it is on.
+
+### CHIP-R05
+
+**The pull-up is off before the firmware restarts the chip**, and the next start
+says why. After any start the firmware turns it off before all else, and nothing
+is said before that: `started` comes from what the firmware read afterwards. It
+says how often the injector has started since power came on and what the reason
+was, by which a command from before is known.
+
+### CHIP-R06
+
+**The bus counts as running only while its frames come.** It is suspended when the
+controller says so, and stands still when no new frame came for 5 ms. So a bus
+that stopped less than that before the time of a report was over still counts as
+running. A frame from before the keyboard was connected does not count, nor does a
+bus reset that the controller saw then.
+
+### CHIP-R07
+
+**The board gets keys only by a report that has a word.** The keyboard refuses the
+requests by which the board could read a report otherwise or let one be repeated.
+
+### CHIP-R08
+
+**The board gets no answer to a request that it gave up.** It ends a control
+transfer at any time, by the next one or by a bus reset. From then on nothing more
+is handed to the USB controller for the first one, and what waits there already is
+kept back in the interrupt that says that the next request came. Else the board
+would take it for the answer to that one, and would not find the keyboard though
+it did nothing wrong.

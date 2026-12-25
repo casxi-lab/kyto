@@ -1,5 +1,6 @@
 //! The way from the registers of the USB controller to the pull-up on `D+`.
-//! Where the manual leaves something open, the worse of the two is taken.
+//! Where the manual leaves something open, the worse of the two is taken, but for
+//! writes that follow each other closely: they get to the latches in their order.
 
 use std::cell::{Cell, RefCell};
 
@@ -12,6 +13,9 @@ use super::Chip;
 
 /// USBCTRL in RESET and RESET_DONE (section 7.5.3).
 const CONTROLLER: u32 = 1 << 28;
+/// PADS_QSPI there. A program that runs from the flash needs it, so it is never in
+/// its reset.
+const FLASH: u32 = 1 << 10;
 
 /// CLK_USB_CTRL (section 8.1.7).
 const RUNS: u32 = 1 << 28;
@@ -88,7 +92,7 @@ impl Chip {
 
     /// A reset of all but the latches, as by the watchdog (section 9.7).
     pub fn reset(&self) {
-        self.set(Reset, 0x1fff_ffff);
+        self.set(Reset, 0x1fff_ffff & !FLASH);
         self.set(UsbClock, 0);
         self.set(UsbClockDivider, 1 << 16);
         self.phy.started.set(0);
@@ -112,15 +116,16 @@ impl Chip {
         self.phy.released.set(0);
         self.phy.coming.replace(vec![Step::Asked(false)]);
         self.phy.direct.set(0);
-        self.set(ResetDone, 0);
+        self.set(ResetDone, FLASH);
         self.set(MainControl, 1 << 2);
         self.set(SerialControl, 1 << 15);
         self.set(Muxing, 1);
         self.set(PhyOverride, 0);
     }
 
-    /// Whether a write gets to the register: none does in a controller that is
-    /// in its reset.
+    /// Whether a read or a write gets to the register. The manual does not say
+    /// what either does in a controller that is in its reset: here a write is
+    /// lost, and a read fails the test.
     pub(super) fn arrives(&self, register: Register) -> bool {
         !matches!(register, MainControl | SerialControl | Muxing | PhyOverride)
             || self.get(ResetDone) & CONTROLLER != 0
@@ -176,8 +181,10 @@ impl Chip {
         } else {
             0
         };
+        // TX_DP and TX_DP_OE, each with its override.
+        let driven = u32::from(direct & 0x500 == 0x500 && overrides & 0xa0 == 0xa0);
         let swapped = muxing & 1 << 31 != 0;
-        let pull_up = if swapped { minus } else { plus };
+        let pull_up = if swapped { minus } else { plus | driven };
         pull_up != 0 || control & 1 << 26 != 0 || muxing & 1 << 4 != 0
     }
 
@@ -236,7 +243,7 @@ impl Chip {
         if self.get(Reset) & CONTROLLER != 0 || !is_done(&phy.released, released, &mut left) {
             return;
         }
-        self.set(ResetDone, CONTROLLER);
+        self.set(ResetDone, FLASH | CONTROLLER);
         if left >= self.late(TO_CARRY) {
             for step in phy.coming.take() {
                 self.step(step);

@@ -103,9 +103,8 @@ pub fn off(registers: &impl Registers) {
         return;
     }
     // The controller requires its clock (section 12.7.3.1), perhaps also to
-    // leave its reset: without the clock the library's `init` would not wait for
-    // that (`src/clocks.rs`, lines 1244 to 1247). The ring oscillator runs from
-    // the reset on (section 8.3.1).
+    // leave its reset. The ring oscillator runs from the reset on (section
+    // 8.3.1).
     registers.write(Register::UsbClockDivider, QUARTER);
     registers.write(Register::UsbClock, RING | ENABLE);
     registers.wait(SETTLE);
@@ -123,7 +122,11 @@ pub fn off(registers: &impl Registers) {
 }
 
 /// Takes back all that can turn the pull-up on (section 12.7.5), in an order
-/// that does not turn it on in between.
+/// that does not turn it on in between, if the writes get to the pins in it. The
+/// manual does not say that they do: it only asks for two cycles of the clock
+/// between two writes to SIE_CTRL (section 12.7.3.9). The order matters only after
+/// another program, which set an override or moved the pins, when nothing but the
+/// processor was reset since. This image does neither.
 fn ask_for_none(registers: &impl Registers) {
     // SIE_CTRL comes first: an override may hold back the pull-up that it asks
     // for. This also ends a drive of the pins by software or as a host. The
@@ -169,17 +172,27 @@ fn open_latches(registers: &impl Registers) -> bool {
 /// Whether the pull-up is on, or could be: `false` only when the registers of
 /// the controller reach the resistor and none of them asks for it.
 ///
-/// It cannot see two cases, and this image leads to neither: the clock says that
-/// it runs while its source has stopped, or it stands still with the divider that
-/// [`off`] leaves, but the registers were changed since. Here only `off` stops
-/// the clock, and before anything writes the registers, the library's `init` sets
-/// another divider and starts the clock.
+/// It does not notice that they do not reach it when
+///
+/// - the clock says that it runs while its source has stopped. After a reset of
+///   the processor alone, the library's `init` stops the source for a moment
+///   (`src/clocks.rs`, lines 1003 to 1008), but the pull-up is off by then, and
+///   [`begin`](crate::begin) looks only after `init`;
+/// - WAKE_EN1 keeps the clock from the controller (section 8.1.3.5). Neither the
+///   library nor this package writes that register;
+/// - the clock stands still with the divider that [`off`] leaves, but the
+///   registers were changed since. Here only `off` stops the clock, and before
+///   anything writes the registers, the library's `init` sets another divider and
+///   starts the clock.
 pub fn is_on(registers: &impl Registers) -> bool {
     let has = |register, bits| registers.read(register) & bits != 0;
     // A clock that stands still or stops carries nothing, but may have done so in
     // `off`.
     let carried = registers.read(Register::UsbClock) & GOES_ON == GOES_ON
         || registers.read(Register::UsbClockDivider) == CARRIED;
+    // RESET_DONE comes before the registers of the controller: the manual does
+    // not say what a read of them does in the reset, and a fault here would
+    // restart the chip at every start.
     !carried
         || !has(Register::ResetDone, CONTROLLER)
         || has(Register::MainControl, CLOSED)

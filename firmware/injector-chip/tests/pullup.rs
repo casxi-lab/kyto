@@ -42,6 +42,8 @@ const SWAPPED: u32 = 1 << 31;
 /// The pull-up of each pin in USBPHY_DIRECT and in its override.
 const PLUS: (u32, u32) = (1 << 1, 1 << 2);
 const MINUS: (u32, u32) = (1 << 5, 1 << 12);
+/// TX_DP and TX_DP_OE there: software drives `D+` high.
+const HIGH: (u32, u32) = (1 << 10 | 1 << 8, 1 << 7 | 1 << 5);
 
 const SETUP_RECEIVED: u32 = 1 << 17;
 const BUS_RESET: u32 = 1 << 19;
@@ -82,14 +84,17 @@ fn attached() -> Chip {
 type Change = fn(&Chip);
 
 /// How the run before can have ended, from a chip whose pull-up is on.
-const ENDS: [(&str, Change); 8] = [
+const ENDS: [(&str, Change); 9] = [
     ("power, brown-out, the RUN pin", |chip| chip.lose_power()),
     ("the watchdog", |chip| chip.reset()),
     ("the watchdog and the boot ROM, which releases it", |chip| {
         chip.reset();
-        chip.write(Reset, 0x0fff_ffff);
+        chip.write(Reset, chip.get(Reset) & !CONTROLLER);
     }),
     ("the processor alone", |_| {}),
+    ("the processor alone, with HSTX in its reset", |chip| {
+        chip.write(Reset, 1 << 3);
+    }),
     ("the processor, with the clock stopped", |chip| {
         chip.write(UsbClock, 0);
         chip.wait(1000);
@@ -152,7 +157,7 @@ fn a_reset_by_the_watchdog_alone_leaves_it_on() {
 
 #[test]
 fn every_way_to_turn_it_on_is_taken_back() {
-    let ways: [(&str, Change); 5] = [
+    let ways: [(&str, Change); 6] = [
         ("the controller", |chip| chip.write(SerialControl, STARTED)),
         ("software on the pins", |chip| {
             chip.write(SerialControl, DIRECT);
@@ -165,6 +170,10 @@ fn every_way_to_turn_it_on_is_taken_back() {
             chip.phy.direct.set(MINUS.0);
             chip.write(PhyOverride, MINUS.1);
             chip.write(Muxing, SWAPPED | TO_PHY);
+        }),
+        ("software on the pins by the overrides", |chip| {
+            chip.phy.direct.set(HIGH.0);
+            chip.write(PhyOverride, HIGH.1);
         }),
         ("the GPIO functions", |chip| {
             chip.write(Muxing, AS_GPIO | TO_PHY);
@@ -268,8 +277,9 @@ fn a_device_that_runs_loses_nothing_else() {
 fn only_the_controller_leaves_its_reset() {
     let chip = Chip::default();
     chip.reset();
+    let before = chip.get(Reset);
     pullup::off(&chip);
-    assert_eq!(chip.get(Reset), 0x0fff_ffff);
+    assert_eq!(chip.get(Reset), before & !CONTROLLER);
 }
 
 #[test]
@@ -307,7 +317,6 @@ fn a_controller_that_stays_in_its_reset_is_left_alone() {
     let chip = attached();
     chip.reset();
     chip.phy.lingers.set(u32::MAX);
-    chip.before(MainControl, |chip| assert_ne!(chip.get(ResetDone), 0));
     for _ in 0..2 {
         pullup::off(&chip);
         assert!(chip.is_pulled_up() && pullup::is_on(&chip));

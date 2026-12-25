@@ -83,6 +83,7 @@ impl Registers for Chip {
             let (_, event) = self.next.take().unwrap();
             event(self);
         }
+        assert!(self.arrives(register), "{register:?} is read in the reset");
         self.get(register)
     }
 

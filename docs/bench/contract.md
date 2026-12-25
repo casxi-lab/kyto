@@ -233,9 +233,12 @@ boot is not powered.
   that is open before the off interval has passed is watched during it too. The
   wait for the injector to disconnect comes once the board is no longer
   watched.
-- A device that takes long within these bounds makes no board pass. It makes a
-  board that did everything in time fail in two cases only. Either the devices
-  took so long that the boot timeout came before the steps were done:
+- A device that takes long within these bounds makes no board pass, but for
+  output that the board wrote by itself in the 4 ms before a send or that was
+  still on its way: it can be read as a
+  [response](formats.md#steps-and-the-end-of-a-cold-boot). It makes a board
+  that did everything in time fail in two cases only. Either the devices took
+  so long that the boot timeout came before the steps were done:
   `boot_timeout_ms` has to leave room for that. Or one call kept the run away
   for longer than the capture device holds frames, of which it holds at least
   the newest 8, and those that it dropped were the only ones that showed the

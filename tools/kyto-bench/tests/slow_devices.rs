@@ -39,7 +39,7 @@ use kyto_bench_core::instance::Instance;
 use kyto_bench_core::names::GenerationName;
 use kyto_bench_core::plan::RunPlan;
 use kyto_bench_core::receipt::{
-    ColdBootRecord, Event, EventKind, Outcome, Receipt, Taken, Verdict,
+    ColdBootRecord, EndReason, Event, EventKind, Outcome, Receipt, Taken, Verdict,
 };
 use kyto_bench_core::rejudge::rejudge;
 
@@ -438,21 +438,24 @@ impl Case {
         )
     }
 
-    /// Why the board of a good case can fail after all: the devices took so
-    /// long that the boot timeout came before the steps were done, which take
-    /// `needed` on devices that never do; or the step looked at none of the
-    /// frames that showed its picture in time, since the capture device had
-    /// dropped them when the run came back to it.
-    fn excused(&self, needed: u64, truth: &Truth, step: Option<&Seen>) -> bool {
+    /// Why the board of a good case can fail after all. Either the cold boot
+    /// ended at the boot timeout, and the devices took so long that it came
+    /// before the steps were done, which take `needed` on devices that never do.
+    /// Or the run got no frame that showed the picture of `step` in its time,
+    /// though there were some: the capture device had dropped them when the run
+    /// came back to it.
+    fn excused(&self, needed: u64, truth: &Truth, end: EndReason, step: Option<&Seen>) -> bool {
         let late = needed + truth.spent + 100 * MS > self.boot_timeout;
         let dropped = step.is_some_and(|step| {
+            let in_time = |at: u64| (step.from..=step.limit).contains(&at);
             let mut missing = truth.missing.iter();
+            let mut frames = truth.frames.iter();
             missing.any(|at| {
-                (step.from..=step.limit).contains(at)
-                    && truth.shown(&self.board, at - self.board.latency) == step.picture
-            })
+                let shown = truth.shown(&self.board, at - self.board.latency);
+                in_time(*at) && shown == step.picture
+            }) && !frames.any(|(at, shown)| in_time(*at) && *shown == step.picture)
         });
-        late || dropped
+        end == EndReason::BootTimeout && late || dropped
     }
 }
 
@@ -492,8 +495,8 @@ struct Truth {
     /// capture device dropped.
     next: Option<u64>,
     missing: Vec<u64>,
-    /// What the last frame that the run got showed.
-    picture: Option<u8>,
+    /// When each frame that the run got came, and what it showed.
+    frames: Vec<(u64, u8)>,
 }
 
 impl Truth {
@@ -774,7 +777,9 @@ impl DisplayCapture for Slow<Box<dyn DisplayCapture>> {
                 let missing = truth.next.unwrap_or(*sequence)..*sequence;
                 truth.missing.extend(missing.map(|frame| frame * PERIOD));
                 truth.next = Some(sequence + 1);
-                if truth.picture.replace(bytes[0]) != Some(bytes[0]) {
+                let last = truth.frames.last().map(|(_, shown)| *shown);
+                truth.frames.push((at.0, bytes[0]));
+                if last != Some(bytes[0]) {
                     drop(truth);
                     self.0.hears(at.0);
                 }
@@ -1106,20 +1111,24 @@ fn compare(case: &Case, cold_boot: &ColdBootRecord, truth: &Truth, needed: u64) 
             .iter()
             .filter_map(|(_, subject, _)| subject.parse().ok());
         let steps: Vec<usize> = steps.filter(|step| started[*step] > 0).collect();
+        let end = end(cold_boot).1;
         let mut excuses = steps.iter().map(|step| seen.get(step));
         let excused = match steps.is_empty() {
-            true => case.excused(needed, truth, None),
-            false => excuses.all(|step| case.excused(needed, truth, step)),
+            true => case.excused(needed, truth, end, None),
+            false => excuses.all(|step| case.excused(needed, truth, end, step)),
         };
         assert!(excused, "a good board fails: {failed:?}");
     }
 }
 
-/// How long the cold boot of `cold_boot` lasted.
-fn lasted(cold_boot: &ColdBootRecord, truth: &Truth) -> u64 {
+/// When and why `cold_boot` ended.
+fn end(cold_boot: &ColdBootRecord) -> (u64, EndReason) {
     let mut events = cold_boot.events.iter();
-    let end = events.find(|event| matches!(event.event, EventKind::End { .. }));
-    end.unwrap().at_ns - truth.on.unwrap()
+    let end = events.find_map(|event| match event.event {
+        EventKind::End { reason } => Some((event.at_ns, reason)),
+        _ => None,
+    });
+    end.unwrap()
 }
 
 /// Runs the cases `cases`; how many of a board that does all in good time, and
@@ -1138,7 +1147,7 @@ fn cases(cases: Range<u64>) -> [[u64; 3]; 2] {
             let failed = cold_boot.checks.iter();
             let failed: Vec<_> = failed.filter(|c| c.result != Outcome::Pass).collect();
             assert_eq!(cold_boot.verdict, Verdict::Pass, "{failed:?}\n{case:?}");
-            needed = lasted(&cold_boot, &truth);
+            needed = end(&cold_boot).0 - truth.on.unwrap();
         }
         let (cold_boot, truth) = boot(&case, true, &documents);
         compare(&case, &cold_boot, &truth, needed);

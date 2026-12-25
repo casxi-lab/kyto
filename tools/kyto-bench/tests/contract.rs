@@ -529,29 +529,31 @@ fn item<'a>(sources: &[(&'a str, &str)], path: &str) -> Option<(&'a str, String)
         let module = segments[..split].join("/");
         let paths = [format!("/src/{module}.rs"), format!("/src/{module}/mod.rs")];
         let of = |file: &&(&str, &str)| paths.iter().any(|path| file.0.ends_with(path));
-        let (file, text) = sources.iter().find(of)?;
-        let code = code(text);
-        let lines: Vec<&str> = code.lines().collect();
-        let found = match segments[split..] {
-            [name] => function(&lines, 0, name).or_else(|| {
-                let kinds = ["struct ", "enum ", "trait "];
-                let declares = |line: &&&str| {
-                    let at = kinds.iter().find_map(|kind| line.find(kind));
-                    at.is_some_and(|at| word(&line[at..], name))
-                };
-                lines.iter().find(declares).map(|line| line.to_string())
-            }),
-            [owner, name] => {
-                let owns = |line: &&str| {
-                    let opens = line.starts_with("impl") || line.contains("trait ");
-                    opens && word(line, owner)
-                };
-                let from = lines.iter().position(owns)?;
-                function(&lines, from, name)
-            }
-            _ => None,
-        };
-        Some((*file, found?))
+        // Two crates may have a module of the same name.
+        sources.iter().filter(of).find_map(|(file, text)| {
+            let code = code(text);
+            let lines: Vec<&str> = code.lines().collect();
+            let found = match segments[split..] {
+                [name] => function(&lines, 0, name).or_else(|| {
+                    let kinds = ["struct ", "enum ", "trait "];
+                    let declares = |line: &&&str| {
+                        let at = kinds.iter().find_map(|kind| line.find(kind));
+                        at.is_some_and(|at| word(&line[at..], name))
+                    };
+                    lines.iter().find(declares).map(|line| line.to_string())
+                }),
+                [owner, name] => {
+                    let owns = |line: &&str| {
+                        let opens = line.starts_with("impl") || line.contains("trait ");
+                        opens && word(line, owner)
+                    };
+                    let from = lines.iter().position(owns)?;
+                    function(&lines, from, name)
+                }
+                _ => None,
+            };
+            Some((*file, found?))
+        })
     })
 }
 

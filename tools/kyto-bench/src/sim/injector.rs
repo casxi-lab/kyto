@@ -25,6 +25,8 @@ pub struct SimInjector {
 /// Faults of the injector and of the board that polls it.
 #[derive(Clone, Debug, Default)]
 pub struct InjectorKnobs {
+    /// How long the host takes before it sends a report.
+    pub sends_after: Nanos,
     /// How long the board takes to take a report that is sent while this is
     /// set.
     pub taken_after: Nanos,
@@ -172,10 +174,12 @@ impl KeyInjector for SimInjector {
 
     fn send(&mut self, report: Report) -> Result<Nanos, DeviceError> {
         let world = &mut *self.world.borrow_mut();
-        let sent_at = world.now;
-        if let Some((_, error)) = Self::failure(world, sent_at) {
+        let sent_at = world.now.saturating_add(world.knobs.injector.sends_after);
+        if let Some((at, error)) = Self::failure(world, sent_at) {
+            world.now = at;
             return Err(error);
         }
+        world.now = sent_at;
         let mut held = world.injector.held.clone();
         match report {
             Report::Press(key) if !self.sends(key) => {

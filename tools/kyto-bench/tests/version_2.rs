@@ -844,6 +844,7 @@ fn a_signal_that_is_lost_while_the_run_sends_is_recorded_when_it_was() {
     let slow = |knobs: &mut Knobs| {
         knobs.console.sends_take = ms(100);
         knobs.signals.takes = ms(100);
+        knobs.injector.sends_after = ms(100);
     };
     let (whole, _, status) = boot("slow-sends", &plan(), &instance(), slow);
     assert_eq!((failures(&whole), status), (Vec::new(), cli::PASS));
@@ -852,7 +853,7 @@ fn a_signal_that_is_lost_while_the_run_sends_is_recorded_when_it_was() {
         names.iter().rposition(|seen| seen == name).unwrap()
     };
     // The last signal is set while the board starts, after the payload.
-    for name in ["SetSignal", "Send", "LogRequest"] {
+    for name in ["SetSignal", "Send", "LogRequest", "Inject"] {
         let sent = whole.events[place(&whole, name)].at_ns;
         let gone = Nanos(sent - 70 * MS)..Nanos(sent - 40 * MS);
         let (cold_boot, ..) = boot(&format!("lost-in-{name}"), &plan(), &instance(), |knobs| {

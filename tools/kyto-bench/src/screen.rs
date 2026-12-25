@@ -136,9 +136,7 @@ impl<'a> Screen<'a> {
             };
             match next {
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. } if at > by => {
-                    // It has a picture of a later time, so it is not silent.
                     self.later = Some(next);
-                    self.took_all(by);
                     return Ok(());
                 }
                 Captured::Frame(Frame { at, .. }) | Captured::Signal { at, .. }
@@ -153,24 +151,18 @@ impl<'a> Screen<'a> {
                     self.from = at;
                     self.signal(at, state, events, received);
                 }
-                Captured::Deadline { .. } => {
-                    self.took_all(by);
-                    return self.not_silent(by);
-                }
+                Captured::Deadline { .. } => return self.nothing_by(by),
             }
         }
         fault("it gave more frames and changes of its signal at once than a device holds")
     }
 
-    /// Notes that everything that came by `by` was taken.
-    fn took_all(&mut self, by: Nanos) {
+    /// Notes that the device has nothing more that came by `by`. Refuses one
+    /// that cannot tell whether it has a signal and by then gave no picture for
+    /// as long as it may take to be ready: it always gives one, of the board or
+    /// its own.
+    fn nothing_by(&mut self, by: Nanos) -> Result<(), DeviceError> {
         self.from = self.from.max(by.saturating_add(Nanos(1)));
-    }
-
-    /// Refuses a device that cannot tell whether it has a signal and that by
-    /// `by` gave no picture for as long as it may take to be ready: it always
-    /// gives one, of the board or its own.
-    fn not_silent(&self, by: Nanos) -> Result<(), DeviceError> {
         let longest = Nanos::from_millis(self.capture.ready_timeout_ms);
         let silent = |last: Nanos| last.saturating_add(longest) <= by;
         if self.pictured.is_some_and(silent) {

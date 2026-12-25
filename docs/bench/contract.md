@@ -201,10 +201,13 @@ boot is not powered.
   A confirmation takes a reading every `poll_ms` until readings confirm the
   command or its timeout has passed. After the power on, the waits for the
   injector end at the boot timeout too, but for the one in which it disconnects
-  its keyboard before the power off.
+  its keyboard before the power off. Once the boot timeout has passed, the run
+  takes no chunk and no frame that came after it, however late it looks, and does
+  not tell the injector to connect any more.
 - A call of a device that is given no time by which to return ends when its
   driver ends it (`device`). A driver of the signals, the loader, the injector,
-  the capture device or a meter of the stretches has to do so within a second.
+  the capture device or a meter of the stretches has to do so within a second,
+  but the loader may take 3 s to stop, in which it ends a process of its own.
   The drivers of the other devices have times of their own. The relay fails a
   command whose port does not take the frame within 2 s, and waits 400 ms
   besides; but a port that takes the frame and never sends it holds the
@@ -221,10 +224,11 @@ boot is not powered.
   takes: a send to the console, which returns once its port took the text, the
   stop of the loader and the signals set after it handed the payload over, a
   command to the injector, or a sample. The run then takes the frames that came
-  by the time of an event before it records the event. It reads the console only
-  once readings confirmed the power on; the port keeps what came before, with
-  its times. The wait for the injector to disconnect comes once the board is no
-  longer watched.
+  by the time of an event before it records the event. It reads the console
+  only once readings confirmed the power on; the port keeps what came before,
+  with its times. A capture device that is open before the off interval has
+  passed is watched during it too. The wait for the injector to disconnect
+  comes once the board is no longer watched.
 - A stretch of the supply has at most one sample for each `period_ms`, which
   is at least 10 ms, and its file one line for each.
 
@@ -425,6 +429,7 @@ it.
 | [VERD-R06](requirements.md#verd-r06) | `a_chunk_held_from_before_a_passed_deadline_is_read` | `tools/kyto-bench/tests/run.rs` | positive |
 | [VERD-R06](requirements.md#verd-r06) | `a_step_armed_after_the_boot_deadline_is_not_sent` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `no_wait_for_the_injector_goes_past_the_boot_timeout` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R06](requirements.md#verd-r06) | `a_picture_that_comes_after_the_boot_timeout_is_too_late` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `firmware_versions_and_segments_are_those_of_the_entry` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `a_firmware_version_other_than_expected_fails` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `the_checks_of_the_example_runs_are_fixed` | `tools/kyto-bench/tests/run.rs` | positive |
@@ -556,11 +561,14 @@ it.
 | [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_picture_of_the_capture_device_itself_is_no_frame_of_the_board` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_device_that_fails_while_the_injector_is_waited_for_is_the_one_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_fails_before_the_power_on_keeps_the_supply_off` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_gives_later_frames_is_not_silent` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [POWER-R04](requirements.md#power-r04) | `a_fault_that_leaves_the_supply_unconfirmed_switches_it_off_again` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `residual_voltage_above_the_off_threshold_is_not_off` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R04](requirements.md#power-r04) | `say_to_writes_one_line_after_the_tool_name` | `tools/kyto-bench/src/env.rs` | positive |
 | [POWER-R05](requirements.md#power-r05) | `a_run_that_panics_switches_the_supply_off_and_leaves_no_output` | `tools/kyto-bench/tests/run.rs` | negative |
 | [POWER-R05](requirements.md#power-r05) | `a_driver_of_the_injector_that_panics_does_not_keep_the_supply_on` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R05](requirements.md#power-r05) | `a_run_says_that_the_power_off_is_not_confirmed_when_the_driver_of_the_meter_panics` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R05](requirements.md#power-r05) | `say_to_writes_one_line_after_the_tool_name` | `tools/kyto-bench/src/env.rs` | positive |
 | [POWER-R06](requirements.md#power-r06) | `each_result_has_the_exit_status_of_its_own` | `tools/kyto-bench/src/cli.rs` | positive |
 | [POWER-R06](requirements.md#power-r06) | `the_command_line_has_its_three_commands` | `tools/kyto-bench/src/cli.rs` | negative |

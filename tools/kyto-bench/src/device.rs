@@ -15,10 +15,10 @@
 //! what it holds. While such a call of one device lasts, the run looks at no
 //! other, so a driver of [`SignalControl`], [`UsbLoader`], [`KeyInjector`],
 //! [`DisplayCapture`] or [`SupplyMeter`] fails a call that takes longer than a
-//! second. The drivers of the other devices have times of their own. When the
-//! run panics, it calls nothing but the power switch, the injector and the power
-//! confirmation: what a driver started, such as another process, has to end when
-//! the driver is dropped.
+//! second, but for [`UsbLoader::stop`], which may take three. The drivers of the
+//! other devices have times of their own. When the run panics, it calls nothing
+//! but the power switch, the injector and the power confirmation: what a driver
+//! started, such as another process, has to end when the driver is dropped.
 
 use std::fmt;
 
@@ -201,7 +201,10 @@ pub trait UsbLoader {
     /// that the device of the role `delivery` staged, in the place that the
     /// settings of the loader name.
     fn load(&mut self, generation: &GenerationName, until: Nanos) -> Result<Loading, DeviceError>;
-    /// Stops, complete or not; the next [`UsbLoader::load`] begins again.
+    /// Stops, complete or not, and also when nothing was handed over since it
+    /// stopped last; the next [`UsbLoader::load`] begins again. A driver that runs
+    /// another process has ended it by the time this returns: it asks it to end
+    /// and, when it does not within a second, kills it.
     fn stop(&mut self) -> Result<(), DeviceError>;
 }
 
@@ -242,7 +245,8 @@ pub trait KeyInjector {
     fn link(&mut self, connect: bool) -> Result<Nanos, DeviceError>;
     /// Waits until `deadline` for the injector to say that it did what
     /// [`KeyInjector::link`] told it last; `None` when it has not by then, and
-    /// it can be asked again.
+    /// it can be asked again. With a `deadline` that has passed the driver does
+    /// not wait, and still gives what the injector has said.
     fn linked(&mut self, deadline: Nanos) -> Result<Option<LinkSaid>, DeviceError>;
     /// Sends one report, of every key that is held after the change; returns
     /// the time it was sent. When the board had not taken the report before,
@@ -325,11 +329,14 @@ pub trait DisplayCapture {
     /// the device holds already comes at once, even when it arrived after a
     /// `deadline` that has passed. The device holds at least its newest 8
     /// frames: one that it dropped before this call shows as a gap in their
-    /// numbers. Each comes once, and none is stamped earlier than the one
-    /// before it. Once this method returned [`Captured::Deadline`], or one that
-    /// came after `deadline`, nothing that came by `deadline` may follow, so a
-    /// driver that takes time to copy a frame holds that answer back until it
-    /// did. A device that breaks this has failed.
+    /// numbers. It holds fewer than 4096 of both, of which it drops the oldest
+    /// frames. Each comes once, and none is stamped earlier than the one
+    /// before it: the driver stamps both with the clock of the bench in the one
+    /// place where they arrive, not with a time that the device gives them. Once
+    /// this method returned [`Captured::Deadline`], or one that came after
+    /// `deadline`, nothing stamped at `deadline` or before may follow. A driver
+    /// that is still copying a frame that came by then returns once it has it,
+    /// also when that is after `deadline`. A device that breaks this has failed.
     fn next(&mut self, deadline: Nanos) -> Result<Captured, DeviceError>;
     /// Closes the device; what it still holds is discarded.
     fn close(&mut self) -> Result<(), DeviceError>;

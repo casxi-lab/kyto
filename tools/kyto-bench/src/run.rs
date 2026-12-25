@@ -33,7 +33,6 @@
 //! supply is switched off once more.
 
 use std::panic::{self, AssertUnwindSafe};
-use std::rc::Rc;
 
 use kyto_bench_core::board::Step;
 use kyto_bench_core::digest::Sha256;
@@ -133,8 +132,12 @@ pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Ran, NoReceipt> {
             Err(_) => "the run stopped",
             Ok(()) => "the run was interrupted",
         };
-        let parameters = instance.parameters();
-        abort_off(env, &mut flow.bench, parameters, &mut Vec::new(), why);
+        let (parameters, bench) = (instance.parameters(), &mut flow.bench);
+        let off = || abort_off(env, bench, parameters, &mut Vec::new(), why);
+        // The power off was sent before the driver of a meter can stop it.
+        if panic::catch_unwind(AssertUnwindSafe(off)).is_err() {
+            env.say(&format!("{why}; readings did not confirm the power off"));
+        }
     }
     match ran {
         Err(panic) => panic::resume_unwind(panic),
@@ -478,7 +481,6 @@ impl Flow<'_> {
         let (inputs, off_at) = (self.inputs, self.off_at.filter(|_| self.released)?);
         let (board, entry) = (&inputs.board, &inputs.plan.entries[index]);
         let parameters = inputs.instance.parameters();
-        let clock = Rc::clone(&self.bench.clock);
         let mut boot = Boot::new(inputs, entry, &self.bench);
         let mut on = None;
         for step in &board.cold_boot.order {
@@ -493,8 +495,7 @@ impl Flow<'_> {
                 }
                 Step::WaitOffInterval => {
                     let interval = Nanos::from_millis(board.cold_boot.off_interval_ms);
-                    clock.wait_until(Nanos(off_at).saturating_add(interval));
-                    true
+                    boot.wait(bench, Nanos(off_at).saturating_add(interval))
                 }
                 Step::OpenConsole => boot.open(bench),
                 Step::SetSignals => boot.set_signals(bench),

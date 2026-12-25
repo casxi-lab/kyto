@@ -915,7 +915,7 @@ Each entry has these keys:
 | `payload_dir` | yes | The directory that holds the source files of the payload, below the payload root that a run is given: a relative path in the form of a payload name |
 | `payload` or `payload_pin` | exactly one of the two | `payload`, the payload files, at least one `{ name, sha256 }` of a payload name and its SHA-256, whose names keep the rule for the names in one list; or `payload_pin`, the name of a pinned set of the [instance configuration](#instance-configurations), whose files are the payload. An empty `payload` is an error, beside `payload_pin` too |
 | `cold_boots` | yes | 1 to 100 |
-| `boot_timeout_ms` | yes | The longest cold boot, counted from the power-on command, 1 ms to one hour |
+| `boot_timeout_ms` | yes | The longest cold boot, counted from the power-on command, 1 ms to one hour. The steps begin once readings confirmed the power on, so it has to be longer than that takes |
 | `end` | yes | When a cold boot [ends](#steps-and-the-end-of-a-cold-boot): `{ marker = "<marker>" }` or `"timeout"` |
 | `max_capture_bytes` | no | The most bytes a cold boot captures, 1 to 16777216; 4194304 when not given |
 | `[entries.firmware.<name>]` | no | The expected values of groups of the board's firmware version line `name`, as `<group> = "<value>"`, each value a line of text |
@@ -2482,8 +2482,10 @@ failed, or without any, can pass. A device that serves two stretches at once,
 or that confirms the supply during one, may not get to every sample; a period
 in which it took none is lost. The run reads the console once readings
 confirmed the power on, so a stretch whose first marker came before then has
-lost the periods until then. What a failure costs is its numbers, as
-[the receipt](#measurements-in-a-receipt) says.
+lost the periods until then. One that starts at the power on has lost those
+that ended before the power switch returned from its command, which is 150 ms
+with `lcus-1`: give it a longer period or a `max_lost`. What a failure costs is
+its numbers, as [the receipt](#measurements-in-a-receipt) says.
 
 ### Receipts of version 2
 

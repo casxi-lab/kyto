@@ -124,21 +124,27 @@ was already waiting for it before its bench clock reached that deadline.
 
 On a bench of version 2, the waits for a board to take a report of a key and
 for the injector to connect its keyboard end at the boot timeout too, whatever
-their own timeouts are.
+their own timeouts are. A frame that arrives after the boot timeout is not
+looked at, even when the run was busy with another device until then, and a
+keyboard is not connected any more once readings confirmed the power on only
+then.
 
-**Evidence.** A unit test of an end marker that comes late, never comes or
-has no LF, and of an entry that ends at the timeout; runs on simulated
-devices whose end marker has no LF or never comes, which end at the boot
-timeout and fail, and whose console reports deadlines early or never; a run
-on a console that holds a response stamped before the deadline of its step
-when that deadline has passed, which is read and answers the step; a run
-on a console that hands a chunk stamped after a boot timeout that has
-passed, which ends the cold boot at its boot timeout; and a run on a
-console that hands the line that arms a step, stamped before the boot
-timeout, once the boot timeout has passed, which sends no step and ends
-the cold boot at its boot timeout; and runs whose board takes a key, or whose
-injector says that it connected, only after the boot timeout but within the
-timeout of its own, which end at the boot timeout and do not pass.
+**Evidence.** A unit test of an end marker that comes late, never comes or has
+no LF, and of an entry that ends at the timeout; runs on simulated devices
+whose end marker has no LF or never comes, which end at the boot timeout and
+fail, and whose console reports deadlines early or never; a run on a console
+that holds a response stamped before the deadline of its step when that
+deadline has passed, which is read and answers the step; a run on a console
+that hands a chunk stamped after a boot timeout that has passed, which ends the
+cold boot at its boot timeout; and a run on a console that hands the line that
+arms a step, stamped before the boot timeout, once the boot timeout has passed,
+which sends no step and ends the cold boot at its boot timeout; and runs whose
+board takes a key, or whose injector says that it connected, only after the
+boot timeout but within the timeout of its own, which end at the boot timeout
+and do not pass; one whose board shows what a step waits for less than a
+millisecond after the boot timeout, while a meter keeps the run busy, which
+fails; and one whose power on is confirmed only at the boot timeout, which
+connects no keyboard.
 
 ### VERD-R07
 
@@ -562,20 +568,23 @@ by itself is a lost signal, not a frame of the board.
 
 **Evidence.** Unit tests of each fault and of a cold boot whose console output
 came while the supply was off, which is `BENCH FAULT` while its end marker
-passes; and runs on simulated devices whose power on is not confirmed, which
-is `BENCH FAULT` with the exit status 3 and no verdict `FAIL` although checks
-of the board fail, whose power off after a passing cold boot is not confirmed,
+passes; and runs on simulated devices whose power on is not confirmed, which is
+`BENCH FAULT` with the exit status 3 and no verdict `FAIL` although checks of
+the board fail, whose power off after a passing cold boot is not confirmed,
 which is `BENCH FAULT` with the exit status 3 and leaves the next entry `NOT
-RUN`, or whose power device fails. Receipts of version 2 built in code, one
-for each fault of its devices, signals set after the power on among them, and
-one whose second cold boot has no signal after the first had it; and runs on
+RUN`, or whose power device fails. Receipts of version 2 built in code, one for
+each fault of its devices, signals set after the power on among them, and one
+whose second cold boot has no signal after the first had it; and runs on
 simulated devices in which each of these comes about: a capture device that
 does not open, is late or delivers another format, stops, goes back in time,
 gives a frame twice or a byte short, or changes of its signal without end, one
 that shows pictures of its own or none, a signal that cannot be set, a loader
-that fails or does not stop, a console that closes during the hand-over or while
-the injector is waited for, and an injector that does not answer, whose supply
-is switched off all the same.
+that fails or does not stop, a console that closes during the hand-over or
+while the injector is waited for, and an injector that does not answer, whose
+supply is switched off all the same. Runs whose capture device fails during the
+off interval, or while a signal is set, which sets the others all the same, and
+whose supply stays off; and one whose device gives each frame ahead of the time
+at which it is asked, which is no fault.
 
 ### POWER-R04
 
@@ -596,7 +605,8 @@ the exact bytes of a message on standard error.
 **An error of the tool while the entries run switches the supply off, and
 any error of the tool leaves no output.** When the run panics while it runs
 its entries, the tool switches the supply off once more and says on
-standard error whether readings confirmed it. A panic before then, while
+standard error whether readings confirmed it, also when the driver of the
+meter that takes these readings panics again. A panic before then, while
 the payloads are checked and staged or the bench is opened, sends no power
 command and leaves the supply as it was. Any panic removes the output
 directory, leaves no receipt and exits with status 101. A panic in the driver
@@ -604,12 +614,13 @@ of an injector that is told to disconnect its keyboard before a power off is a
 failure of that device instead: the power off is sent all the same, and the
 receipt is written.
 
-**Evidence.** A run on simulated devices that panics after the first power
-on: the power off sent again, a supply at 0 V, the message on standard
-error, and no output directory; a run and the power-off command on simulated
-devices whose injector's driver panics when it is told to disconnect, which send
-the power off and exit with 3; and a unit test of the exact bytes of a message
-on standard error.
+**Evidence.** A run on simulated devices that panics after the first power on:
+the power off sent again, a supply at 0 V, the message on standard error, and
+no output directory; a run and the power-off command on simulated devices whose
+injector's driver panics when it is told to disconnect, which send the power
+off and exit with 3; a run whose power confirmation panics at every reading
+from the power on, which sends the power off and says that readings did not
+confirm it; and a unit test of the exact bytes of a message on standard error.
 
 ### POWER-R06
 

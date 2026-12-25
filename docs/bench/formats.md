@@ -2365,6 +2365,13 @@ some time. A modifier is a key like any other, by its usage. Keys that are
 still held when a cold boot ends are released as the keyboard is disconnected,
 which its `detach` event shows; no `inject` event records it.
 
+The keyboard stays connected until the cold boot ends, and no step disconnects
+it earlier. The pins of a Compute Module 5 that is off must have
+[no external voltage](../safety.md#6-pins-of-a-module-that-is-off), also while
+its 5 V supply is still on, so in an entry with `inject` steps the board must
+not shut itself down. The run does not check this. A plan that needs such a
+shutdown needs a change of this format first.
+
 **`expect_region`** names a region and waits until it shows what the step
 expects. It has `method` and its keys, as
 [comparing a region](#comparing-a-region) describes, and

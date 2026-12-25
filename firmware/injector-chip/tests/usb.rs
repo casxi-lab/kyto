@@ -28,6 +28,8 @@ const WAITS: u32 = FULL | AVAILABLE | 8;
 
 const SUSPENDED: u32 = 1 << 4;
 const BUS_RESET: u32 = 1 << 19;
+/// SIE_STATUS, TRANS_COMPLETE.
+const TRANSACTION: u32 = 1 << 18;
 /// EP_TX_ERROR: those of the endpoint 0.
 const ERRORS_0: u32 = 0b11;
 const IN_1: u32 = 1 << 2;
@@ -100,14 +102,20 @@ fn a_buffer_that_something_else_emptied_is_not_a_report_that_was_taken() {
         |bus| bus.endpoint_set_stalled(keyboard(), false),
     ];
     for act in acts {
-        let chip = Chip::new(&[(KeyboardBuffer, WAITS)]);
+        let chip = Chip::default();
         let slot = Keyboard::new(&chip);
-        act(&mut Bus::new(Library::new(&chip), &slot));
+        let mut bus = configured(&chip, &slot);
+        chip.set(KeyboardBuffer, WAITS);
+        act(&mut bus);
         assert_eq!(chip.get(KeyboardBuffer) & AVAILABLE, 0);
         assert!(!slot.is_taken());
         assert_eq!(slot.take_back(), Back::Disturbed);
-        while slot.heard().is_some() {}
+        // Nor may a report that comes now be written.
+        assert!(!slot.will_write());
+        assert!(slot.heard().is_some());
+        assert_eq!(slot.heard(), None);
         assert!(slot.is_taken());
+        assert!(slot.will_write());
     }
 }
 
@@ -152,7 +160,7 @@ fn a_missing_acknowledgment_counts_from_the_report_on() {
     ];
     for (register, error) in errors {
         let chip = Chip::new(&[
-            (SerialStatus, BUS_RESET | SUSPENDED),
+            (SerialStatus, TRANSACTION | SUSPENDED),
             (TransmitErrors, ERRORS_0),
         ]);
         let before = chip.get(register);
@@ -172,11 +180,9 @@ fn a_missing_acknowledgment_counts_from_the_report_on() {
 }
 
 #[test]
-fn no_report_is_written_to_an_endpoint_that_is_halted() {
-    let chip = Chip::new(&[(KeyboardBuffer, STALL)]);
+fn no_report_is_written_after_a_bus_reset_that_the_library_has_not_seen() {
+    let chip = Chip::new(&[(SerialStatus, BUS_RESET)]);
     assert!(!Keyboard::new(&chip).will_write());
-    chip.set(KeyboardBuffer, DATA1);
-    assert!(Keyboard::new(&chip).will_write());
 }
 
 #[test]
@@ -252,6 +258,19 @@ impl embassy_usb_driver::Bus for Library<'_> {
     }
 }
 
+/// The bus of a keyboard that the board configured.
+fn configured<'c>(
+    chip: &'c Chip,
+    keyboard: &'c Keyboard<'c, Chip>,
+) -> Bus<'c, 'c, Library<'c>, Chip> {
+    let mut bus = Bus::new(Library::new(chip), keyboard);
+    bus.endpoint_set_enabled(KEYBOARD.into(), true);
+    assert_eq!(keyboard.heard(), Some(Heard::Configured));
+    assert_eq!(keyboard.heard(), None);
+    chip.writes();
+    bus
+}
+
 /// Polls a future once.
 fn once<F: Future>(future: F) -> Poll<F::Output> {
     pin!(future).poll(&mut Context::from_waker(Waker::noop()))
@@ -260,9 +279,10 @@ fn once<F: Future>(future: F) -> Poll<F::Output> {
 #[test]
 fn a_halt_drops_the_report_and_begins_again_with_data0() {
     for data in [0, DATA1] {
-        let chip = Chip::new(&[(KeyboardBuffer, WAITS | data)]);
+        let chip = Chip::default();
         let slot = Keyboard::new(&chip);
-        let mut bus = Bus::new(Library::new(&chip), &slot);
+        let mut bus = configured(&chip, &slot);
+        chip.set(KeyboardBuffer, WAITS | data);
         bus.endpoint_set_stalled(keyboard(), true);
         assert_eq!(chip.get(KeyboardBuffer), STALL);
         assert!(bus.endpoint_is_stalled(keyboard()));
@@ -278,12 +298,43 @@ fn a_halt_drops_the_report_and_begins_again_with_data0() {
                 (KeyboardBuffer, STALL),
             ]
         );
+        // The keyboard sends as little as one without a configuration.
+        assert_eq!(slot.heard(), Some(Heard::Deconfigured));
         bus.endpoint_set_stalled(keyboard(), false);
         // The library flips the bit before it writes, so this gives DATA0.
         assert_eq!(chip.get(KeyboardBuffer), DATA1);
         assert!(!bus.endpoint_is_stalled(keyboard()));
-        assert_eq!(slot.heard(), Some(Heard::Halted));
+        assert_eq!(slot.heard(), Some(Heard::Configured));
         assert_eq!(slot.heard(), None);
+    }
+}
+
+#[test]
+fn the_end_of_a_halt_configures_no_keyboard_that_has_no_configuration() {
+    type Act = fn(&mut Bus<'_, '_, Library<'_>, Chip>);
+    // Taken away, by a request or by a bus reset.
+    let acts: [Act; 2] = [
+        |bus| bus.endpoint_set_enabled(keyboard(), false),
+        |bus| assert_eq!(once(bus.poll()), Poll::Ready(Event::Reset)),
+    ];
+    for act in acts {
+        let chip = Chip::default();
+        let slot = Keyboard::new(&chip);
+        let library = Library::new(&chip);
+        library.events.replace([Event::Reset].into());
+        let mut bus = Bus::new(library, &slot);
+        let halt_and_end = |bus: &mut Bus<'_, '_, Library<'_>, Chip>| {
+            bus.endpoint_set_stalled(keyboard(), true);
+            assert_eq!(slot.heard(), None);
+            bus.endpoint_set_stalled(keyboard(), false);
+            assert_eq!(slot.heard(), None);
+        };
+        halt_and_end(&mut bus);
+        bus.endpoint_set_enabled(keyboard(), true);
+        assert_eq!(slot.heard(), Some(Heard::Configured));
+        act(&mut bus);
+        assert!(slot.heard().is_some());
+        halt_and_end(&mut bus);
     }
 }
 

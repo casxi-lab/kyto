@@ -35,11 +35,12 @@ impl<'a> Connected<'a> {
         }
     }
 
-    /// Gives a report to the USB controller. If that fails, says what became of
-    /// the report.
+    /// Gives a report to the USB controller, or says that this failed. When the
+    /// board did something that ends the report before it is written,
+    /// [`Connected::event`] gives that next.
     pub fn submit(&mut self, ticket: u32, report: KeyReport) -> Option<Input> {
         if !self.reports.will_write() {
-            return Some(Input::Report(ticket, Outcome::Lost));
+            return None;
         }
         // It only waits for a buffer that is not free, and the logic gives no
         // report before the last one is gone.
@@ -84,20 +85,14 @@ impl<'a> Connected<'a> {
             let taken_us = now();
             return Some(Input::Report(ticket, Outcome::Taken { taken_us }));
         }
-        loop {
-            let heard = self.reports.heard()?;
-            // Each of these empties the buffer.
-            let waiting = self.waiting.take();
-            return Some(match heard {
-                Heard::Reset => Input::Bus(BusEvent::Reset),
-                Heard::Configured => Input::Bus(BusEvent::Configured),
-                Heard::Deconfigured => Input::Bus(BusEvent::Deconfigured),
-                Heard::Halted => match waiting {
-                    Some(ticket) => Input::Report(ticket, Outcome::Lost),
-                    None => continue,
-                },
-            });
-        }
+        let heard = self.reports.heard()?;
+        // Each of these empties the buffer.
+        self.waiting = None;
+        Some(Input::Bus(match heard {
+            Heard::Reset => BusEvent::Reset,
+            Heard::Configured => BusEvent::Configured,
+            Heard::Deconfigured => BusEvent::Deconfigured,
+        }))
     }
 }
 

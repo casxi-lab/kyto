@@ -82,11 +82,10 @@ pub fn controller_faults(registers: &impl Registers) -> Faults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heard {
     Reset,
-    /// It halted the endpoint of the keyboard or ended a halt.
-    Halted,
-    /// It configured the keyboard, for the first time or again.
+    /// It configured the keyboard, for the first time or again, or ended a halt
+    /// of its endpoint.
     Configured,
-    /// It took the configuration away.
+    /// It took the configuration away, or halted the endpoint of the keyboard.
     Deconfigured,
 }
 
@@ -95,7 +94,6 @@ pub enum Heard {
 #[derive(Debug, Clone, Copy, Default)]
 struct Pending {
     reset: bool,
-    halted: bool,
     configured: Option<bool>,
 }
 
@@ -109,8 +107,8 @@ pub enum Back {
     Returned,
     /// It still waited, and an acknowledgment of a packet did not arrive.
     Unacknowledged,
-    /// The board reset the bus, halted the endpoint or configured the keyboard
-    /// in between, so that nothing can be told.
+    /// The board did something in between that [`Keyboard::heard`] gives, so that
+    /// nothing can be told.
     Disturbed,
     /// The controller did not leave the endpoint alone in time.
     Stuck,
@@ -119,6 +117,8 @@ pub enum Back {
 /// The endpoint of the keyboard, with the one report that waits in it.
 pub struct Keyboard<'r, R> {
     registers: &'r R,
+    /// Whether the board gave the keyboard a configuration, also during a halt.
+    has_configuration: Cell<bool>,
     pending: Cell<Pending>,
 }
 
@@ -126,9 +126,9 @@ impl<'r, R: Registers> Keyboard<'r, R> {
     pub const fn new(registers: &'r R) -> Self {
         Keyboard {
             registers,
+            has_configuration: Cell::new(false),
             pending: Cell::new(Pending {
                 reset: false,
-                halted: false,
                 configured: None,
             }),
         }
@@ -140,8 +140,6 @@ impl<'r, R: Registers> Keyboard<'r, R> {
         let mut pending = self.pending.get();
         let heard = if core::mem::take(&mut pending.reset) {
             Heard::Reset
-        } else if core::mem::take(&mut pending.halted) {
-            Heard::Halted
         } else if pending.configured.take()? {
             Heard::Configured
         } else {
@@ -152,46 +150,47 @@ impl<'r, R: Registers> Keyboard<'r, R> {
     }
 
     fn hear(&self, heard: Heard) {
-        let mut pending = self.pending.get();
-        match heard {
-            Heard::Reset => {
-                pending = Pending {
-                    reset: true,
-                    ..Pending::default()
-                }
-            }
-            Heard::Halted => pending.halted = true,
-            Heard::Configured => pending.configured = Some(true),
-            Heard::Deconfigured => pending.configured = Some(false),
-        }
-        self.pending.set(pending);
+        let before = self.pending.get();
+        self.pending.set(match heard {
+            Heard::Reset => Pending {
+                reset: true,
+                configured: None,
+            },
+            Heard::Configured => Pending {
+                configured: Some(true),
+                ..before
+            },
+            Heard::Deconfigured => Pending {
+                configured: Some(false),
+                ..before
+            },
+        });
     }
 
     /// Whether something that is not the board taking the report may have
     /// emptied the buffer. The library notices a bus reset only later.
     fn is_disturbed(&self) -> bool {
-        let Pending {
-            reset,
-            halted,
-            configured,
-        } = self.pending.get();
+        let Pending { reset, configured } = self.pending.get();
         reset
-            || halted
             || configured.is_some()
             || self.registers.read(Register::SerialStatus) & BUS_RESET != 0
     }
 
     /// To be called just before a report is written: from now on a missing
-    /// acknowledgment counts. `false` when the board halted the endpoint: a
-    /// report must not be written then, for the library would end the halt with
-    /// it (`src/usb.rs`, lines 635 to 646).
+    /// acknowledgment counts. `false` when the board did something that
+    /// [`Keyboard::heard`] has not given yet. The report must not be written then:
+    /// it would wait on after what is the word on it, and the library would end a
+    /// halt with it (`src/usb.rs`, lines 635 to 646).
     #[must_use]
     pub fn will_write(&self) -> bool {
+        if self.is_disturbed() {
+            return false;
+        }
         // Writing ones clears these bits, and nothing else.
         self.registers.write(Register::SerialStatus, LINE_ERRORS);
         self.registers
             .write(Register::TransmitErrors, KEYBOARD_ERRORS);
-        self.registers.read(Register::KeyboardBuffer) & STALL == 0
+        true
     }
 
     /// Whether no packet since [`Keyboard::will_write`] went without its
@@ -244,7 +243,14 @@ impl<'r, R: Registers> Keyboard<'r, R> {
             // reports the controller.
             write(self.registers);
         }
-        self.hear(Heard::Halted);
+        // Without a configuration no report goes out, halted or not.
+        if self.has_configuration.get() {
+            self.hear(if halted {
+                Heard::Deconfigured
+            } else {
+                Heard::Configured
+            });
+        }
     }
 
     /// Carries out `change` while the controller leaves the endpoint alone and
@@ -298,6 +304,7 @@ impl<B: driver::Bus, R: Registers> driver::Bus for Bus<'_, '_, B, R> {
             match self.library.poll().await {
                 Event::Suspend | Event::Resume => give_way().await,
                 Event::Reset => {
+                    self.keyboard.has_configuration.set(false);
                     self.keyboard.hear(Heard::Reset);
                     return Event::Reset;
                 }
@@ -309,6 +316,7 @@ impl<B: driver::Bus, R: Registers> driver::Bus for Bus<'_, '_, B, R> {
     fn endpoint_set_enabled(&mut self, endpoint: EndpointAddress, enabled: bool) {
         self.library.endpoint_set_enabled(endpoint, enabled);
         if u8::from(endpoint) == KEYBOARD {
+            self.keyboard.has_configuration.set(enabled);
             self.keyboard.hear(if enabled {
                 Heard::Configured
             } else {

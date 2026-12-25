@@ -326,6 +326,9 @@ change notice on pull-up and pull-down resistors). The pull-up of the chip has
 3 V while it is on, and at about 0 V while it is off. USB takes a line above 2.0 V
 as high and one below 0.8 V as low.
 
+The result is recorded as [the page on measurements](../measurement.md) says. What
+an instrument without a valid calibration certificate shows is an observation.
+
 Give `open` and `attach`, keep the `beat` going, and trigger one reset after the
 other. None of them needs another image.
 

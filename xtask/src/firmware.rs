@@ -195,7 +195,7 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
         ));
         products.push((image, first));
     }
-    let refused = SAMPLES.iter().try_for_each(|(sample, trace)| {
+    let sample = |(sample, trace): &(&'static str, &str)| -> Result<&'static str, String> {
         let text = tree
             .text(sample)
             .ok_or_else(|| format!("{sample}: is not a tracked text file"))?;
@@ -205,12 +205,14 @@ pub fn run(root: &Path, facts: &mut Facts) -> Result<(), String> {
             .map_err(|error| format!("cannot write {}: {error}", program.display()))?;
         let elf = build(image, &copy, &work.join("second"), &machine)?;
         refused(text, &Product::of(elf, image.chip)?, image.chip, trace)
-            .map_err(|problem| format!("{sample}: {problem}"))
-    });
+            .map_err(|problem| format!("{sample}: {problem}"))?;
+        Ok(*sample)
+    };
+    let refused: Result<Vec<_>, _> = SAMPLES.iter().map(sample).collect();
     // Nobody is to find a program that writes this memory, also when one failed.
     remove(&work.join("second"))?;
     remove(&copy)?;
-    refused?;
+    println!("refused as they have to be: {}", refused?.join(", "));
     fs::create_dir_all(&results).map_err(|error| format!("cannot create {RESULTS}: {error}"))?;
     let mut images = Vec::new();
     for (image, product) in products {
@@ -719,6 +721,7 @@ mod tests {
         // Each program of that directory is one of them.
         let files = fs::read_dir(root.join("xtask/otp-samples")).unwrap();
         let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+        files.retain(|file| file.extension().is_some_and(|end| end == "rs"));
         files.sort();
         assert_eq!(files, SAMPLES.map(|(sample, _)| root.join(sample)));
     }

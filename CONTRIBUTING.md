@@ -492,16 +492,22 @@ allow, not the authorization to do it.
   its `image.bytes` as the length and its `image.sha256`, and a state in which the
   pull-up is off and `faults` is zero. When it does not, or no answer comes, the
   writing counts as failed, and no board is connected.
-- **`D+` of a key injector.** On each microcontroller, after each writing of
-  another image and before a board is connected, measure `D+` as
+- **`D+` of a key injector.** After each writing and before a board is connected,
+  measure that `D+` is low from the power on, and stays so for at least ten
+  seconds, while nobody gives `attach`: what the injector says of itself does not
+  show a pin that is damaged. When `D+` is not low, no board is connected. For an
+  image that this microcontroller has not had yet, measure all that
   [its page](docs/firmware/injector.md#what-to-measure-before-a-board-is-connected)
-  says. When `D+` is not low although nobody gave `attach`, no board is connected.
+  says.
 - **The record of a writing** holds the label on the microcontroller, the number of
   the run, the commit, the name of the file, both digests, what was on it before,
   what it answered afterwards, and where the measurement of `D+` is.
 - **A copy of every image that was written.** GitHub deletes the files of a run
   after 90 days. Before that, copy all of them, with the manifest and the
   licenses, to a place outside this repository.
+- **The first writing of all** ends the time in which version 1 of the serial link
+  is still open to changes. The next change of this repository takes that sentence
+  out of [LINK-R04](docs/firmware/requirements.md#link-r04) and what points to it.
 
 The files of a run are:
 

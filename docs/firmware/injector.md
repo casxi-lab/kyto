@@ -50,8 +50,8 @@ zero in it, and then one zero. It has at most 160 bytes with that zero.
 - `firmware/link/tests/frames.txt` has one frame of each kind.
 - A new kind or value gives the link version the next number, and so does a change
   of the form of a frame, of a field, or of the byte or the meaning of a value.
-  Version 1 is still open to changes until the first image is written to any
-  microcontroller. After that, each such change gives it the next number.
+  [LINK-R04](requirements.md#link-r04) says until when version 1 is still open to
+  such changes.
 
 ## Commands
 
@@ -264,20 +264,20 @@ reports are the same.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
    When fewer than 40 ms are left and no `keys` went out, or the last one was
    refused, send none any more. Wait for the answer to a command that is still
-   under way, as in step 1, and then ask `status` one last time. Wait for that
-   answer as in step 1 too, also when the time of the step is over by then: so the
-   step ends 160 ms after its time at the latest. This answer alone counts, however
-   late in these 100 ms it comes. The injector gave it when no report could go out
-   any more, while an earlier one can be from when the board still had time. The
-   board was too slow when it says that USB is still not `configured`, and shows a
-   healthy injector: the pull-up is on, `faults` is zero and the session is that of
-   the program. Then `taken` is `"no"`. Else nobody can tell, and `taken` is
-   `"unknown"`: the board was ready, but too late to get the report, or lost or late
-   answers used up its time, or the injector has a fault, or this answer did not
-   come. `usb` is that of this answer, or `null` without one. So the driver of the
-   injector must not say that a report was not taken just because the time is over:
-   while this answer is to come, it waits for it, and says `"unknown"` when it is
-   overdue.
+   under way, as in step 1, and then ask `status` one last time, before a `beat`
+   that is due. Wait for that answer as in step 1 too, also when the time of the
+   step is over by then: so the step ends 160 ms after its time at the latest.
+   This answer alone counts, however late in these 100 ms it comes. The injector
+   gave it when no report could go out any more, while an earlier one can be
+   from when the board still had time. The board was too slow when it says that
+   USB is still not `configured`, and shows a healthy injector: the pull-up is
+   on, `faults` is zero and the session is that of the program. Then `taken` is
+   `"no"`. Else nobody can tell, and `taken` is `"unknown"`: the board was
+   ready, but too late to get the report, or lost or late answers used up its
+   time, or the injector has a fault, or this answer did not come. `usb` is that
+   of this answer, or `null` without one. So the driver of the injector must not
+   say that a report was not taken just because the time is over: while this
+   answer is to come, it waits for it, and says `"unknown"` when it is overdue.
 6. **One `keys` for each change** of the keys that are held, and the next one only
    after the word on the one before, or after the end of its time when none came.
    To release every key is a `keys` without keys and modifiers.
@@ -304,9 +304,11 @@ reports are the same.
    is on, it may stay on until the firmware runs again and has opened the latches
    of the USB pins, which is the first thing that it does. The datasheet does not
    say what these latches hold after such a reset; the
-   [contract](contract.md#open-obligations) says what it does say. A chip whose
-   boot ROM finds no valid image after a reset turns the pull-up on by itself, as
-   a USB device that waits for one, and stays silent here.
+   [contract](contract.md#open-obligations) says what it does say. No watchdog runs
+   until then: a chip that hangs before this first step stays silent, with the
+   pull-up as it was. A chip whose boot ROM finds no valid image after a reset
+   turns the pull-up on by itself, as a USB device that waits for one, and stays
+   silent here.
 
 The time in `keys` is how long the injector lets the report wait. The rest of the
 way takes up to 12.7 ms: 1.7 ms for the command, 1 ms to see that the time is

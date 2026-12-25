@@ -170,6 +170,8 @@ there.
 | [CHIP-R01](requirements.md#chip-r01) | `it_can_be_turned_off_again_and_in_the_middle_of_that` | `firmware/injector-chip/tests/pullup.rs` | negative |
 | [CHIP-R01](requirements.md#chip-r01) | `it_does_not_wait_forever` | `firmware/injector-chip/tests/pullup.rs` | negative |
 | [CHIP-R01](requirements.md#chip-r01) | `what_cannot_be_told_counts_as_on` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `a_controller_that_stays_in_its_reset_is_left_alone` | `firmware/injector-chip/tests/pullup.rs` | negative |
+| [CHIP-R01](requirements.md#chip-r01) | `a_clock_that_does_not_stop_keeps_its_source` | `firmware/injector-chip/tests/pullup.rs` | negative |
 | [CHIP-R01](requirements.md#chip-r01) | `only_the_start_of_the_driver_turns_it_on` | `firmware/injector-chip/tests/pullup.rs` | negative |
 | [CHIP-R01](requirements.md#chip-r01) | `a_device_that_goes_on_after_it_was_turned_off_does_not_turn_it_on` | `firmware/injector-chip/tests/pullup.rs` | negative |
 | [CHIP-R02](requirements.md#chip-r02) | `a_report_is_taken_when_the_controller_gives_its_buffer_back` | `firmware/injector-chip/tests/usb.rs` | positive |

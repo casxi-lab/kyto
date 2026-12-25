@@ -198,8 +198,8 @@ impl Faults {
     pub const WATCHDOG_PAUSE: Faults = Faults(1 << 2);
     /// The pull-up does not read back as it was set.
     pub const PULL_UP: Faults = Faults(1 << 3);
-    /// The USB controller says that its own state machine hung, did not leave an
-    /// endpoint alone in time, or is not as it was set.
+    /// The USB controller says that its own state machine hung, did not leave the
+    /// endpoint of the keyboard alone in time, or is not as it was set.
     pub const CONTROLLER: Faults = Faults(1 << 4);
 
     const ALL: u8 = (1 << 5) - 1;

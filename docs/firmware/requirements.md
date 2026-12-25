@@ -8,8 +8,8 @@ requirement.
 
 A requirement is named by the prefix of its group, `-R` and two digits: `LINK`
 for the frames of the serial link, `INJ` for the decisions of the injector,
-`CHIP` for the code for the RP2350. Each group is numbered from `R01`. An id is never renumbered or given to another
-requirement.
+`CHIP` for the code for the RP2350. Each group is numbered from `R01`. An id is
+never renumbered or given to another requirement.
 
 Every requirement is shown so far by tests on the host: examples, and fuzz tests
 that make a fixed number of cases from a fixed seed. The tests give the time and
@@ -45,7 +45,8 @@ frames from `firmware/link`, and both read and write the same example frames.
 The two ends can be built from different revisions of it, and drop a frame with
 a byte that they do not know. So a new kind or value gives the link version the
 next number, and so does a change of the form of a frame, of a field, or of the
-byte or the meaning of a value.
+byte or the meaning of a value. Version 1 is still open to such changes until the
+first image is written to any microcontroller.
 
 ## The key injector
 
@@ -164,15 +165,20 @@ The section numbers are those of the RP2350 datasheet, release 9.
 **The pull-up goes off however the run before ended, and reads as on whenever
 that cannot be told.** Turning it off works at any time: before the clocks are
 set up, while the USB device runs, in the middle of itself, and in an exception
-that does not return to what it interrupted. It does not turn the pull-up on for
-a moment, and it ends. It opens the latches between the registers and the pins:
-they may keep the pull-up on over a reset by the watchdog, of which the datasheet
-does not say what they hold after it (sections 9.7 and 12.7.2.2.1). In this image
-only the start of the USB driver turns the pull-up on. It reads as off only when
-the registers reach the pins and none of them asks for it. Two cases are not
-seen, and this image leads to neither: a clock of the USB controller that says
-that it runs while its source has stopped, and one that stands still with the
-divider that turning off leaves, when the registers were changed since.
+that does not return to what it interrupted. It ends, and it does not turn the
+pull-up on for a moment, provided that the writes to the USB controller take
+effect in their order: the datasheet does not say that they do, and it matters
+only after another program that set an override or moved the pins, when nothing
+but the processor was reset since. It opens the latches between the registers
+and the pins: they may keep the pull-up on over a reset by the watchdog, of
+which the datasheet does not say what they hold after it (sections 9.7 and
+12.7.2.2.1). In this image only the start of the USB driver turns the pull-up
+on. It reads as off only when the registers reach the pins and none of them asks
+for it. It does not notice that they do not reach them when the clock of the USB
+controller says that it runs while its source has stopped, when WAKE_EN1 keeps
+that clock from the controller, or when the clock stands still with the divider
+that turning off leaves and the registers were changed since. This image does
+not look in any of these cases.
 
 ### CHIP-R02
 
@@ -187,23 +193,26 @@ is that of the look, which is one pass of the main loop later at most.
 ### CHIP-R03
 
 **A report is taken back without losing track of it.** That happens only while
-the controller leaves the endpoint alone, and when it does not do so in 0.4 ms at
-150 MHz, that is a fault. So it is when the board halts the endpoint of a keyboard
-with a configuration, or gives it another one; without one the endpoint is off, and
-nothing is waited for. A report that the board took at the last moment is
-taken. That a report still waited is said only when, since it was written, no
-acknowledgment was missing and the controller counted no error of the line; else
-the board may have it. The next report goes out in the data packet of the one that
-was taken back, and with DATA0 after a halt. A halt counts as the loss of the
-configuration, and its end as a new one. None is written during a halt, nor after
-anything else that the board did and that the decisions have not been told yet.
+the controller leaves the endpoint alone, and when it does not do so in 0.4 ms
+at 150 MHz, that is a fault. So it is when the board halts the endpoint of a
+keyboard with a configuration, gives it another one or takes it away; without
+one the endpoint is off, and nothing is waited for. A report that the board took
+at the last moment is taken. That a report still waited is said only when, since
+it was written, no acknowledgment was missing and the controller counted no
+error of the line; else the board may have it. The next report goes out in the
+data packet of the one that was taken back, and with DATA0 after a halt. A halt
+counts as the loss of the configuration, and its end as a new one. None is
+written during a halt, nor after anything else that the board did and that the
+decisions have not been told yet.
 
 ### CHIP-R04
 
 **What the libraries set wrongly holds what it must, or a fault is given.** That
-is the tuning of the USB controller and of its pull-downs and the watchdog on its
-state machine, set before the pull-up goes on, and the scope of a reset by the watchdog, which counts
-on while a debugger holds the processor. The registers are read back.
+is the tuning of the USB controller and of its pull-downs and the watchdog on
+its state machine, set before the pull-up goes on, and the scope of a reset by
+the watchdog, which counts on while a debugger holds the processor. The
+registers of the watchdog are read back all the time, and those of the USB
+controller before the pull-up goes on and as long as it is on.
 
 ### CHIP-R05
 

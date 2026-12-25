@@ -21,7 +21,8 @@ that changes the packets in `firmware/link` changes those tests as well.
 - **Board**: the board under test, whose USB port the injector is plugged into.
 - **Pull-up**: the resistor on the USB data line `D+`. While it is on, the board
   sees a USB device. It also puts a voltage on the board, so it must be off
-  whenever the board has no power.
+  whenever the module of the board is off, also after a shutdown that leaves the
+  supply on ([safety, number 6](../safety.md#6-pins-of-a-module-that-is-off)).
 - **Report**: the list of every key that is held, as a USB keyboard sends it.
 - **Taken**: the board acknowledged a report. It says nothing about what the
   software of the board did with it.
@@ -47,8 +48,8 @@ zero in it, and then one zero. It has at most 160 bytes with that zero.
   kind. It does not answer it. It also drops a command, other than `detach`, that
   comes while more than three answers wait to be sent.
 - `firmware/link/tests/frames.txt` has one frame of each kind.
-- A change of the form of a frame, of a field or of the byte of a value gives the
-  link version the next number.
+- A new kind or value gives the link version the next number, and so does a change
+  of the form of a frame, of a field, or of the byte or the meaning of a value.
 
 ## Commands
 
@@ -127,7 +128,7 @@ from one packet to the next:
 | reset | 1 | Why it started: 0 unknown, 1 power, 2 brown-out, 3 the RUN pin, 4 a debugger, 5 the watchdog ran out, 6 a fault that the firmware found, 7 the boot ROM, as after a UF2 file was copied, 8 the main loop hung |
 | session | 4 | The open session, or zero |
 | pull-up | 1 | 1 when its register said at the last look that it is on. The firmware looks after every change, at its start and every few milliseconds |
-| USB | 1 | 0 `detached`, 1 `attached`: an `attach` was accepted, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured`. A board that takes the configuration away or halts the endpoint of the keyboard brings it back to 2. When it ends the halt, it is 3 again |
+| USB | 1 | 0 `detached`, 1 `attached`: an `attach` was accepted, and no bus reset since, 2 `reset`: the board reset the bus, 3 `configured`. A board that takes the configuration away or halts the endpoint of the keyboard brings it back to 2. When it ends the halt and the keyboard still has a configuration, it is 3 again |
 | frames | 1 | 0 the bus stands still, 1 it runs, 2 it is suspended |
 | faults | 1 | One bit each: 0 the register of the line states lost its value, 1 the watchdog would not reset all that it must, 2 the watchdog would stop for a debugger, 3 the pull-up does not read back as set, 4 the USB controller says that its state machine hung |
 | waiting | 1 | 1 while a report waits to be taken |
@@ -139,7 +140,7 @@ from one packet to the next:
 | --- | --- | --- |
 | 0 | `not-asked` | The time was over, the bus ran all the time, and the report still waited |
 | 1 | `bus-reset` | The board reset the bus in between |
-| 2 | `reconfigured` | The board configured the keyboard again or took the configuration away, or halted its endpoint or ended a halt |
+| 2 | `reconfigured` | The board configured the keyboard again or took the configuration away, or halted its endpoint or asked to end a halt, also when there was none |
 | 3 | `bus-stopped` | The time was over, and the bus did not run at some time since the report was given to the USB controller |
 | 4 | `controller-fault` | The injector found a fault in itself |
 | 5 | `unacknowledged` | The time was over. The report had gone out, and no acknowledgment of it arrived |
@@ -231,34 +232,48 @@ reports are the same.
    have been carried out: go on with the `beat`, and wait for the `done` as long as
    `link_timeout_ms`. Never send `keys` again, since the board may have the report:
    wait for the word on it.
-2. **First** `identify`: compare the link version and the product with those
-   that the program knows, the version, as `0.1.0`, and the SHA-256 with
-   `firmware` of the instance configuration, and the length with the manifest of
-   the firmware.
-3. **In each cold boot, once readings confirmed that the board has power**:
-   `open` with a new random number, then `attach`. The `detach` before the power
-   off ended the session before. When a program that ran earlier left the
-   keyboard connected, `open` is refused as `attached` or `releasing`: then
-   `detach` first, and wait 500 ms after its `detached`.
+2. **First** `identify`: compare the link version and the product with those that
+   the program knows, the version, as `0.1.0`, and the SHA-256 with `firmware` of
+   the instance configuration, and the length with the manifest of the firmware
+   when the program has it. When it is refused as `busy`, a report of a program
+   that ran earlier still waits: `detach` first, and ask again after its
+   `detached`.
+3. **In each cold boot, once readings confirmed that the board has power**: `open`
+   with a new random number, then `attach`. The `detach` before the power off
+   ended the session before. When a program that ran earlier left the keyboard
+   connected, `open` is refused as `attached` or `releasing`: then `detach` first,
+   and wait 500 ms after its `detached`. When `attach` is refused as `too-soon`,
+   the injector started or turned the pull-up off less than 500 ms ago: send it
+   again after that time, within the same `link_timeout_ms`.
 4. **Send `beat` every 250 ms** from `open` on, also while a step waits for
    something else.
-5. **Before each `keys` ask `status`** until USB is `configured`. This wait is part
-   of the step that sends the keys, and not of the `attach`: a board that gets its
-   payload over USB does not run yet then. It counts into the `taken_within_ms` of
-   the step, and the report counts as sent when it begins. When less than 50 ms are
-   left, send no `keys`: `taken` is `"no"`, and `usb` is that of the last state.
+5. **Send `keys` only when the last state says that USB is `configured`.** Else
+   ask `status` until it does, each time within 10 ms of the answer before. This
+   wait is part of the step that sends the keys, and not of the `attach`: a board
+   that gets its payload over USB does not run yet then. It counts into the
+   `taken_within_ms` of the step, and the report counts as sent when it begins.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
+   When no more than 30 ms are left, send no `keys`, and wait for the answer to
+   the last command until the time is over. The board was too slow when that
+   answer came and its state shows a healthy injector: the pull-up is on, `faults`
+   is zero and the session is that of the program. Then `taken` is `"no"`, and
+   `usb` is that of this state. Else the injector is to blame, or the line:
+   `taken` is `"unknown"`, and `usb` is that of the state, or `null` when no
+   answer came.
 6. **One `keys` for each change** of the keys that are held, and the next one
    only after the word on the one before. To release every key is a `keys`
    without keys and modifiers.
 7. **`detach` before every power off**, whatever the state, also before the first
-   one, and send no `beat` after it. Else a `detach` that gets lost would leave
-   the pull-up on for good. It may be sent again. Then wait for `detached` with
-   the pull-up off, for at most `link_timeout_ms` from the first `detach` on. Any
-   that came after the last `attach` counts, whatever its sequence number and its
-   cause. After a `started` send `detach` again, since the injector forgot it. A
-   report that waits gets no word after a `detach`, so wait for its word or for the
-   end of its time first, unless the supply has to go off at once.
+   one. `detach` as well before the board shuts itself down: its module is then
+   off while the supply is still on. Send no `beat` after it, else a `detach` that
+   gets lost would leave the pull-up on for good. It may be sent again. Then wait
+   for `detached` with the pull-up off, for at most `link_timeout_ms` from the
+   first `detach` on. The one with the sequence number of a `detach` is the
+   answer. When it does not come, any other that came after the last `attach` says
+   as well that the pull-up is off, whatever its cause, but with the time at which
+   that happened. After a `started` send `detach` again, since the injector forgot
+   it. A report that waits gets no word after a `detach`, so wait for its word or
+   for the end of its time first, unless the supply has to go off at once.
 8. **Without that answer** wait the whole time, also when the serial port failed
    at once, because the injector disconnects by itself only then. Then switch the
    supply off all the same, record a bench fault, end the run, and start no other
@@ -273,41 +288,47 @@ reports are the same.
 
 The time in `keys` is how long the injector lets the report wait. The rest of the
 way takes up to 12.7 ms: 1.7 ms for the command, 1 ms to see that the time is
-over, 1 ms to take the report back, and two packets of 5.6 ms and 3.4 ms. The delay
-of the serial adapter and of the host comes on top. So the host gives 30 ms less
-than what is left of `taken_within_ms`: then the word comes before the step is over,
-and before the release of a `"hold"` has to go. The board gets these 30 ms less than
-the plan says. With a short time that is a large part of it, and a good board could
-fail. So a program refuses a plan with a `taken_within_ms` under 50 ms, and one that
-needs more than the 65,535 ms that fit in the field. The 30 ms and the 50 ms are
-design values too.
+over, 1 ms to take the report back, and two packets of 5.6 ms and 3.4 ms. The
+delay of the serial adapter and of the host comes on top. So the host gives 30 ms
+less than what is left of `taken_within_ms`: then the word comes before the step
+is over, and before the release of a `"hold"` has to go. The board gets these
+30 ms less than the plan says, and less again when the host has to ask `status`
+first: up to 9.7 ms for the command, a packet before the answer and the answer,
+and the same delays. With a short time that is a large part of it, and a good
+board could fail. So a program refuses a plan with a `taken_within_ms` under
+70 ms: 30 ms to ask once, 30 ms for the way of the report, and 10 ms for the
+board. It also refuses one that needs more than the 65,535 ms that fit in the
+field. The 30 ms, the 10 ms and the 70 ms are design values too.
 
 What the injector says becomes these parts of a [receipt](../bench/formats.md#new-events):
 
 | Receipt | From |
 | --- | --- |
 | `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
-| `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000 |
-| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and USB not `configured` in time: `"no"`. Any other `not-taken` or refusal of `keys`, and no word when the time is over: `"unknown"`, with a `device_error` that names it |
-| `inject`: `usb` | The USB field of `not-taken`, or of the state |
-| `inject`: `injector_ns` | The time in `taken`, times 1,000 |
+| `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000. Both are `null` when it is not confirmed |
+| `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because the board was too slow (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` other than `not-configured`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
+| `inject`: `usb` | The USB field of `not-taken`, or of the state; `null` when no answer came |
+| `inject`: `injector_ns` | The time in `taken`, times 1,000, else `null` |
 | `device_error` | Between the `done` of `attach` and the `detach`: a `started`, a `detached`, or a refused `beat` |
 
 - The injector started again in between when `started` comes, when `starts` is
-  another, or when its clock went on over a second less than that of the host:
-  after a loss of power `starts` is 1 again. For the clock compare the times in
-  the `done` of `attach` and in `detached`, not the states of any two packets. When
-  a lapse or a fault came before the `detach`, the time in `detached` is that of
-  the lapse or the fault, a little earlier, which does not matter here.
+  another, when its clock went back, or when it went on over a second less than
+  that of the host: after a loss of power `starts` is 1 again. For the clock
+  compare the times in the `done` of `attach` and in the `detached` that answers
+  the `detach`, not the states of any two packets. When a lapse or a fault was
+  just disconnecting the keyboard as the `detach` came, that answer has the time
+  of the lapse or the fault, at most a little over 250 ms earlier, which does
+  not matter here. A `detached` that came by itself before can be much older,
+  and compared with the clock of the host it looks like a restart.
 - After a fault it connects the keyboard only after its next start. No command
   restarts it; a person has to unplug it from its supply.
 - A board that does not configure the keyboard has failed only when the
   injector shows no fault of its own: the pull-up is on, `faults` is zero, it
   did not restart since `attach`, and the cable passed the self-check of the
   bench. That no fault shows does not prove that the USB controller works.
-- The injector cannot see that the board lost its power, since the 5 V wire of
-  the cable is cut. Only a `detach`, a lapse or a fault of the injector takes the
-  pull-up away.
+- The injector cannot see that the board lost its power or shut down, since the
+  5 V wire of the cable is cut. Only a `detach`, a lapse or a fault of the
+  injector takes the pull-up away.
 - To find the keyboard, a system goes by the interface class of USB keyboards,
   not by the USB vendor and product numbers: they are test numbers that others
   use too.

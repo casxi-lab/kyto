@@ -97,6 +97,7 @@ fn every_packet_comes_back_from_its_frame() {
 
 #[test]
 fn a_frame_ends_with_its_only_zero_and_fits() {
+    assert_eq!(MAX_FRAME, 160);
     let commands = commands().into_iter().map(|command| frame(0, &command));
     let answers = answers().into_iter().map(|answer| frame(0, &answer));
     for line in commands.chain(answers) {

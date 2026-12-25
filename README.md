@@ -225,6 +225,9 @@ states the rules in full.
   releases of the hardware are named, marked and listed.
 - [Measurements](docs/measurement.md): how a measurement by hand is made and what
   its record states.
+- [Safety](docs/safety.md): the requirements that every board, prototype and
+  device keeps to, the least that a charger must offer, and the rules for
+  sending or flying with a battery.
 - [Contributing](CONTRIBUTING.md) and [repository instructions](AGENTS.md).
 
 ## License

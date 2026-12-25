@@ -496,6 +496,9 @@ form of its record: the object with its design revision and sample, the
 software, the method with the instruments, the results with nominal and measured
 values kept apart and what was not measured, and the sources.
 
+Work on boards, batteries and supplies keeps to the
+[safety page](docs/safety.md).
+
 A successful boot does not show that a supply path carries full load. Until a
 power circuit exists, the development boards run from a stable external
 supply; battery capacity and runtime are fixed only after the consumption at

@@ -51,7 +51,7 @@ codes! {
         Attached = 3,
         /// The keyboard is not connected.
         Detached = 4,
-        /// The board has not configured the keyboard.
+        /// USB is not [`Usb::Configured`].
         NotConfigured = 5,
         /// A report waits to be taken.
         Busy = 6,
@@ -78,7 +78,7 @@ codes! {
         /// The board reset the bus in between.
         BusReset = 1,
         /// The board configured the keyboard again or took the configuration
-        /// away, or halted its endpoint or ended a halt.
+        /// away, or halted its endpoint or asked to end a halt.
         Reconfigured = 2,
         /// The time was over, and the bus did not run at some time since the
         /// report was given to the USB controller.

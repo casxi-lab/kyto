@@ -121,7 +121,7 @@ the first row.
 | What is judged | Read with | The check, and the largest difference |
 | --- | --- | --- |
 | Whether the 5 V of the bench is on | INA228 monitor | Against any multimeter when it is fitted: 25 mV |
-| Whether the error of a recorded delay is within 2 ms | Time stamps of a Pico 2 | The spread of at least 100 calibration events; the record says how the two clocks are aligned |
+| Whether the error of a recorded delay is within 2 ms, and whether the delay from input to display plus that error is within its registered limit | Time stamps of a Pico 2 | The spread of at least 100 calibration events; the record says how the two clocks are aligned |
 | Whether the supply node is above 3.05 V, less the error, when the shutdown is complete | INA228 monitor | Against the multimeter near 3.05 V: 10 mV |
 | Whether charging has stopped | INA228 monitor | The zero with the charger off; the current that counts as stopped is set beforehand, above the change of the zero |
 | Capacity of a battery, and the error of its gauge | INA228 monitor | Against the multimeter at 0.4, 0.9 and 2.5 A: 0.5 %; near 3.05 V: 10 mV; the error of its time base is in $U$, or the clock of the host is used |
@@ -272,7 +272,8 @@ read it; a photodiode gives ratios and times.
 | --- | --- | --- | --- | --- |
 
 Parts of U:
-Both means, change of the ambient temperature, shift (steady temperature only):
+Both means, mean ambient temperature, its change, shift (steady temperature only):
+Clock, and when it was first reduced (full load only):
 Seen besides:
 Not measured:
 ```

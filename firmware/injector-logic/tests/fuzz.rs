@@ -191,6 +191,7 @@ impl Model {
         let before = self.injector.state(self.now);
         let last = self.sequence_that_waits();
         let told = self.told;
+        let waited = self.buffer.map(|(ticket, _)| ticket);
         self.carry_out(input);
         if let Input::Command(sequence, command) = input
             && command != Command::Detach
@@ -213,7 +214,18 @@ impl Model {
         assert!(self.off_by.is_none_or(|by| self.now < by));
         if !self.restarted {
             assert!(self.wanted || !self.pull_up);
-            assert_eq!(self.injector.state(self.now).usb, self.usb);
+            assert!(!self.wanted || !self.faulted, "on after a fault");
+            let state = self.injector.state(self.now);
+            assert_eq!(state.usb, self.usb);
+            // What a limit asks for is not lost, whatever comes with it: the
+            // report whose time is over is taken back, and while the keyboard is
+            // being disconnected there is one that the board has to take.
+            let ticket = self.buffer.map(|(ticket, _)| ticket);
+            if state.session != 0 && ticket == waited {
+                let sent = ticket.and_then(|ticket| self.sent.get(&ticket));
+                assert!(sent.is_none_or(|sent| self.now < sent.due));
+            }
+            assert!(!self.wanted || state.session != 0 || ticket.is_some());
         }
     }
 
@@ -263,7 +275,6 @@ impl Model {
                     assert_eq!(self.usb, Usb::Configured);
                     assert_eq!(self.buffer, None, "a report is still in the buffer");
                     assert!(report.is_valid());
-                    self.buffer = Some((ticket, report));
                     // Else it is the one without keys, which may also come with a
                     // command that is refused.
                     if let Input::Command(sequence, Command::Keys { within_ms, .. }) = input
@@ -279,16 +290,24 @@ impl Model {
                     } else {
                         assert_eq!(report, KeyReport::NONE);
                     }
-                    None
+                    // Now and then the board did something before it is written.
+                    if self.chance.one_in(16) {
+                        Some(self.disturb())
+                    } else {
+                        self.buffer = Some((ticket, report));
+                        None
+                    }
                 }
                 Output::TakeBack { ticket } => {
                     let buffer = self.buffer.take().expect("a report to take back");
                     assert_eq!(buffer.0, ticket);
                     // Now and then the board took it at the last moment, it or
-                    // its acknowledgment got lost, or the controller hangs.
+                    // its acknowledgment got lost, the board did something else in
+                    // between, or the controller hangs.
                     Some(match self.chance.below(64) {
                         0 => self.fault(Faults::CONTROLLER),
-                        1..16 => self.take(buffer),
+                        1..4 => self.disturb(),
+                        4..16 => self.take(buffer),
                         16..32 => {
                             if self.chance.one_in(2) {
                                 self.get(buffer, self.now);
@@ -346,6 +365,16 @@ impl Model {
         self.get(buffer, taken_us);
         self.device = !self.device;
         Input::Report(buffer.0, Outcome::Taken { taken_us })
+    }
+
+    /// The board does something on the bus that ends a report.
+    fn disturb(&mut self) -> Input {
+        let event = self.chance.of(&[
+            BusEvent::Reset,
+            BusEvent::Configured,
+            BusEvent::Deconfigured,
+        ]);
+        self.bus(event)
     }
 
     /// The board does something on the bus.

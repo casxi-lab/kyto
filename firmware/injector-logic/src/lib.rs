@@ -23,15 +23,18 @@
 //! 4. It gives a [`BusEvent`] for each bus reset, configuration and loss of the
 //!    configuration. The choice of a setting of the interface, also of the one
 //!    that it has, is a configuration. A halt of the keyboard's endpoint is a
-//!    loss of the configuration, and its end is a configuration when the keyboard
-//!    has one: no report may go out during a halt, and after it both ends begin
-//!    with DATA0 again. When the board did one of these before the firmware could
-//!    write the report of an [`Output::Submit`], it does not write it: the event
-//!    is the word on it.
-//! 5. It answers [`Output::TakeBack`] with one [`Input::Report`], or with an
-//!    [`Input::Fault`] when the controller does not give the buffer back within
-//!    a millisecond, or with the event when one of rule 4 came in between. After
-//!    any of these the buffer of that report is free.
+//!    loss of the configuration: no report may go out during it. A request of the
+//!    board to end a halt is a configuration when the keyboard has one, also when
+//!    there was no halt: both ends begin with DATA0 again after it in either case.
+//!    When the board did one of these before the firmware could write the report
+//!    of an [`Output::Submit`], it does not write it: the event is the word on it.
+//!    It gives [`BusEvent::Frames`] after each connection and as soon as it sees
+//!    a change: an [`Outcome::Returned`] blames the board only while the bus ran.
+//! 5. At [`Output::TakeBack`] it first makes the controller leave the buffer
+//!    alone, and only then looks whether the board took the report. It answers
+//!    with one [`Input::Report`], or with an [`Input::Fault`] when the controller
+//!    does not leave the buffer within a millisecond, or with the event when one
+//!    of rule 4 came in between. After any of these the buffer is free.
 //! 6. After an [`Outcome::Returned`] the next report goes out in the data packet
 //!    of the one that was taken back, DATA0 or DATA1: the board still waits for
 //!    it, and acknowledges another one but drops it as a repetition. The USB
@@ -43,8 +46,8 @@
 //!    signs only while the system clock is at least a tenth faster than the USB
 //!    clock (erratum RP2350-E12).
 //! 8. It gives an [`Outcome::Taken`] only when nothing but the board can have
-//!    emptied the buffer: no event of rule 4 and no taking back came since the
-//!    report was written.
+//!    emptied the buffer: since the report was written, no event of rule 4 came
+//!    and the firmware did not empty it itself.
 //!
 //! Then it sends what [`Injector::next_answer`] gives, one frame after the
 //! other.

@@ -463,13 +463,11 @@ The files of a run are:
 
 ## Measurements and records
 
-Measurements produce observations; they do not release a design. A
-measurement record states:
-
-- the design revision and the board or sample it was taken on;
-- the instruments, the setup and the method;
-- the results, with nominal and measured values kept apart, and what was not
-  measured.
+Measurements produce observations; they do not release a design.
+[Measurements](docs/measurement.md) says how one is made by hand and gives the
+form of its record: the object with its design revision and sample, the
+software, the method with the instruments, the results with nominal and measured
+values kept apart and what was not measured, and the sources.
 
 A successful boot does not show that a supply path carries full load. Until a
 power circuit exists, the development boards run from a stable external

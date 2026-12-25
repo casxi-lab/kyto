@@ -16,8 +16,5 @@ kyto-bench-os = { path = "../kyto-bench-os" }
 serde = { workspace = true }
 toml = { workspace = true }
 
-[dev-dependencies]
-serde_json = { workspace = true }
-
 [lints]
 workspace = true

@@ -31,7 +31,6 @@ use kyto_bench_core::receipt::{
 };
 use kyto_bench_core::records::BoundBy;
 use kyto_bench_core::rejudge::rejudge;
-use serde_json::Value as Json;
 
 const BOARD: &str = include_str!("data/version-2/board.toml");
 const INSTANCE: &str = include_str!("data/version-2/instance.toml");
@@ -389,25 +388,30 @@ const NEW_KEYS: [&str; 19] = [
     "entries.cold_boots.observations.system_logs",
 ];
 
-/// Adds the path of each key in `value` to the first set when it holds
-/// nothing, and to the second when it does; a list stands for its items.
-fn sort_keys(value: &Json, path: &str, seen: &mut [BTreeSet<String>; 2]) {
-    match value {
-        Json::Object(map) => {
-            for (key, value) in map {
-                let path = match path {
-                    "" => key.clone(),
-                    path => format!("{path}.{key}"),
-                };
-                let holds =
-                    !value.is_null() && value.as_array().is_none_or(|list| !list.is_empty());
-                sort_keys(value, &path, seen);
-                seen[usize::from(holds)].insert(path);
-            }
-        }
-        Json::Array(list) => list.iter().for_each(|item| sort_keys(item, path, seen)),
-        _ => {}
+/// The paths of the keys of the receipt `text` that hold nothing somewhere,
+/// and of those that hold something somewhere; a list stands for its items. A
+/// receipt has one key a line, indented by its depth.
+fn sorted_keys(text: &str) -> [BTreeSet<String>; 2] {
+    let mut seen = [BTreeSet::new(), BTreeSet::new()];
+    // The keys that the line stands below, each with its indentation.
+    let mut above: Vec<(usize, &str)> = Vec::new();
+    for line in text.lines() {
+        let item = line.trim_start();
+        let depth = line.len() - item.len();
+        above.retain(|(of, _)| *of < depth);
+        let pair = item
+            .strip_prefix('"')
+            .and_then(|item| item.split_once("\": "));
+        let is_key = |key: &str| key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let Some((key, value)) = pair.filter(|(key, _)| is_key(key)) else {
+            continue;
+        };
+        above.push((depth, key));
+        let path: Vec<&str> = above.iter().map(|(_, key)| *key).collect();
+        let holds = !matches!(value.trim_end_matches(','), "null" | "[]");
+        seen[usize::from(holds)].insert(path.join("."));
     }
+    seen
 }
 
 #[test]
@@ -466,10 +470,8 @@ fn a_run_with_every_new_key_filled_passes_and_writes_its_samples() {
 
     // Every new key, and every key of an event but the relay of a simulated
     // switch, holds something somewhere.
-    let text = fs::read(ran.out.join("receipt.json")).unwrap();
-    let mut seen = [BTreeSet::new(), BTreeSet::new()];
-    sort_keys(&serde_json::from_slice(&text).unwrap(), "", &mut seen);
-    let [empty, filled] = &seen;
+    let text = fs::read_to_string(ran.out.join("receipt.json")).unwrap();
+    let [empty, filled] = &sorted_keys(&text);
     let new = |path: &&String| {
         let mut keys = NEW_KEYS.iter().filter_map(|key| path.strip_prefix(*key));
         let below = keys.any(|rest| rest.is_empty() || rest.starts_with('.'));

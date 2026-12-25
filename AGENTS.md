@@ -64,6 +64,9 @@
   power-flow results, dimension checks, interference checks, print checks,
   fit tests and bench checks separately; one never stands for another. A
   measurement by hand follows [the page on measurements](docs/measurement.md).
+- Keep every board, prototype and step list to the twelve requirements of the
+  [safety page](docs/safety.md). Change the state of one only together with the
+  record that shows it, and remove none because a design does not meet it.
 - Never report a physical result that was not observed. A record of a step
   done by hand, such as unpacking a sample, wiring a prototype, taking a
   measurement, building a paper mockup, printing a part or fitting parts

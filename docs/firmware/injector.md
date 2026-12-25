@@ -232,14 +232,16 @@ depends on them:
    that gets its payload over USB does not run yet then. It counts into the
    `taken_within_ms` of the step, and the report counts as sent when it begins.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
-   When no more than 30 ms are left, send no `keys` any more, but ask `status` one
-   last time, and wait for the answer until the time is over. Only this answer
-   counts. The board was too slow when it says that USB is still not `configured`,
-   and shows a healthy injector: the pull-up is on, `faults` is zero and the
-   session is that of the program. Then `taken` is `"no"`. Else nobody can tell,
-   and `taken` is `"unknown"`: the board was ready, but too late to get the
-   report, or a lost or late answer used up its time, or the injector has a fault,
-   or no answer came. `usb` is that of this answer, or `null` without one.
+   When no more than 30 ms are left and no `keys` went out, or the last one was
+   refused, send none any more. Wait for the answer to the command that is under
+   way, or ask `status` one last time when none is. This answer alone counts, and
+   only when it came before the time was over and within 30 ms of its command. The
+   board was too slow when it says that USB is still not `configured`, and shows a
+   healthy injector: the pull-up is on, `faults` is zero and the session is that
+   of the program. Then `taken` is `"no"`. Else nobody can tell, and `taken` is
+   `"unknown"`: the board was ready, but too late to get the report, or a lost or
+   late answer used up its time, or the injector has a fault, or no answer came in
+   time. `usb` is that of this answer, or `null` without one.
 6. **One `keys` for each change** of the keys that are held, and the next one
    only after the word on the one before. To release every key is a `keys`
    without keys and modifiers.

@@ -2237,7 +2237,8 @@ is not.
 
 - `bind` is a key of this format, which every driver takes beside its own. A
   driver whose settings name a port opens it only when that port belongs to
-  the bound device.
+  the bound device. No driver of a real device takes it yet: a configuration
+  that gives one is refused as an input error before anything is powered.
 - A device without `bind` is found as in version 1, so a driver that finds
   more than one of its kind opens none.
 - Two tables have the same `bind` only when another setting tells their

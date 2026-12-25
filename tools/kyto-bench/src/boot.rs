@@ -57,8 +57,9 @@ pub type Meanwhile<'w> = &'w mut dyn FnMut(&mut Bench, &mut Vec<Event>, Nanos) -
 /// Tells the injector of `bench` to connect its keyboard to the board, or to
 /// disconnect it, and waits for it to say that it did, for the time of
 /// `parameters` and until `by` at the latest, with `meanwhile` at the time of
-/// the command and every few milliseconds after it. The command and what the injector said of it are recorded in
-/// `events` after `received` bytes; whether it said that it did.
+/// the command and every few milliseconds after it. The command and what the
+/// injector said of it are recorded in `events` after `received` bytes; whether
+/// it said that it did.
 pub fn link(
     bench: &mut Bench,
     connect: bool,

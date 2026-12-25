@@ -89,15 +89,17 @@ impl Link {
         events: &mut Vec<Event>,
         received: u64,
     ) -> ControlFlow<bool, Nanos> {
-        let until = self.limit.min(bench.clock.now().saturating_add(SLICE));
+        let asked = bench.clock.now();
+        let until = self.limit.min(asked.saturating_add(SLICE));
         let said = device(&mut bench.input, Role::Input).and_then(|input| input.linked(until));
         let now = bench.clock.now();
         match said {
-            Ok(None) if now < self.limit => ControlFlow::Continue(now),
-            Ok(None) => ControlFlow::Break(false),
+            // Once the limit has passed, it is asked a last time.
+            Ok(None) if asked < self.limit => ControlFlow::Continue(now),
             Ok(said) => {
+                let said = said.filter(|said| said.at <= self.limit);
                 events[self.event].event = linked(self.connect, said);
-                ControlFlow::Break(true)
+                ControlFlow::Break(said.is_some())
             }
             Err(error) => {
                 record::failed(events, now, received, &error);
@@ -153,14 +155,14 @@ struct Beside<'a> {
     measuring: Measuring<'a>,
     /// Whether the capture device failed; its failure is recorded.
     failed: bool,
-    /// The boot timeout once the steps begin: what comes after it is not taken.
+    /// The boot timeout once the steps begin: no frame after it is taken.
     until: Nanos,
 }
 
 impl Beside<'_> {
-    /// Takes the frames that arrived by `now` and the samples that are due by
-    /// then, but none of a time after the boot timeout, for the console output
-    /// that `matcher` read; what happened is recorded in `events`.
+    /// Takes the frames that arrived by `now`, but none that came after the boot
+    /// timeout, and the samples that are due by `now`, for the console output that
+    /// `matcher` read; what happened is recorded in `events`.
     fn tend(
         &mut self,
         bench: &mut Bench,
@@ -183,15 +185,13 @@ impl Beside<'_> {
         if !self.measuring.is_empty() {
             self.measuring
                 .bound(&matcher.progress(events, &|_, _| None));
-            self.measuring.sample(bench, by);
+            self.measuring.sample(bench, now);
         }
     }
 
     /// When the run comes back to them after `now`, if there is anything.
     fn wake(&self, now: Nanos) -> Option<Nanos> {
-        let open = self.screen.as_ref().is_some_and(|screen| screen.is_open);
-        let frames = open && !self.failed;
-        let frames = frames.then(|| now.saturating_add(SLICE));
+        let frames = self.screen.as_ref().map(|_| now.saturating_add(SLICE));
         let sample = self.measuring.due();
         let sample = sample.map(|due| due.max(now.saturating_add(RETRY)));
         frames.into_iter().chain(sample).min()
@@ -354,9 +354,11 @@ impl<'a> Boot<'a> {
         )
     }
 
-    /// Waits until `until` before the power on, while it takes the frames that
-    /// come; whether the capture device still works.
+    /// Waits until `until`, which can have passed, before the power on, while it
+    /// takes the frames that come; whether the capture device still works.
     pub fn wait(&mut self, bench: &mut Bench, until: Nanos) -> bool {
+        // An event that follows is not earlier than the ones that are there.
+        let until = until.max(bench.clock.now());
         self.with_waits(bench, |bench, events, wait| wait(bench, events, until));
         !self.beside.failed
     }
@@ -417,7 +419,10 @@ impl<'a> Boot<'a> {
                     return ended.map_or(Ok(()), |reason| Err(Some(reason)));
                 }
                 ControlFlow::Break(false) => return Err(failed),
-                ControlFlow::Continue(now) => self.listen(bench, now, &mut ended),
+                ControlFlow::Continue(now) if now < link.limit => {
+                    self.listen(bench, now, &mut ended);
+                }
+                ControlFlow::Continue(_) => {}
             }
             if bench.interrupt.caught() {
                 return Err(None);
@@ -430,18 +435,22 @@ impl<'a> Boot<'a> {
     /// into `ended`, for the run to follow once the injector answered or its time
     /// is up; the console is then left alone.
     fn listen(&mut self, bench: &mut Bench, now: Nanos, ended: &mut Option<EndReason>) {
-        if ended.is_none() {
-            *ended = match self.capture.catch_up(&mut *bench.console, now) {
-                Ok(Got::End(reason)) => Some(reason),
-                Ok(_) => None,
-                Err(error) => {
-                    self.capture.failed(&error);
-                    Some(EndReason::DeviceError)
-                }
-            };
-        }
-        let tended = self.tend(bench, now);
-        *ended = ended.or(tended);
+        let got = match ended {
+            None => self.capture.catch_up(&mut *bench.console, now),
+            Some(_) => Ok(Got::Deadline),
+        };
+        // What came by the time of a failure stands before it.
+        let at = got.as_ref().map_or_else(|_| bench.clock.now(), |_| now);
+        let tended = self.tend(bench, at);
+        *ended = match got {
+            Ok(Got::End(reason)) => Some(reason),
+            Ok(_) => ended.or(tended),
+            Err(error) => {
+                let received = self.capture.received();
+                record::failed(&mut self.capture.events, at, received, &error);
+                Some(EndReason::DeviceError)
+            }
+        };
     }
 
     /// Takes the frames and the samples of `now`; the reason to end the cold
@@ -740,13 +749,17 @@ impl<'a> Boot<'a> {
         let limit = boot.min(sent_at.saturating_add(within));
         let mut ended = None;
         let answer = loop {
-            let until = limit.min(bench.clock.now().saturating_add(SLICE));
+            let asked = bench.clock.now();
+            let until = limit.min(asked.saturating_add(SLICE));
             let answer = device(&mut bench.input, Role::Input)?.taken(until)?;
             let now = bench.clock.now();
-            if answer.word != Word::None || now >= limit || bench.interrupt.caught() {
+            // Once the limit has passed, it is asked a last time.
+            if answer.word != Word::None || asked >= limit || bench.interrupt.caught() {
                 break possible(answer, sent_at..=now);
             }
-            self.listen(bench, now, &mut ended);
+            if now < limit {
+                self.listen(bench, now, &mut ended);
+            }
         };
         let at = match answer.word {
             Word::Taken(at) => Some(at).filter(|at| *at <= limit),
@@ -772,6 +785,9 @@ impl<'a> Boot<'a> {
         if let Word::Unknown(doubt) = answer.word {
             return Err(DeviceError::new(Role::Input, doubt.detail()));
         }
+        if let Some(reason) = ended {
+            return Ok(Got::End(reason));
+        }
         if let (Keys::Hold { ms, .. }, KeyAction::Press) = (inject.keys, action) {
             if at.is_none() && self.entry.after_failed_step == AfterFailedStep::End {
                 return Ok(Got::End(match limit < boot {
@@ -781,7 +797,7 @@ impl<'a> Boot<'a> {
             }
             self.release_at = Some(sent_at.saturating_add(Nanos::from_millis(ms)));
         }
-        Ok(ended.map_or(Got::Bytes, Got::End))
+        Ok(Got::Bytes)
     }
 
     /// Closes the console and the capture device, if they are open.

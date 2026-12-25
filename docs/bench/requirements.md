@@ -142,9 +142,9 @@ which sends no step and ends the cold boot at its boot timeout; and runs whose
 board takes a key, or whose injector says that it connected, only after the
 boot timeout but within the timeout of its own, which end at the boot timeout
 and do not pass; one whose board shows what a step waits for less than a
-millisecond after the boot timeout, while a meter keeps the run busy, which
-fails; and one whose power on is confirmed only at the boot timeout, which
-connects no keyboard.
+millisecond after the boot timeout, while a meter keeps the run busy, for more
+than ten frame periods too, which fails and is no fault; and one whose power on
+is confirmed only at the boot timeout, which connects no keyboard.
 
 ### VERD-R07
 
@@ -248,7 +248,8 @@ give different values.
 **Evidence.** Unit tests on console lines and events built in code: an end
 at either limit, another server, a read outside the prefix, a read of a
 file outside the payload and one in another letter case, and two values of
-the board revision.
+the board revision; and a run on simulated devices whose console reaches its
+limit while the run waits for the board to take a key, which it does not.
 
 ### VERD-R12
 
@@ -294,40 +295,42 @@ millisecond early; a key that was sent before the step before it was done,
 before its wait was over, before its line or in the middle of it; and a record
 without its last line, without a request, and with a key pressed after the only
 request; and runs on simulated devices whose board takes every key, which pass,
-and takes none, which fail, whose injector cannot tell whether the board took
-one or says what cannot be so, which is `BENCH FAULT`, and whose board does not
-answer the request for its record, which ends the cold boot and fails.
+and takes none, which fail, whose injector said in time that the board took one
+though the run asked for it later, which pass, whose injector cannot tell
+whether the board took one or says what cannot be so, which is `BENCH FAULT`,
+and whose board does not answer the request for its record, which ends the cold
+boot and fails.
 
 ### VERD-R14
 
 **The display shows what a key did, and shows it after the key and in time.**
 `step.region` does not pass for a step that did not start or did before it
 could, that has a key and no frame before it, or whose region matched before
-its key was sent, did not match within `timeout_ms` and before the end of the
-cold boot, matched just after the signal was lost, or matched in a picture
-that left the board before the key was taken. Frames that the capture device
-lost just before the match are no failure of the board: they change nothing
-when the frame before them left the board after the key was taken, and are a
-fault of the bench when that is not known. `step.latency` does not pass when
-the longest time that the record allows from the taking of the key to the
-picture is above the limit of the step, a fault of the bench when missing
-frames alone can be why, and `display.look_limit` fails when the cold boot
-reached the limit of its looks.
+its key was sent, did not match within `timeout_ms`, by the boot timeout and
+before the end of the cold boot, matched just after the signal was lost, or
+matched in a picture that left the board before the key was taken. Frames that
+the capture device lost just before the match are no failure of the board: they
+change nothing when the frame before them left the board after the key was
+taken, and are a fault of the bench when that is not known. `step.latency` does
+not pass when the longest time that the record allows from the taking of the
+key to the picture is above the limit of the step, a fault of the bench when
+missing frames alone can be why, and `display.look_limit` fails when the cold
+boot reached the limit of its looks.
 
-**Evidence.** Receipts of version 2 built in code: a region that matched in
-the baseline, never, too late, after a lost signal, a loss at the time of
-either frame among them, and before the key was taken, with and without the
-latency of the bench; a step that did not start and one that started too
-early; frames that a step does not look at, before its start, after its time
-and after the end, alone or at the end of a stretch, and ones that arrived
-before it began to look and were read later; missing frames on either side of
-the instant from which the frame before them is known to be later than the
-key, and after a key that was not taken or taken too late; a latency at its
+**Evidence.** Receipts of version 2 built in code: a region that matched in the
+baseline, never, too late, after a lost signal, a loss at the time of either
+frame among them, and before the key was taken, with and without the latency of
+the bench; a step that did not start and one that started too early; frames
+that a step does not look at, before its start, after its time and after the
+end or the boot timeout, alone or at the end of a stretch, and ones that
+arrived before it began to look and were read later; missing frames on either
+side of the instant from which the frame before them is known to be later than
+the key, and after a key that was not taken or taken too late; a latency at its
 limit and a millisecond above it, with and without missing frames; a cold boot
 that ended at its limit of looks; and steps whose regions fit in that limit
 and, with one step more, do not. Runs on simulated devices whose display shows
-what the key does, never shows it, showed it before the key, or fills the
-limit of looks.
+what the key does, never shows it, showed it before the key, or fills the limit
+of looks.
 
 ## Payload digests and the tool's revision
 
@@ -491,10 +494,11 @@ names none, or whose file of samples has no digest.
 
 **Evidence.** Runs on simulated devices whose picture is missing, has another
 content or another size, or whose `--after` names no receipt, one of a run that
-is no part of a series or one of another run plan, each an input error without
-a power command; a test in which reading refuses a receipt changed in each of
-the ways above; and a run in two parts on simulated devices with a picture and
-samples, whose digests are those of the files.
+is no part of a series, one of the last part of a series or one of another run
+plan, each an input error without a power command; a test in which reading
+refuses a receipt changed in each of the ways above; and a run in two parts on
+simulated devices with a picture and samples, whose digests are those of the
+files.
 
 ## Power off and reporting
 
@@ -609,10 +613,11 @@ standard error whether readings confirmed it, also when the driver of the
 meter that takes these readings panics again. A panic before then, while
 the payloads are checked and staged or the bench is opened, sends no power
 command and leaves the supply as it was. Any panic removes the output
-directory, leaves no receipt and exits with status 101. A panic in the driver
-of an injector that is told to disconnect its keyboard before a power off is a
-failure of that device instead: the power off is sent all the same, and the
-receipt is written.
+directory, leaves no receipt and exits with status 101, but one of that driver
+after an interrupt, which exits with 130 as the interrupt does. A panic in the
+driver of an injector that is told to disconnect its keyboard before a power
+off is a failure of that device instead: the power off is sent all the same,
+and the receipt is written.
 
 **Evidence.** A run on simulated devices that panics after the first power on:
 the power off sent again, a supply at 0 V, the message on standard error, and
@@ -620,7 +625,9 @@ no output directory; a run and the power-off command on simulated devices whose
 injector's driver panics when it is told to disconnect, which send the power
 off and exit with 3; a run whose power confirmation panics at every reading
 from the power on, which sends the power off and says that readings did not
-confirm it; and a unit test of the exact bytes of a message on standard error.
+confirm it, and one whose power confirmation panics only after an interrupt,
+which says so too and exits with 130; and a unit test of the exact bytes of a
+message on standard error.
 
 ### POWER-R06
 

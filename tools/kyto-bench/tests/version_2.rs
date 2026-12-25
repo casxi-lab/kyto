@@ -16,13 +16,14 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use kyto_bench::cli;
 use kyto_bench::device::{
-    Answer, Captured, Clock, DeviceError, Doubt, Frame, Measurement, MeterConfirm, Nanos,
-    PixelFormat, PowerConfirm, PowerState, Quantity, Sample, SignalSeen, SupplyMeter, Word,
+    Answer, Captured, Clock, Console, DeviceError, Doubt, Frame, Key, KeyInjector, LinkSaid,
+    Measurement, MeterConfirm, Nanos, PixelFormat, PowerConfirm, PowerState, Quantity, Received,
+    Report, Sample, SignalSeen, SupplyMeter, Word,
 };
 use kyto_bench::env::{self, Bench, Env, Interrupt};
 use kyto_bench::sim::{
     Knobs, ON_CURRENT_MICRO, ON_MICRO, Picture, Responder, Script, ScriptProvider, SimCapture,
-    SimSupplyMeter, SimWorld,
+    SimConsole, SimInjector, SimSupplyMeter, SimWorld,
 };
 use kyto_bench_core::board::{Board, Level, RASPBERRY_PI_5};
 use kyto_bench_core::digest::Sha256;
@@ -1051,6 +1052,18 @@ fn a_picture_of_the_capture_device_itself_is_no_frame_of_the_board() {
             "{dir}"
         );
     }
+    // One that gives none at all fails at that time.
+    let (cold_boot, ..) = boot("cannot-tell-5", &pressing(), &short, |knobs| {
+        cannot_tell(knobs);
+        knobs.capture.stalled = Nanos(0)..ms(3_600_000);
+    });
+    let at = |is: fn(&Event) -> bool| {
+        let event = cold_boot.events.iter().find(|event| is(event));
+        event.unwrap().at_ns
+    };
+    let ready = at(|event| matches!(event.event, EventKind::CaptureReady {}));
+    let failed = at(|event| matches!(event.event, EventKind::DeviceError { .. }));
+    assert_eq!(failed - ready, 300 * MS);
 }
 
 #[test]
@@ -1217,6 +1230,10 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
     );
     assert!(!names(&cold_boot.events).contains(&"Attach".into()));
     assert_eq!(broken(&cold_boot), []);
+    let mut checks = cold_boot.checks.iter();
+    let link = checks.find(|check| check.rule == "input.link").unwrap();
+    let untold = "no event says that the injector was told to";
+    assert_eq!(link.detail.as_deref(), Some(untold));
     // It does not stop once the board has all of it.
     let stuck = |knobs: &mut Knobs| knobs.loader.stop_fails = true;
     let (cold_boot, _, status) = boot("stuck-loader", &pressing(), &instance(), stuck);
@@ -1254,26 +1271,39 @@ fn a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over() {
 
 #[test]
 fn an_injector_that_does_not_answer_is_a_fault_and_the_supply_goes_off_all_the_same() {
-    // Before the first power command: no cold boot follows.
-    let env = TestEnv::new(|knobs| knobs.injector.silent = true);
-    let files = Files::new("silent", &pressing(), &instance());
-    let ran = files.run("out", &[], &env);
-    let receipt = ran.receipt();
-    assert_eq!(ran.status, cli::BENCH_FAULT);
-    assert!(receipt.entries[0].cold_boots.is_empty());
-    let names = names(&receipt.start.events);
-    assert_eq!(names[..2], ["Detach", "Power"]);
-    let checks = &receipt.entries[0].checks;
-    let failed: Vec<_> = checks
-        .iter()
-        .filter(|check| check.result != Outcome::Pass)
-        .collect();
-    assert_eq!((failed.len(), &failed[0].rule[..]), (1, "input.link"));
-    let commands = env.world.power_commands();
-    assert!(
-        matches!(commands[..], [(_, PowerState::Off)]),
-        "it is confirmed off once"
-    );
+    // Before the first power command: no cold boot follows. Nor does one when
+    // it says so too late, though the run hears it at once.
+    type Set = fn(&mut Knobs);
+    let silent: Set = |knobs| knobs.injector.silent = true;
+    let late: Set = |knobs| {
+        knobs.injector.says_after = ms(505);
+        knobs.injector.overruns = ms(10);
+    };
+    for (dir, set) in [("said-late", late), ("silent", silent)] {
+        let env = TestEnv::new(set);
+        let ran = Files::new(dir, &pressing(), &instance()).run("out", &[], &env);
+        let receipt = ran.receipt();
+        assert_eq!(ran.status, cli::BENCH_FAULT, "{dir}");
+        assert!(receipt.entries[0].cold_boots.is_empty(), "{dir}");
+        assert_eq!(names(&receipt.start.events)[..2], ["Detach", "Power"]);
+        let unsaid = EventKind::Detach {
+            confirmed: false,
+            starts: None,
+            injector_ns: None,
+        };
+        assert_eq!(receipt.start.events[0].event, unsaid, "{dir}");
+        let checks = receipt.entries[0].checks.iter();
+        let failed: Vec<_> = checks
+            .filter(|check| check.result != Outcome::Pass)
+            .collect();
+        assert_eq!((failed.len(), &failed[0].rule[..]), (1, "input.link"));
+        let commands = env.world.power_commands();
+        assert!(
+            matches!(commands[..], [(_, PowerState::Off)]),
+            "{dir}: it is confirmed off once"
+        );
+    }
+    let files = Files::new("silent-off", &pressing(), &instance());
     // The command `power-off` says so too, and switches the supply off.
     let env = TestEnv::new(|knobs| knobs.injector.silent = true);
     let path = files.dir.join("instance.toml");
@@ -1452,6 +1482,189 @@ fn a_device_that_fails_while_the_injector_is_waited_for_is_the_one_fault() {
     }
 }
 
+/// The simulated console, whose port takes a moment to tell that it closed.
+struct Slowly(SimWorld, SimConsole);
+
+impl Console for Slowly {
+    fn open(&mut self, deadline: Nanos) -> Result<Nanos, DeviceError> {
+        self.1.open(deadline)
+    }
+
+    fn receive(&mut self, deadline: Nanos) -> Result<Received, DeviceError> {
+        let received = self.1.receive(deadline);
+        if let Ok(Received::Closed { at }) = received {
+            self.0.wait_until(at.saturating_add(Nanos(50_000)));
+        }
+        received
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<Nanos, DeviceError> {
+        self.1.send(bytes)
+    }
+
+    fn close(&mut self) -> Result<(), DeviceError> {
+        self.1.close()
+    }
+}
+
+#[test]
+fn the_events_of_two_devices_that_fail_at_once_stand_in_order() {
+    // Both are unplugged while the injector connects.
+    let says: fn(&mut Knobs) = |knobs| knobs.injector.says_after = ms(400);
+    let (whole, ..) = boot("both-at", &pressing(), &instance(), says);
+    let attach = names(&whole.events)
+        .iter()
+        .position(|name| name == "Attach");
+    let gone = Nanos(whole.events[attach.unwrap()].at_ns + 100 * MS);
+    let env = TestEnv::new(|knobs| {
+        says(knobs);
+        knobs.console.closes_at = Some(gone);
+        knobs.capture.fails_from = Some(gone);
+    });
+    let world = env.world.clone();
+    env.change.replace(Some(Box::new(move |bench| {
+        let console = SimConsole::new(&world, script());
+        bench.console = Box::new(Slowly(world, console));
+    })));
+    let ran = Files::new("both-gone", &pressing(), &instance()).run("out", &[], &env);
+    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+    assert_eq!(ran.status, cli::BENCH_FAULT);
+    for role in [Role::Capture, Role::Console] {
+        let mut broken = broken(&cold_boot).into_iter();
+        assert!(broken.any(|error| error.0 == role), "{role:?}");
+    }
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.iter().all(|check| check.0 != "power.order"),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_hold_that_is_not_taken_does_not_hide_why_the_cold_boot_ended() {
+    // The board takes no key and writes without end while the run waits for it
+    // to take one.
+    let untaken: fn(&mut Knobs) = |knobs| knobs.injector.never_taken = true;
+    let plan = edited(
+        &alone(HOLD),
+        "cold_boots = 1\n",
+        "cold_boots = 1\nmax_capture_bytes = 1000\n",
+    );
+    let mut quiet = script();
+    let much: ScriptProvider = Box::new(move |power_on, files| {
+        let mut script = quiet(power_on, files);
+        let noise = (310..390).map(|at| chunk(at, "syn noise of a board that stopped"));
+        script.chunks.splice(2..2, noise);
+        script
+    });
+    let env = TestEnv::new(untaken);
+    env.script.replace(Some(much));
+    let ran = Files::new("hold-full", &plan, &instance()).run("out", &[], &env);
+    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+    assert_eq!(
+        (ran.status, end(&cold_boot)),
+        (cli::FAIL, Some(EndReason::ByteLimit))
+    );
+    assert_eq!(cold_boot.serial.bytes_base64.0.len(), 1000);
+    for expected in [
+        ("console.byte_limit", "console", Outcome::Fail),
+        ("step.taken", "0", Outcome::Fail),
+    ] {
+        let failed = failures(&cold_boot);
+        assert!(failed.contains(&expected), "{failed:?}");
+    }
+    // The capture device is unplugged meanwhile.
+    let plan = plan_of(&(HOLD.to_string() + &shows(NEW, 500)));
+    let (whole, ..) = boot("hold-at", &plan, &instance(), untaken);
+    assert_eq!(end(&whole), Some(EndReason::StepTimeout));
+    let sent = names(&whole.events)
+        .iter()
+        .position(|name| name == "Inject");
+    let gone = Nanos(whole.events[sent.unwrap()].at_ns + 50 * MS);
+    let (cold_boot, _, status) = boot("hold-gone", &plan, &instance(), |knobs| {
+        untaken(knobs);
+        knobs.capture.fails_from = Some(gone);
+    });
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::BENCH_FAULT, Some(EndReason::DeviceError))
+    );
+}
+
+/// The simulated injector, on a host that does something else for this long
+/// each time that the injector had nothing to say.
+struct Preempted(SimWorld, SimInjector, Nanos);
+
+impl Preempted {
+    fn after<T>(&self, said: T, nothing: bool) -> T {
+        if nothing {
+            self.0.wait_until(self.0.now().saturating_add(self.2));
+        }
+        said
+    }
+}
+
+impl KeyInjector for Preempted {
+    fn sends(&self, key: Key) -> bool {
+        self.1.sends(key)
+    }
+
+    fn link(&mut self, connect: bool) -> Result<Nanos, DeviceError> {
+        self.1.link(connect)
+    }
+
+    fn linked(&mut self, deadline: Nanos) -> Result<Option<LinkSaid>, DeviceError> {
+        let said = self.1.linked(deadline)?;
+        Ok(self.after(said, said.is_none()))
+    }
+
+    fn send(&mut self, report: Report) -> Result<Nanos, DeviceError> {
+        self.1.send(report)
+    }
+
+    fn taken(&mut self, deadline: Nanos) -> Result<Answer, DeviceError> {
+        let answer = self.1.taken(deadline)?;
+        let nothing = answer.word == Word::None;
+        Ok(self.after(answer, nothing))
+    }
+}
+
+#[test]
+fn what_an_injector_said_in_time_counts_though_the_run_asks_for_it_later() {
+    let run = |dir: &str, plan: &str, set: fn(&mut Knobs)| {
+        let env = TestEnv::new(set);
+        let world = env.world.clone();
+        env.change.replace(Some(Box::new(move |bench| {
+            let injector = SimInjector::new(&world);
+            bench.input = Some(Box::new(Preempted(world, injector, ms(50))));
+        })));
+        let ran = Files::new(dir, plan, &instance()).run("out", &[], &env);
+        let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+        (cold_boot, ran.status)
+    };
+    // The run asks every 54 ms: it has 500 ms for the word that the keyboard is
+    // connected and 100 ms for the one that the board took the key.
+    let (cold_boot, status) = run("asks-late", &pressing(), |knobs| {
+        knobs.injector.says_after = ms(499);
+        knobs.injector.taken_after = ms(99);
+    });
+    assert_eq!((failures(&cold_boot), status), (Vec::new(), cli::PASS));
+    // What the console gave from the boot timeout on is not taken all the same.
+    let step = PRESS.replace("taken_within_ms = 100", "taken_within_ms = 3000");
+    let never: fn(&mut Knobs) = |knobs| knobs.injector.never_taken = true;
+    let (cold_boot, status) = run("asks-at-last", &alone(&step), never);
+    assert_eq!(
+        (status, end(&cold_boot)),
+        (cli::FAIL, Some(EndReason::BootTimeout))
+    );
+    assert!(lasted(&cold_boot) > 1_500 * MS);
+    let said = String::from_utf8_lossy(&cold_boot.serial.bytes_base64.0);
+    assert!(
+        said.contains("ready") && !said.contains("key seq"),
+        "{said}"
+    );
+}
+
 #[test]
 fn an_interrupt_ends_the_waits_for_the_board() {
     // While no board asks for the payload, and while the board has not taken
@@ -1544,19 +1757,28 @@ fn a_capture_device_that_fails_before_the_power_on_keeps_the_supply_off() {
     let order =
         "[\"wait_off_interval\", \"publish\", \"set_signals\", \"open_console\", \"power_on\"]";
     let board: &'static str = edited(BOARD, order, first).leak();
+    let console = "[console]\nready_timeout_ms = ";
+    let instance = edited(
+        &two_signals(),
+        &format!("{console}2000"),
+        &format!("{console}3000"),
+    );
     let run = |dir: &str, set: &dyn Fn(&mut Knobs)| {
         let mut env = TestEnv::new(|knobs| set(knobs));
         env.boards[1] = board;
-        let ran = Files::new(dir, &pressing(), &two_signals()).run("out", &[], &env);
+        let ran = Files::new(dir, &pressing(), &instance).run("out", &[], &env);
         let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
         (cold_boot, ran.status, set_on(&env.world))
     };
     let (whole, status, set) = run("opens-first", &|_| {});
     assert_eq!((status, set.len()), (cli::PASS, 3));
-    let at = |name: &str| {
-        let place = names(&whole.events).iter().position(|seen| seen == name);
-        whole.events[place.unwrap()].at_ns
+    let first = |cold_boot: &ColdBootRecord, name: &str| {
+        let place = names(&cold_boot.events)
+            .iter()
+            .position(|seen| seen == name);
+        cold_boot.events[place.unwrap()].at_ns
     };
+    let at = |name: &str| first(&whole, name);
     // While the supply stays off, and while the first signal is set: then the
     // second one is set all the same.
     let takes = 100 * MS;
@@ -1574,13 +1796,32 @@ fn a_capture_device_that_fails_before_the_power_on_keeps_the_supply_off() {
         assert_eq!(set, expected[..count], "{dir}");
         let broken = broken(&cold_boot);
         assert!(broken.iter().all(|error| error.0 == Role::Capture), "{dir}");
-        let first = cold_boot
-            .events
-            .iter()
-            .find(|event| matches!(event.event, EventKind::DeviceError { .. }));
-        let late = first.unwrap().at_ns - gone;
+        let late = first(&cold_boot, "DeviceError") - gone;
         assert!(late <= takes / 2, "{dir}: {late}");
     }
+    // The console is ready only once the off interval has passed, and only then
+    // does the device give a change of its signal from before.
+    let late = |knobs: &mut Knobs| knobs.console.ready_after = ms(2_500);
+    let ready = Nanos(first(&run("opens-late", &late).0, "ConsoleReady"));
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    let before: fn(Nanos) -> Captured = |at| match ASKED.fetch_add(1, Ordering::SeqCst) {
+        0 => Captured::Deadline { at },
+        _ => Captured::Signal {
+            at: Nanos(at.0 - 1_000 * MS),
+            state: SignalSeen::Lost,
+        },
+    };
+    let (cold_boot, ..) = run("fails-late", &|knobs| {
+        late(knobs);
+        knobs.capture.gives = Some((ready, before));
+    });
+    assert!(!powered(&cold_boot));
+    assert_eq!(broken(&cold_boot).len(), 1);
+    let failed = failures(&cold_boot);
+    assert!(
+        failed.iter().all(|check| check.0 != "power.order"),
+        "{failed:?}"
+    );
 }
 
 #[test]
@@ -1609,13 +1850,16 @@ fn a_capture_device_that_gives_later_frames_is_not_silent() {
     );
 }
 
-/// The simulated meter of the supply, whose samples take this long.
-struct Slow(SimWorld, SimSupplyMeter, Nanos);
+/// The simulated meter of the supply, whose samples take this long from a time
+/// on.
+struct Slow(SimWorld, SimSupplyMeter, Nanos, Nanos);
 
 impl SupplyMeter for Slow {
     fn sample(&mut self) -> Result<Option<Sample>, String> {
         let sample = SupplyMeter::sample(&mut self.1);
-        self.0.wait_until(self.0.now().saturating_add(self.2));
+        if self.0.now() >= self.3 {
+            self.0.wait_until(self.0.now().saturating_add(self.2));
+        }
         sample
     }
 }
@@ -1642,21 +1886,28 @@ fn a_picture_that_comes_after_the_boot_timeout_is_too_late() {
     );
     let period = format!("\"running\", period_ms = {}", timeout - 10);
     let plan = edited(&plan, "\"running\", period_ms = 100", &period);
-    let env = TestEnv::new(|_| {});
-    let world = env.world.clone();
-    env.change.replace(Some(Box::new(move |bench| {
-        let meter = SimSupplyMeter::new(&world);
-        let slow = Slow(world, meter, ms(30));
-        bench.meters.insert("running".into(), Box::new(slow));
-    })));
-    let ran = Files::new("too-late", &plan, &instance()).run("out", &[], &env);
-    let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
-    assert_eq!(
-        (ran.status, end(&cold_boot)),
-        (cli::FAIL, Some(EndReason::BootTimeout))
-    );
-    assert_eq!(failures(&cold_boot), [("step.region", "1", Outcome::Fail)]);
-    assert!(env.world.now().0 > shown);
+    // When the sample takes more than ten frame periods, the capture device,
+    // which gave every frame, did not stall.
+    for (dir, takes) in [("too-late", 30), ("much-too-late", 240)] {
+        let env = TestEnv::new(|_| {});
+        let world = env.world.clone();
+        env.change.replace(Some(Box::new(move |bench| {
+            let meter = SimSupplyMeter::new(&world);
+            let slow = Slow(world, meter, ms(takes), Nanos(shown - 50 * MS));
+            bench.meters.insert("running".into(), Box::new(slow));
+        })));
+        let ran = Files::new(dir, &plan, &instance()).run("out", &[], &env);
+        let cold_boot = ran.receipt().entries[0].cold_boots[0].clone();
+        assert_eq!(
+            (ran.status, end(&cold_boot)),
+            (cli::FAIL, Some(EndReason::BootTimeout)),
+            "{dir}"
+        );
+        let failed = [("step.region", "1", Outcome::Fail)];
+        assert_eq!(failures(&cold_boot), failed, "{dir}");
+        // The run looked at the display again only after that frame.
+        assert!(on + lasted(&cold_boot) > shown, "{dir}");
+    }
 }
 
 /// The simulated meter that confirms the supply, whose driver panics from this
@@ -1695,6 +1946,35 @@ fn a_run_says_that_the_power_off_is_not_confirmed_when_the_driver_of_the_meter_p
     assert_eq!(commands, [PowerState::Off, PowerState::On, PowerState::Off]);
     let said = "the run stopped; readings did not confirm the power off";
     assert_eq!(env.said.borrow()[..], [said]);
+
+    // It panics only when the supply is switched off once more after an
+    // interrupt: the run ends as one that was interrupted does.
+    static FLAG: AtomicI32 = AtomicI32::new(0);
+    let interrupted = |dir: &str, panics_from: Nanos| {
+        FLAG.store(0, Ordering::SeqCst);
+        let env = TestEnv::new(|knobs| {
+            let interrupts: fn(Nanos) -> Captured = |at| {
+                FLAG.store(2, Ordering::SeqCst);
+                Captured::Deadline { at }
+            };
+            knobs.capture.gives = Some((on, interrupts));
+        });
+        let world = env.world.clone();
+        env.change.replace(Some(Box::new(move |bench| {
+            bench.interrupt = Interrupt::of(&FLAG);
+            let meter = SimSupplyMeter::of(&world, bench.confirm.quantity());
+            bench.confirm = Box::new(Panics(world, MeterConfirm(meter), panics_from));
+        })));
+        let ran = Files::new(dir, &pressing(), &instance()).run("out", &[], &env);
+        assert_eq!(ran.status, cli::INTERRUPTED, "{dir}");
+        let commands = env.world.power_commands();
+        assert_eq!(commands.len(), 4, "{dir}");
+        (commands[3].0, env.said.take())
+    };
+    let (again, _) = interrupted("interrupted-reads", ms(3_600_000));
+    let (_, said) = interrupted("interrupted-panics", Nanos(again.0 + 1));
+    let expected = "the run was interrupted; readings did not confirm the power off";
+    assert_eq!(said, [expected]);
 }
 
 #[test]
@@ -1784,6 +2064,11 @@ fn a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault() {
             state: SignalSeen::Lost,
         },
     };
+    // What it gives is of a time before it was ready.
+    let old: fn(Nanos) -> Captured = |_| Captured::Signal {
+        at: Nanos(0),
+        state: SignalSeen::Lost,
+    };
     // It gives a frame twice, and one that is a byte short.
     let twice: fn(Nanos) -> Captured = |at| {
         Captured::Frame(Frame {
@@ -1803,6 +2088,7 @@ fn a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault() {
         ("twice", twice, "a frame out of its order"),
         ("short", short, "a frame of another size"),
         ("again", again, "out of order"),
+        ("old", old, "out of order"),
         ("after-deadline", late, "out of order"),
         ("forever", forever, "at once than a device holds"),
     ] {

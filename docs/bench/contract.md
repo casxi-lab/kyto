@@ -429,6 +429,7 @@ it.
 | [VERD-R06](requirements.md#verd-r06) | `a_chunk_held_from_before_a_passed_deadline_is_read` | `tools/kyto-bench/tests/run.rs` | positive |
 | [VERD-R06](requirements.md#verd-r06) | `a_step_armed_after_the_boot_deadline_is_not_sent` | `tools/kyto-bench/tests/run.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `no_wait_for_the_injector_goes_past_the_boot_timeout` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R06](requirements.md#verd-r06) | `a_payload_over_usb_ends_the_cold_boot_when_it_is_not_handed_over` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R06](requirements.md#verd-r06) | `a_picture_that_comes_after_the_boot_timeout_is_too_late` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `firmware_versions_and_segments_are_those_of_the_entry` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R07](requirements.md#verd-r07) | `a_firmware_version_other_than_expected_fails` | `tools/kyto-bench-core/src/verdict.rs` | negative |
@@ -459,6 +460,7 @@ it.
 | [VERD-R10](requirements.md#verd-r10) | `fuzz_transcripts` | `tools/kyto-bench/tests/fuzz.rs` | positive |
 | [VERD-R10](requirements.md#verd-r10) | `fuzz_receipts` | `tools/kyto-bench/tests/fuzz.rs` | positive |
 | [VERD-R11](requirements.md#verd-r11) | `a_capture_that_reached_its_limit_fails` | `tools/kyto-bench-core/src/verdict.rs` | negative |
+| [VERD-R11](requirements.md#verd-r11) | `a_hold_that_is_not_taken_does_not_hide_why_the_cold_boot_ended` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R11](requirements.md#verd-r11) | `tftp_transfers_are_of_the_bench_and_the_payload` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R11](requirements.md#verd-r11) | `identity_lines_that_disagree_fail` | `tools/kyto-bench-core/src/verdict.rs` | negative |
 | [VERD-R12](requirements.md#verd-r12) | `the_worked_example_rederives_to_pass` | `tools/kyto-bench-core/src/rejudge.rs` | positive |
@@ -473,6 +475,7 @@ it.
 | [VERD-R13](requirements.md#verd-r13) | `the_record_of_the_system_under_test_is_whole_and_covers_every_key` | `tools/kyto-bench-core/tests/receipt_2.rs` | negative |
 | [VERD-R13](requirements.md#verd-r13) | `a_run_with_every_new_key_filled_passes_and_writes_its_samples` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_board_does_not_take_fails_its_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [VERD-R13](requirements.md#verd-r13) | `what_an_injector_said_in_time_counts_though_the_run_asks_for_it_later` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [VERD-R13](requirements.md#verd-r13) | `a_key_that_the_injector_cannot_tell_of_is_a_fault_of_the_bench` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R13](requirements.md#verd-r13) | `a_record_that_does_not_come_ends_a_cold_boot_that_goes_on_after_a_step` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [VERD-R14](requirements.md#verd-r14) | `a_receipt_with_every_new_key_is_read_and_judged_again` | `tools/kyto-bench-core/tests/receipt_2.rs` | positive |
@@ -561,6 +564,7 @@ it.
 | [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_goes_back_in_time_or_never_ends_is_a_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_picture_of_the_capture_device_itself_is_no_frame_of_the_board` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_device_that_fails_while_the_injector_is_waited_for_is_the_one_fault` | `tools/kyto-bench/tests/version_2.rs` | negative |
+| [POWER-R03](requirements.md#power-r03) | `the_events_of_two_devices_that_fail_at_once_stand_in_order` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_fails_before_the_power_on_keeps_the_supply_off` | `tools/kyto-bench/tests/version_2.rs` | negative |
 | [POWER-R03](requirements.md#power-r03) | `a_capture_device_that_gives_later_frames_is_not_silent` | `tools/kyto-bench/tests/version_2.rs` | positive |
 | [POWER-R04](requirements.md#power-r04) | `a_fault_that_leaves_the_supply_unconfirmed_switches_it_off_again` | `tools/kyto-bench/tests/run.rs` | negative |

@@ -31,8 +31,7 @@ pub struct InjectorKnobs {
     /// How long the board takes to take a report that is sent while this is
     /// set.
     pub taken_after: Nanos,
-    /// How long the injector still waits for the word of a report after the
-    /// time given.
+    /// How long the injector still waits for a word after the time given.
     pub overruns: Nanos,
     /// The board never takes a report that is sent while this is set, as when
     /// it stopped polling.
@@ -70,7 +69,7 @@ pub(super) struct InjectorState {
     attached: Option<Nanos>,
     /// When it was told to connect or disconnect the keyboard last, and what
     /// it says of it.
-    linked: Option<(Nanos, LinkSaid)>,
+    linked: Option<LinkSaid>,
     /// The keys of the last report.
     held: BTreeSet<Key>,
     /// The last report and the time the board takes it, if it does.
@@ -150,6 +149,7 @@ impl KeyInjector for SimInjector {
             return Err(error);
         }
         let said = LinkSaid {
+            at: sent_at,
             starts: 1 + u64::from(restarted(world).is_some()),
             injector_ns: injector_ns(world, sent_at),
         };
@@ -157,24 +157,27 @@ impl KeyInjector for SimInjector {
         (state.taken, state.last) = (state.taken_by(sent_at), None);
         state.held.clear();
         state.attached = connect.then_some(sent_at);
-        state.linked = Some((sent_at, said));
+        state.linked = Some(said);
         Ok(sent_at)
     }
 
     fn linked(&mut self, deadline: Nanos) -> Result<Option<LinkSaid>, DeviceError> {
         let world = &mut *self.world.borrow_mut();
-        let limit = deadline.max(world.now);
         let knobs = &world.knobs.injector;
+        let limit = deadline.max(world.now).saturating_add(knobs.overruns);
         let said = world.injector.linked.filter(|_| !knobs.silent);
-        let said = said.map(|(sent_at, said)| (sent_at.saturating_add(knobs.says_after), said));
-        let said = said.filter(|(at, _)| *at <= limit);
-        let end = said.map_or(limit, |(at, _)| at).max(world.now);
+        let said = said.map(|said| LinkSaid {
+            at: said.at.saturating_add(knobs.says_after),
+            ..said
+        });
+        let said = said.filter(|said| said.at <= limit);
+        let end = said.map_or(limit, |said| said.at).max(world.now);
         if let Some((at, error)) = Self::failure(world, end) {
             world.now = at;
             return Err(error);
         }
         world.now = end;
-        Ok(said.map(|(_, said)| said))
+        Ok(said)
     }
 
     fn send(&mut self, report: Report) -> Result<Nanos, DeviceError> {
@@ -366,22 +369,23 @@ mod tests {
     fn an_injector_that_started_again_is_told_by_its_starts_and_its_clock() {
         let (world, mut injector) = bench();
         world.wait_until(ms(50));
-        let said = |starts, at: u64| {
+        let said = |at, starts, clock: u64| {
             Some(LinkSaid {
+                at: ms(at),
                 starts,
-                injector_ns: ms(at).0,
+                injector_ns: ms(clock).0,
             })
         };
-        assert_eq!(told(&mut injector, true, 60), (ms(50), said(1, 50)));
+        assert_eq!(told(&mut injector, true, 60), (ms(50), said(50, 1, 50)));
         world.knobs().injector.restarts_at = Some(ms(70));
         world.wait_until(ms(75));
         injector.send(Report::Press(key(0x04))).unwrap();
         assert_eq!(injector.taken(ms(80)), untaken(UsbState::Detached));
-        assert_eq!(told(&mut injector, false, 90), (ms(80), said(2, 10)));
+        assert_eq!(told(&mut injector, false, 90), (ms(80), said(80, 2, 10)));
         // One that takes its time is asked again.
         world.knobs().injector.says_after = ms(5);
         assert_eq!(told(&mut injector, false, 84), (ms(80), None));
-        assert_eq!(injector.linked(ms(90)), Ok(said(2, 10)));
+        assert_eq!(injector.linked(ms(90)), Ok(said(85, 2, 10)));
         assert_eq!(world.now(), ms(85));
         // One that does not say so did it all the same.
         world.knobs().injector.silent = true;

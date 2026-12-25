@@ -264,6 +264,8 @@ pub trait KeyInjector {
 /// What an injector says once it connected or disconnected its keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkSaid {
+    /// When that word reached the host.
+    pub at: Nanos,
     /// How often it has started since it was powered.
     pub starts: u64,
     /// Its own clock when it got the command, in nanoseconds.

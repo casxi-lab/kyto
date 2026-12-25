@@ -1458,6 +1458,19 @@ fn a_wait_that_ends_between_two_frames_is_no_fault_of_the_bench() {
         *at -= 510;
     }
     assert!(!stalled(&cut, limit, limit));
+    // A run that is busy with another device can end the cold boot long after
+    // the boot timeout, from which on it takes no frame. The last frame came 11
+    // ms before the timeout, or 215 ms.
+    let mut busy = passing();
+    busy.retain(|(at, _)| *at <= 2745 || *at >= 3310);
+    let timeout = "boot_timeout_ms = 670";
+    for (frames, stalls) in [(15, false), (3, true)] {
+        let mut busy = busy.clone();
+        busy.extend((0..frames).map(|n| (2751 + 17 * n, Act::Frame(OLD))));
+        busy.sort_by_key(|(at, _)| *at);
+        let found = stalled(&busy, "boot_timeout_ms = 60000", timeout);
+        assert_eq!(found, stalls, "{frames} frames");
+    }
     // A step without a key sees no frame before its start: nothing tells
     // before two frame periods, 33.3 ms, have passed.
     let mut blind = passing();
@@ -1942,6 +1955,13 @@ fn a_look_that_a_step_never_took_does_not_pass_it() {
     };
     assert_eq!(lasts(3245), []);
     assert!(lasts(3246).contains(&fails("step.region", 3)));
+    // The match of step 3, at 2768, is a millisecond after the boot timeout.
+    let matched = |timeout: u64| {
+        let to = format!("boot_timeout_ms = {timeout}");
+        let plan = plan_text().replace("boot_timeout_ms = 60000", &to);
+        !failures(&planned(&passing(), &plan)).contains(&fails("step.region", 3))
+    };
+    assert!(matched(438) && !matched(437));
 }
 
 #[test]

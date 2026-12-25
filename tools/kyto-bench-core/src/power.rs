@@ -73,6 +73,14 @@ pub fn command(event: &Event) -> Option<Command> {
     }
 }
 
+/// When the boot timeout of a cold boot of `entry` is over, once its `events`
+/// have the power on.
+pub fn boot_timeout(entry: &Entry, events: &[Event]) -> Option<u64> {
+    let mut events = events.iter();
+    let on = events.find(|event| command(event) == Some(Command::On))?;
+    Some(on.at_ns.saturating_add(nanos(entry.boot_timeout_ms)))
+}
+
 /// The time of the reading that confirms the power command `events[index]`:
 /// the first that [`Confirming::read`] takes as confirming among the readings
 /// up to the next power command; `None` when none does or the event is not a
@@ -208,8 +216,11 @@ struct Link {
 /// The failure of an `attach` or a `detach` that the injector did not
 /// confirm, or that is missing.
 fn unlinked(link: Option<Link>) -> Option<String> {
-    let confirmed = link.is_some_and(|link| link.confirmed);
-    (!confirmed).then(|| "the injector did not say in time that it did".into())
+    match link {
+        Some(link) if link.confirmed => None,
+        Some(_) => Some("the injector did not say in time that it did".into()),
+        None => Some("no event says that the injector was told to".into()),
+    }
 }
 
 /// The checks `input.link` of a cold boot whose events are `events`: on

@@ -37,6 +37,7 @@ use std::rc::Rc;
 
 use kyto_bench_core::board::Step;
 use kyto_bench_core::digest::Sha256;
+use kyto_bench_core::display::was_locked;
 use kyto_bench_core::instance::{Confirmation, PinnedFile};
 use kyto_bench_core::names::PayloadName;
 use kyto_bench_core::observe::Matcher;
@@ -96,13 +97,14 @@ pub fn run(env: &dyn Env, inputs: &Inputs) -> Result<Receipt, NoReceipt> {
     if let Err(refusal) = prepared {
         return Ok(assemble::refused(receipt, refusal));
     }
-    let (off_at, interrupted) = (None, false);
+    let (off_at, locked, interrupted) = (None, false, false);
     let mut flow = Flow {
         env,
         inputs,
         bench,
         receipt,
         off_at,
+        locked,
         interrupted,
     };
     // A run that unwinds, or that an interrupt stops, leaves the supply
@@ -159,9 +161,9 @@ pub fn check_sources(
         let at = files.iter().position(|file| &file.name == name)?;
         payload::refused_property(board, name, read[at].as_deref()?)
     };
-    let (writes, identity) = (&entry.writes, &inputs.instance.parameters().identity);
+    let identity = &inputs.instance.parameters().identity;
     let payload = inputs.payload(entry);
-    payload::check_entry(index, board, writes, identity, payload, &sources, &refused)
+    payload::check_entry(index, board, entry, identity, payload, &sources, &refused)
 }
 
 /// Stages the source files `read` of entry `index` of `inputs` on the
@@ -315,6 +317,8 @@ struct Flow<'a> {
     /// When readings last confirmed the supply off, if they did after the
     /// last power command.
     off_at: Option<u64>,
+    /// Whether the signal of the display was locked in a cold boot so far.
+    locked: bool,
     /// Whether an interrupt stopped the run.
     interrupted: bool,
 }
@@ -416,8 +420,9 @@ impl Flow<'_> {
         let received = capture.received();
         power_off_confirmed(&mut self.bench, confirmation, &mut capture.events, received);
         capture.close(&mut *self.bench.console);
-        let record = assemble::cold_boot(inputs, entry, number, capture, off_at);
+        let record = assemble::cold_boot(inputs, entry, number, capture, off_at, self.locked);
         self.off_at = power::off_confirmed_at(confirmation, &record.events);
+        self.locked |= was_locked(&record.events);
         let verdict = record.verdict;
         self.receipt.entries[index].cold_boots.push(record);
         Some(verdict)
@@ -438,17 +443,26 @@ impl Flow<'_> {
         on: Nanos,
     ) -> Option<EndReason> {
         let boot = on.saturating_add(Nanos::from_millis(entry.boot_timeout_ms));
+        // The step that waits to start or to be done.
+        let mut step = 0;
         while !self.stop() {
-            if capture.matcher.ended() {
-                return Some(EndReason::EndCondition);
-            }
             let (clock, console) = (&self.bench.clock, &mut *self.bench.console);
             let now = clock.now();
-            let deadline = capture
-                .matcher
-                .deadline()
-                .map_or(boot, |step| boot.min(Nanos(step)));
-            let got = match capture.matcher.armed() {
+            let progress = capture.progress();
+            // Without a response, a step that was sent has failed by the end
+            // of its timeout.
+            let outcome = progress.outcome(step, u64::MAX);
+            if outcome.is_some_and(|outcome| !outcome.failed) {
+                step += 1;
+                continue;
+            }
+            if step == entry.steps().len() && capture.matcher.end_seen() {
+                return Some(EndReason::EndCondition);
+            }
+            let deadline = outcome.map_or(boot, |outcome| boot.min(Nanos(outcome.at_ns)));
+            let starts = progress.starts(step, now.0).filter(|at| *at <= now.0);
+            let armed = starts.filter(|_| outcome.is_none()).map(|_| step);
+            let got = match armed {
                 Some(step) if now <= boot => match capture.receive_held(console, now) {
                     Ok(Got::Deadline) => {
                         // `Inputs::read` refuses a plan with other steps.

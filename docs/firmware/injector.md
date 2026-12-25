@@ -253,7 +253,7 @@ reports are the same.
    that gets its payload over USB does not run yet then. It counts into the
    `taken_within_ms` of the step, and the report counts as sent when it begins.
    When `keys` is refused as `not-configured`, that changed in between: ask again.
-   When no more than 30 ms are left and no `keys` went out, or the last one was
+   When fewer than 40 ms are left and no `keys` went out, or the last one was
    refused, send none any more. Wait for the answer to the command that is under
    way, or ask `status` one last time when none is. This answer alone counts, and
    only when it came before the time was over and within 30 ms of its command. The
@@ -263,20 +263,22 @@ reports are the same.
    `"unknown"`: the board was ready, but too late to get the report, or a lost or
    late answer used up its time, or the injector has a fault, or no answer came in
    time. `usb` is that of this answer, or `null` without one.
-6. **One `keys` for each change** of the keys that are held, and the next one
-   only after the word on the one before. To release every key is a `keys`
-   without keys and modifiers.
+6. **One `keys` for each change** of the keys that are held, and the next one only
+   after the word on the one before, or after the end of its time when none came.
+   To release every key is a `keys` without keys and modifiers.
 7. **`detach` before every power off**, whatever the state, also before the first
    one. `detach` as well before the board shuts itself down: its module is then
-   off while the supply is still on. Send no `beat` after it, else a `detach` that
-   gets lost would leave the pull-up on for good. It may be sent again. Then wait
-   for `detached` with the pull-up off, for at most `link_timeout_ms` from the
-   first `detach` on. The one with the sequence number of a `detach` is the
-   answer. When it does not come, any other that came after the last `attach` says
-   as well that the pull-up is off, whatever its cause, but with the time at which
-   that happened. After a `started` send `detach` again, since the injector forgot
-   it. A report that waits gets no word after a `detach`, so wait for its word or
-   for the end of its time first, unless the supply has to go off at once.
+   off while the supply is still on. A receipt has no place for that `detach` yet,
+   so an entry with `inject` steps does not let the board shut itself down. Send
+   no `beat` after a `detach`, else one that gets lost would leave the pull-up on
+   for good. It may be sent again. Then wait for `detached` with the pull-up off,
+   for at most `link_timeout_ms` from the first `detach` on. The one with the
+   sequence number of a `detach` is the answer. When it does not come, any other
+   that came after the last `attach` says as well that the pull-up is off,
+   whatever its cause, but with the time at which that happened. After a `started`
+   send `detach` again, since the injector forgot it. A report that waits gets no
+   word after a `detach`, so wait for its word or for the end of its time first,
+   unless the supply has to go off at once.
 8. **Without that answer** wait the whole time, also when the serial port failed
    at once, because the injector disconnects by itself only then. Then switch the
    supply off all the same, record a bench fault, end the run, and start no other
@@ -300,8 +302,9 @@ first: up to 9.7 ms for the command, a packet before the answer and the answer,
 and the same delays. With a short time that is a large part of it, and a good
 board could fail. So a program refuses a plan with a `taken_within_ms` under
 70 ms: 30 ms to ask once, 30 ms for the way of the report, and 10 ms for the
-board. It also refuses one that needs more than the 65,535 ms that fit in the
-field. The 30 ms, the 10 ms and the 70 ms are design values too.
+board. The last two are the 40 ms of step 5, so no report goes out with less than
+10 ms for the board. It also refuses one that needs more than the 65,535 ms that
+fit in the field. The 30 ms, the 10 ms and the 70 ms are design values too.
 
 What the injector says becomes these parts of a [receipt](../bench/formats.md#new-events):
 
@@ -310,7 +313,7 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
 | `attach`, `detach`: `confirmed` | `done` for `attach`, `detached` with the pull-up off for `detach`, each within `link_timeout_ms` |
 | `starts`, `injector_ns` | `starts` of the state, and the time in `done` or `detached`, times 1,000. Both are `null` when it is not confirmed |
 | `inject`: `taken` | `taken`: `"yes"`. `not-taken` with `not-asked`, and no `keys` sent because USB was not `configured` up to the end (step 5): `"no"`. Any other `not-taken`, a refusal of `keys` other than `not-configured`, no `keys` sent for another reason, and no word when the time is over: `"unknown"`, followed by a `device_error` that names it |
-| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, that of the last answer in step 5. `null` when no such packet came |
+| `inject`: `usb` | The USB field of `not-taken`, or of the state in `taken`. When no `keys` was sent, that of the answer that counts in step 5. `null` when no such packet came |
 | `inject`: `injector_ns` | The time in `taken`, times 1,000, else `null` |
 | `device_error` | Between the `done` of `attach` and the `detach`: a `started`, a `detached`, or a refused `beat` |
 
@@ -325,10 +328,11 @@ What the injector says becomes these parts of a [receipt](../bench/formats.md#ne
   and compared with the clock of the host it looks like a restart.
 - After a fault it connects the keyboard only after its next start. No command
   restarts it; a person has to unplug it from its supply.
-- A board that does not configure the keyboard has failed only when the
-  injector shows no fault of its own: the pull-up is on, `faults` is zero, it
-  did not restart since `attach`, and the cable passed the self-check of the
-  bench. That no fault shows does not prove that the USB controller works.
+- A board that does not configure the keyboard has failed only when the injector
+  shows no fault of its own: the pull-up is on, `faults` is zero, it did not
+  restart since `attach`, and the cable passed the self-check of the bench
+  before the run, since nothing shows a bad cable during it. That no fault shows
+  does not prove that the USB controller works.
 - The injector cannot see that the board lost its power or shut down, since the
   5 V wire of the cable is cut. Only a `detach`, a lapse or a fault of the
   injector takes the pull-up away.
